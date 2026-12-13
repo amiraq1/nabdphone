@@ -8,8 +8,11 @@ import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
+import kotlin.concurrent.thread
 
 class BridgeService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
@@ -23,7 +26,16 @@ class BridgeService : Service() {
         } else {
             startForeground(NOTIF_ID, notif)
         }
-        LocalServer.start(this)
+        // Bind off the main thread. The foreground notification above is only the "starting"
+        // state: if bind() fails it is replaced by an error and the service stops, so the
+        // notification never claims a server that is not listening.
+        val appContext = applicationContext
+        thread(name = "nabd-start") {
+            val result = LocalServer.start(appContext)
+            if (result is LocalServer.StartResult.Failed) {
+                Handler(Looper.getMainLooper()).post { showBindFailureAndStop() }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -37,9 +49,17 @@ class BridgeService : Service() {
 
     override fun onDestroy() { LocalServer.stop(); super.onDestroy() }
 
+    private fun showBindFailureAndStop() {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildBindFailedNotif())
+        // Keep the error notification visible after the service stops.
+        stopForeground(STOP_FOREGROUND_DETACH)
+        stopSelf()
+    }
+
     private fun createChannel() {
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(NotificationChannel(CHANNEL, "جسر MCP", NotificationManager.IMPORTANCE_LOW))
+        nm.createNotificationChannel(NotificationChannel(CHANNEL, getString(R.string.notif_channel_name), NotificationManager.IMPORTANCE_LOW))
     }
 
     private fun buildNotif(): Notification {
@@ -49,12 +69,22 @@ class BridgeService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_online)
-            .setContentTitle("NabdPhone bridge")
-            .setContentText("Local only: 127.0.0.1")
-            .addAction(0, "Pause", pauseIntent)
+            .setContentTitle(getString(R.string.notif_title))
+            .setContentText(getString(R.string.notif_text))
+            .addAction(0, getString(R.string.notif_pause), pauseIntent)
             .setOngoing(true)
             .build()
     }
+
+    private fun buildBindFailedNotif(): Notification =
+        NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle(getString(R.string.notif_bind_failed_title))
+            .setContentText(getString(R.string.notif_bind_failed_text))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(getString(R.string.notif_bind_failed_text)))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .build()
 
     companion object {
         const val ACTION_PAUSE = "com.amnabd.nabdphone.action.PAUSE"

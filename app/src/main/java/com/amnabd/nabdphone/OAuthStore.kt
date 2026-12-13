@@ -20,7 +20,9 @@ data class ClientRecord(
     val redirectUris: List<String>,
     val scope: String,
     val secretHash: String?,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    /** False until the client completes one authorization-code exchange; unactivated clients are pruned. */
+    val activated: Boolean = true
 )
 
 data class TokenRecord(
@@ -111,6 +113,9 @@ interface OAuthPort {
 /** Everything the HTTP/MCP router needs from the host application. */
 interface BridgeBackend : OAuthPort {
     fun checkPairingCode(code: String, nowMs: Long): PairingCheck
+
+    /** True only while the user-opened pairing window is open (and not paused). */
+    fun isPairingWindowOpen(nowMs: Long): Boolean
     fun isPaused(): Boolean
     fun callTool(name: String, arguments: JSONObject?): ToolOutcome
     fun logOperation(tool: String, clientId: String, result: String)
@@ -137,6 +142,12 @@ class OAuthStore private constructor(
         while (codeIt.hasNext()) if (nowMs >= codeIt.next().expiresAtMs) codeIt.remove()
         val tokenIt = tokens.values.iterator()
         while (tokenIt.hasNext()) if (nowMs >= tokenIt.next().expiresAtMs) tokenIt.remove()
+        // Dynamic registrations that never completed authorization must not hold a slot forever.
+        val clientIt = clients.values.iterator()
+        while (clientIt.hasNext()) {
+            val c = clientIt.next()
+            if (!c.activated && nowMs - c.createdAtMs >= UNACTIVATED_CLIENT_TTL_MS) clientIt.remove()
+        }
     }
 
     private fun verifyClientSecret(clientId: String, secret: String?): Boolean {
@@ -196,7 +207,8 @@ class OAuthStore private constructor(
             redirectUris = redirectUris.distinct(),
             scope = effective.joinToString(" "),
             secretHash = TokenHash.sha256Hex(secret),
-            createdAtMs = nowMs
+            createdAtMs = nowMs,
+            activated = false
         )
         clients[client.clientId] = client
         return RegisterOutcome.Success(client, secret)
@@ -254,6 +266,7 @@ class OAuthStore private constructor(
         if (!Pkce.verify(codeVerifier, rec.codeChallenge)) {
             return TokenOutcome.Failure("invalid_grant", "PKCE verification failed")
         }
+        clients[client.clientId] = client.copy(activated = true)
         val (access, refresh, _) = issueTokenPair(rec.clientId, rec.scope, UUID.randomUUID().toString(), nowMs)
         return TokenOutcome.Success(
             accessToken = access, refreshToken = refresh, clientId = client.clientId,
@@ -344,6 +357,7 @@ class OAuthStore private constructor(
                 .put("redirect_uris", JSONArray().apply { c.redirectUris.forEach { put(it) } })
                 .put("scope", c.scope)
                 .put("created_at_ms", c.createdAtMs)
+                .put("activated", c.activated)
             c.secretHash?.let { o.put("secret_hash", it) }
             clientArr.put(o)
         }
@@ -382,6 +396,7 @@ class OAuthStore private constructor(
         const val CODE_TTL_MS = 5 * 60 * 1000L
         const val REFRESH_TTL_MS = 30L * 24 * 60 * 60 * 1000L
         const val MAX_CLIENTS = 64
+        const val UNACTIVATED_CLIENT_TTL_MS = 15 * 60 * 1000L
         const val MAX_SERIALIZED = 4_000_000
         private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
 
@@ -451,7 +466,8 @@ class OAuthStore private constructor(
                         redirectUris = uris,
                         scope = o.optString("scope", Scope.READ),
                         secretHash = o.optString("secret_hash", "").takeIf { it.isNotBlank() },
-                        createdAtMs = o.optLong("created_at_ms", 0L)
+                        createdAtMs = o.optLong("created_at_ms", 0L),
+                        activated = o.optBoolean("activated", true)
                     )
                 }
                 val tokens = linkedMapOf<String, TokenRecord>()

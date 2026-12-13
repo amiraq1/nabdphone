@@ -1,11 +1,14 @@
 package com.amnabd.nabdphone
 
+import android.Manifest
 import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.widget.EditText
@@ -37,6 +40,12 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
         // Keep pairing codes and the setup prompt off screenshots/recents.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        // The bridge's foreground notification is the visible "running" indicator on 13+.
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(R.id.rootScroll)) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             view.setPadding(bars.left, bars.top, bars.right, bars.bottom)

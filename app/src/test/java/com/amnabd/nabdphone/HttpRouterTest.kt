@@ -168,6 +168,7 @@ class HttpRouterTest {
         assertEquals("http://127.0.0.1:8765", obj.getString("issuer"))
         assertEquals("http://127.0.0.1:8765/oauth/token", obj.getString("token_endpoint"))
         assertFalse(obj.getJSONArray("scopes_supported").toString().contains("phone:control"))
+        assertFalse(obj.getJSONArray("token_endpoint_auth_methods_supported").toString().contains("none"))
         val pr = router.handle(req("GET", "/.well-known/oauth-protected-resource"))
         assertEquals("http://127.0.0.1:8765/mcp", json(pr).getString("resource"))
     }
@@ -282,7 +283,7 @@ class HttpRouterTest {
 
     @Test fun tokenExchangeWrongVerifierFails() {
         val (_, router) = newRouter()
-        val (clientId, _) = register(router)
+        val (clientId, secret) = register(router)
         val code = authorizeCode(router, clientId)
         val resp = router.handle(
             req(
@@ -293,7 +294,8 @@ class HttpRouterTest {
                         "code" to code,
                         "redirect_uri" to redirect,
                         "code_verifier" to "wrongwrongwrongwrongwrongwrongwrongwrong12",
-                        "client_id" to clientId
+                        "client_id" to clientId,
+                        "client_secret" to secret
                     )
                 )
             )
@@ -404,15 +406,15 @@ class HttpRouterTest {
 
     @Test fun expiredTokenAndRevokeAllFailClosed() {
         val (backend, router) = newRouter()
-        val (clientId, _) = register(router)
-        val (access, _) = tokenPair(router, clientId, null)
+        val (clientId, secret) = register(router)
+        val (access, _) = tokenPair(router, clientId, secret)
         assertEquals(200, mcpCall(router, access, """{"jsonrpc":"2.0","id":1,"method":"ping"}""").status)
 
         now += TokenExpiry.ACCESS_TTL_MS + 1
         assertEquals(401, mcpCall(router, access, """{"jsonrpc":"2.0","id":2,"method":"ping"}""").status)
 
         // Fresh token at the advanced clock, then Revoke All kills client+token.
-        val (access2, _) = tokenPair(router, clientId, null)
+        val (access2, _) = tokenPair(router, clientId, secret)
         assertEquals(200, mcpCall(router, access2, """{"jsonrpc":"2.0","id":3,"method":"ping"}""").status)
         backend.revokeAll()
         assertEquals(0, backend.clientCount())
@@ -432,5 +434,47 @@ class HttpRouterTest {
         )
         assertEquals(200, revoked.status)
         assertEquals(401, mcpCall(router, access, """{"jsonrpc":"2.0","id":2,"method":"ping"}""").status)
+    }
+
+    @Test fun rejectsNonLoopbackHostHeader() {
+        val (_, router) = newRouter()
+        val ok = router.handle(
+            req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Host" to "127.0.0.1:8765"))
+        )
+        assertEquals(200, ok.status)
+
+        val evil = router.handle(
+            req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Host" to "evil.example"))
+        )
+        assertEquals(400, evil.status)
+        assertEquals("invalid_host", json(evil).getString("error"))
+
+        // A lookalike name must not pass the loopback check.
+        val lookalike = router.handle(
+            req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Host" to "127.0.0.1.evil.example:8765"))
+        )
+        assertEquals(400, lookalike.status)
+    }
+
+    @Test fun tokenEndpointRequiresIssuedClientSecret() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val code = authorizeCode(router, clientId)
+        val resp = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(
+                    mapOf(
+                        "grant_type" to "authorization_code",
+                        "code" to code,
+                        "redirect_uri" to redirect,
+                        "code_verifier" to verifier,
+                        "client_id" to clientId
+                    )
+                )
+            )
+        )
+        assertEquals(401, resp.status)
+        assertEquals("invalid_client", json(resp).getString("error"))
     }
 }

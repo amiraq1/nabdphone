@@ -137,8 +137,9 @@ class OAuthStore private constructor(
     }
 
     private fun verifyClientSecret(clientId: String, secret: String?): Boolean {
-        if (secret == null) return true // public-client (PKCE) flow: secret optional
-        val hash = clients[clientId]?.secretHash ?: return false
+        val hash = clients[clientId]?.secretHash
+        if (hash == null) return secret == null // only a client registered without a secret is public
+        if (secret == null) return false // a client that was issued a secret must present it
         return TokenHash.equalsHash(secret, hash)
     }
 
@@ -169,6 +170,9 @@ class OAuthStore private constructor(
     @Synchronized
     override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome {
         pruneExpired(nowMs)
+        if (clients.size >= MAX_CLIENTS) {
+            return RegisterOutcome.Failure("invalid_client_metadata", "client limit reached")
+        }
         if (redirectUris.isEmpty()) {
             return RegisterOutcome.Failure("invalid_redirect_uri", "redirect_uris must not be empty")
         }
@@ -318,6 +322,14 @@ class OAuthStore private constructor(
     @Synchronized
     override fun clientCount(): Int = clients.size
 
+    /** Drops records that are not needed for security decisions, keeping the stored blob bounded. */
+    @Synchronized
+    fun pruneForStorage(nowMs: Long) {
+        pruneExpired(nowMs)
+        tokens.entries.removeAll { (_, t) -> t.revoked && t.kind == "access" }
+        codes.entries.removeAll { (_, c) -> c.used }
+    }
+
     @Synchronized
     fun serialize(): String {
         val root = JSONObject()
@@ -366,7 +378,9 @@ class OAuthStore private constructor(
     companion object {
         const val CODE_TTL_MS = 5 * 60 * 1000L
         const val REFRESH_TTL_MS = 30L * 24 * 60 * 60 * 1000L
-        private const val MAX_SERIALIZED = 1_000_000
+        const val MAX_CLIENTS = 64
+        const val MAX_SERIALIZED = 4_000_000
+        private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
 
         fun isValidCodeChallenge(challenge: String): Boolean {
             if (challenge.length !in 43..128) return false
@@ -382,14 +396,21 @@ class OAuthStore private constructor(
                 if (u.fragment != null || u.userInfo != null) return false
                 val scheme = u.scheme ?: return false
                 if (!scheme.matches(Regex("[a-zA-Z][a-zA-Z0-9+.-]*"))) return false
-                if (u.host.isNullOrBlank() && u.rawSchemeSpecificPart.isNullOrBlank()) return false
-                true
+                val host = u.host ?: return false
+                // Only https, or http bound to a loopback host (RFC 8252 native-app redirects).
+                when (scheme.lowercase()) {
+                    "https" -> host.isNotBlank()
+                    "http" -> host.lowercase() in LOOPBACK_HOSTS
+                    else -> false
+                }
             } catch (e: Exception) {
                 false
             }
         }
 
         fun deserialize(json: String?): OAuthStore {
+            // Oversized/corrupt blobs fail closed (an empty store grants no access). The write
+            // path prunes expired/revoked records so this guard is not expected to trigger.
             if (json.isNullOrBlank() || json.length > MAX_SERIALIZED) return OAuthStore()
             return try {
                 val root = JSONObject(json)

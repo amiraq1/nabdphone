@@ -26,6 +26,12 @@ class HttpRouter(
     }
 
     fun handle(req: HttpRequest): HttpResponse {
+        if (!isAllowedHost(req.header("Host"))) {
+            return HttpResponse.json(
+                400,
+                JSONObject().put("error", "invalid_host").put("error_description", "unexpected Host header")
+            )
+        }
         return try {
             dispatch(req)
         } catch (e: Exception) {
@@ -34,6 +40,20 @@ class HttpRouter(
                 JSONObject().put("error", "internal_error").put("error_description", "internal error")
             )
         }
+    }
+
+    /** DNS-rebinding guard: a browser always sends Host, so non-loopback names are rejected. */
+    private fun isAllowedHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return true // non-browser local clients may omit Host
+        val value = host.trim().lowercase()
+        val name = if (value.startsWith("[")) {
+            val end = value.indexOf(']')
+            if (end < 0) return false
+            value.substring(0, end + 1)
+        } else {
+            value.substringBefore(':')
+        }
+        return name == "127.0.0.1" || name == "localhost" || name == "[::1]"
     }
 
     private fun dispatch(req: HttpRequest): HttpResponse {
@@ -92,11 +112,11 @@ class HttpRouter(
             .put("code_challenge_methods_supported", jsonArray(listOf("S256")))
             .put(
                 "token_endpoint_auth_methods_supported",
-                jsonArray(listOf("client_secret_basic", "client_secret_post", "none"))
+                jsonArray(listOf("client_secret_basic", "client_secret_post"))
             )
             .put(
                 "revocation_endpoint_auth_methods_supported",
-                jsonArray(listOf("client_secret_basic", "client_secret_post", "none"))
+                jsonArray(listOf("client_secret_basic", "client_secret_post"))
             )
         return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
     }
@@ -198,7 +218,7 @@ class HttpRouter(
         when (val check = validateAuthorize(params)) {
             is AuthorizeCheck.PageError -> htmlError(check.status, check.description)
             is AuthorizeCheck.RedirectError -> redirectError(check)
-            is AuthorizeCheck.Ok -> HttpResponse.html(200, consentPage(check, errorMessage = null))
+            is AuthorizeCheck.Ok -> htmlPage(200, consentPage(check, errorMessage = null))
         }
 
     private fun authorizePost(form: Map<String, String>): HttpResponse {
@@ -216,13 +236,13 @@ class HttpRouter(
         return when (val pairing = backend.checkPairingCode(form["pairing_code"].orEmpty(), clock())) {
             is PairingCheck.Locked -> {
                 val retrySeconds = ((pairing.retryAfterMs + 999) / 1000).coerceAtLeast(1)
-                HttpResponse.html(
+                htmlPage(
                     429,
                     errorPage("تم إيقاف محاولات الاقتران مؤقتًا", "عدد كبير من المحاولات الفاشلة. حاول بعد قليل."),
                     mapOf("Retry-After" to retrySeconds.toString())
                 )
             }
-            is PairingCheck.Invalid -> HttpResponse.html(
+            is PairingCheck.Invalid -> htmlPage(
                 403,
                 consentPage(ok, errorMessage = "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
             )
@@ -296,7 +316,19 @@ class HttpRouter(
             "<h1>" + escapeHtml(title) + "</h1><p>" + escapeHtml(description) + "</p></body></html>"
 
     private fun htmlError(status: Int, description: String): HttpResponse =
-        HttpResponse.html(status, errorPage("خطأ في الاقتران", description))
+        htmlPage(status, errorPage("خطأ في الاقتران", description))
+
+    /** Consent/error pages are never frameable (clickjacking defense) and load nothing external. */
+    private fun htmlPage(status: Int, html: String, headers: Map<String, String> = emptyMap()): HttpResponse =
+        HttpResponse.html(
+            status,
+            html,
+            mapOf(
+                "X-Frame-Options" to "DENY",
+                "Content-Security-Policy" to
+                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+            ) + headers
+        )
 
     // ---------- token / revoke ----------
 

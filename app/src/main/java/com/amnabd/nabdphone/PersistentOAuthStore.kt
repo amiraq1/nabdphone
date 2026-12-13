@@ -20,7 +20,13 @@ class PersistentOAuthStore(ctx: Context) : OAuthPort {
         OAuthStore.deserialize(Prefs.prefs(appCtx).getString(KEY, null))
 
     private fun save(store: OAuthStore) {
-        Prefs.prefs(appCtx).edit().putString(KEY, store.serialize()).apply()
+        // Prune expired/revoked records before writing. Never overwrite a good store with an
+        // oversized blob: the next load would fail closed and drop every pairing.
+        store.pruneForStorage(System.currentTimeMillis())
+        val json = store.serialize()
+        if (json.length <= OAuthStore.MAX_SERIALIZED) {
+            Prefs.prefs(appCtx).edit().putString(KEY, json).apply()
+        }
     }
 
     override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome =

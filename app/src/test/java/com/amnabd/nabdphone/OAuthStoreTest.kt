@@ -63,6 +63,12 @@ class OAuthStoreTest {
             store.registerClient("x", listOf("http://*.example.com/cb"), null, now) is RegisterOutcome.Failure
         )
         assertTrue(store.registerClient("x", listOf("/relative/cb"), null, now) is RegisterOutcome.Failure)
+        assertTrue(
+            store.registerClient("x", listOf("javascript:alert(1)"), null, now) is RegisterOutcome.Failure
+        )
+        assertTrue(
+            store.registerClient("x", listOf("http://evil.example/cb"), null, now) is RegisterOutcome.Failure
+        )
         assertEquals(0, store.clientCount())
     }
 
@@ -87,14 +93,14 @@ class OAuthStoreTest {
 
     @Test fun exchangeWrongVerifierConsumesCode() {
         val store = OAuthStore()
-        val (client, _) = registered(store)
+        val (client, secret) = registered(store)
         val code = codeFor(store, client.clientId)
         val wrong = "wrongwrongwrongwrongwrongwrongwrongwrong12"
-        val first = store.exchangeAuthorizationCode(code, client.clientId, redirect, wrong, null, now)
+        val first = store.exchangeAuthorizationCode(code, client.clientId, redirect, wrong, secret, now)
         assertTrue(first is TokenOutcome.Failure)
         assertEquals("invalid_grant", (first as TokenOutcome.Failure).error)
         // Even the correct verifier cannot reuse the consumed code.
-        val second = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, null, now)
+        val second = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, secret, now)
         assertTrue(second is TokenOutcome.Failure)
         assertEquals("invalid_grant", (second as TokenOutcome.Failure).error)
     }
@@ -102,19 +108,25 @@ class OAuthStoreTest {
     @Test fun exchangeChecksRedirectClientSecretAndExpiry() {
         val store = OAuthStore()
         val (client, secret) = registered(store)
-        val other = store.registerClient("Other", listOf("http://127.0.0.1:9998/cb"), null, now)
-        val otherId = (other as RegisterOutcome.Success).client.clientId
+        val other = store.registerClient("Other", listOf("http://127.0.0.1:9998/cb"), null, now) as RegisterOutcome.Success
+        val otherId = other.client.clientId
+        val otherSecret = other.clientSecret
 
         var code = codeFor(store, client.clientId)
-        var out = store.exchangeAuthorizationCode(code, client.clientId, "http://127.0.0.1:9999/other", verifier, null, now)
+        var out = store.exchangeAuthorizationCode(code, client.clientId, "http://127.0.0.1:9999/other", verifier, secret, now)
         assertEquals("invalid_grant", (out as TokenOutcome.Failure).error)
 
         code = codeFor(store, client.clientId)
-        out = store.exchangeAuthorizationCode(code, otherId, redirect, verifier, null, now)
+        out = store.exchangeAuthorizationCode(code, otherId, redirect, verifier, otherSecret, now)
         assertEquals("invalid_grant", (out as TokenOutcome.Failure).error)
 
         code = codeFor(store, client.clientId)
         out = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, "wrong-secret", now)
+        assertEquals("invalid_client", (out as TokenOutcome.Failure).error)
+
+        // A client that was issued a secret must present it.
+        code = codeFor(store, client.clientId)
+        out = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, null, now)
         assertEquals("invalid_client", (out as TokenOutcome.Failure).error)
 
         code = codeFor(store, client.clientId)
@@ -125,18 +137,18 @@ class OAuthStoreTest {
 
     @Test fun refreshRotationAndReuseRevokesFamily() {
         val store = OAuthStore()
-        val (client, _) = registered(store)
-        val first = exchanged(store, client.clientId, null)
-        val rotated = store.rotateRefreshToken(first.refreshToken, client.clientId, null, now + 1000)
+        val (client, secret) = registered(store)
+        val first = exchanged(store, client.clientId, secret)
+        val rotated = store.rotateRefreshToken(first.refreshToken, client.clientId, secret, now + 1000)
         assertTrue(rotated is TokenOutcome.Success)
         rotated as TokenOutcome.Success
         assertNotEquals(first.accessToken, rotated.accessToken)
         assertTrue(store.validateAccessToken(rotated.accessToken, now + 1000) is AccessOutcome.Valid)
         // Old refresh token no longer validates as access (it never did) and rotation moves on.
-        val again = store.rotateRefreshToken(rotated.refreshToken, client.clientId, null, now + 2000)
+        val again = store.rotateRefreshToken(rotated.refreshToken, client.clientId, secret, now + 2000)
         assertTrue(again is TokenOutcome.Success)
         // Reuse of the first (rotated-away) refresh token kills the whole family.
-        val reuse = store.rotateRefreshToken(first.refreshToken, client.clientId, null, now + 3000)
+        val reuse = store.rotateRefreshToken(first.refreshToken, client.clientId, secret, now + 3000)
         assertTrue(reuse is TokenOutcome.Failure)
         assertTrue(store.validateAccessToken(rotated.accessToken, now + 3000) is AccessOutcome.Invalid)
         assertTrue(store.validateAccessToken((again as TokenOutcome.Success).accessToken, now + 3000) is AccessOutcome.Invalid)
@@ -144,16 +156,16 @@ class OAuthStoreTest {
 
     @Test fun accessTokenExpiry() {
         val store = OAuthStore()
-        val (client, _) = registered(store)
-        val pair = exchanged(store, client.clientId, null)
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
         assertTrue(store.validateAccessToken(pair.accessToken, now + TokenExpiry.ACCESS_TTL_MS - 1) is AccessOutcome.Valid)
         assertTrue(store.validateAccessToken(pair.accessToken, now + TokenExpiry.ACCESS_TTL_MS) is AccessOutcome.Invalid)
     }
 
     @Test fun revokeAllPurgesClientsTokensAndCodes() {
         val store = OAuthStore()
-        val (client, _) = registered(store)
-        val pair = exchanged(store, client.clientId, null)
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
         val pendingCode = codeFor(store, client.clientId)
         store.revokeAll()
         assertEquals(0, store.clientCount())
@@ -166,13 +178,13 @@ class OAuthStoreTest {
 
     @Test fun serializationRoundTripPreservesValidation() {
         val store = OAuthStore()
-        val (client, _) = registered(store)
-        val pair = exchanged(store, client.clientId, null)
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
         val restored = OAuthStore.deserialize(store.serialize())
         assertEquals(1, restored.clientCount())
         assertEquals(client.clientId, restored.listClients()[0].clientId)
         assertTrue(restored.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
-        val rotated = restored.rotateRefreshToken(pair.refreshToken, client.clientId, null, now + 5)
+        val rotated = restored.rotateRefreshToken(pair.refreshToken, client.clientId, secret, now + 5)
         assertTrue(rotated is TokenOutcome.Success)
         // Corrupt / oversized input fails closed to an empty store.
         assertEquals(0, OAuthStore.deserialize("{not json").clientCount())

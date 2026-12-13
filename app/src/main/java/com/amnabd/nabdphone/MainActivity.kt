@@ -3,6 +3,7 @@ package com.amnabd.nabdphone
 import android.Manifest
 import android.app.AlertDialog
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
@@ -30,6 +31,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var mcpUrlView: TextView
     private lateinit var clientsCount: TextView
     private lateinit var pairingCodeView: TextView
+    private lateinit var pairingStatusView: TextView
+    private var cachedCode: String? = null
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val ticker = object : Runnable {
+        override fun run() {
+            refreshBridgeUi()
+            handler.postDelayed(this, 1000)
+        }
+    }
     private lateinit var clientsContainer: android.widget.LinearLayout
     private lateinit var opsLog: TextView
     private lateinit var toggleBridge: MaterialButton
@@ -76,6 +86,7 @@ class MainActivity : AppCompatActivity() {
         mcpUrlView.text = LocalServer.MCP_URL
         clientsCount = findViewById(R.id.clientsCount)
         pairingCodeView = findViewById(R.id.pairingCode)
+        pairingStatusView = findViewById(R.id.pairingStatus)
         clientsContainer = findViewById(R.id.clientsContainer)
         opsLog = findViewById(R.id.opsLog)
         toggleBridge = findViewById(R.id.toggleBridge)
@@ -117,15 +128,14 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.rotateCode).setOnClickListener {
             val code = PairingStore.generateCode()
-            val wrapped = PairingStore.wrap(this, code)
-            Prefs.prefs(this).edit().putString(Prefs.KEY_PAIRING_WRAPPED, wrapped).apply()
-            pairingCodeView.text = code
-            Toast.makeText(this, R.string.copied_toast, Toast.LENGTH_SHORT).show()
+            AndroidBridgeBackend(this).issuePairingCode(code, System.currentTimeMillis())
+            cachedCode = code
+            refreshPairingUi()
         }
         findViewById<MaterialButton>(R.id.copyPairingCode).setOnClickListener {
-            val code = pairingCodeView.text.toString()
-            if (code != getString(R.string.no_pairing_code) && code != "••••••") {
-                copyToClipboard(getString(R.string.pairing_code_label), code)
+            val code = cachedCode
+            if (code != null && currentPairingSession().state(System.currentTimeMillis()) == PairingSession.State.VALID) {
+                copyToClipboard(getString(R.string.pairing_code_label), code, sensitive = true)
             } else {
                 Toast.makeText(this, R.string.no_pairing_code, Toast.LENGTH_SHORT).show()
             }
@@ -163,6 +173,8 @@ class MainActivity : AppCompatActivity() {
                 .setMessage(R.string.revoke_all_message)
                 .setPositiveButton(R.string.revoke_all_button) { _, _ ->
                     AndroidBridgeBackend(this).revokeAll()
+                    cachedCode = null
+                    refreshBridgeUi()
                     refreshClients()
                     Toast.makeText(this, R.string.revoked_all_toast, Toast.LENGTH_SHORT).show()
                 }
@@ -176,20 +188,61 @@ class MainActivity : AppCompatActivity() {
         val enabled = isAccessibilityEnabled()
         statusText.setText(if (enabled) R.string.status_on else R.string.status_off)
         statusDetail.setText(if (enabled) R.string.status_on_detail else R.string.status_off_detail)
+        loadPairingCode()
         refreshBridgeUi()
         refreshClients()
         refreshOpsLog()
+        handler.removeCallbacks(ticker)
+        handler.postDelayed(ticker, 1000)
+    }
+
+    override fun onPause() {
+        handler.removeCallbacks(ticker)
+        super.onPause()
     }
 
     private fun refreshBridgeUi() {
         val running = LocalServer.running
-        bridgeState.text = if (running) "${getString(R.string.bridge_running)} (127.0.0.1:${LocalServer.PORT})" else getString(R.string.bridge_stopped)
+        bridgeState.text = if (running) "${getString(R.string.bridge_running)} (127.0.0.1:${LocalServer.PORT})"
+        else LocalServer.lastError ?: getString(R.string.bridge_stopped)
         toggleBridge.text = getString(if (running) R.string.stop_bridge else R.string.start_bridge)
         togglePause.text = getString(if (Prefs.pauseOn(this)) R.string.resume_action else R.string.pause_action)
-        val wrapped = Prefs.prefs(this).getString(Prefs.KEY_PAIRING_WRAPPED, null)
-        val code = wrapped?.let { PairingStore.unwrap(this, it) }
-        pairingCodeView.text = code ?: "••••••"
         mcpUrlView.text = LocalServer.MCP_URL
+        refreshPairingUi()
+    }
+
+    private fun loadPairingCode() {
+        val wrapped = Prefs.prefs(this).getString(Prefs.KEY_PAIRING_WRAPPED, null)
+        cachedCode = wrapped?.let { PairingStore.unwrap(this, it) }
+    }
+
+    private fun currentPairingSession(): PairingSession {
+        val prefs = Prefs.prefs(this)
+        // The server deletes the stored code on first successful use or on Revoke All.
+        if (prefs.getString(Prefs.KEY_PAIRING_WRAPPED, null) == null) cachedCode = null
+        return PairingSession(cachedCode, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L))
+    }
+
+    /** Shows the code only while it is valid, with the time left; otherwise an expired/used status. */
+    private fun refreshPairingUi() {
+        val session = currentPairingSession()
+        val now = System.currentTimeMillis()
+        when (session.state(now)) {
+            PairingSession.State.VALID -> {
+                pairingCodeView.text = cachedCode
+                val secs = (session.remainingMs(now) / 1000).coerceAtLeast(0)
+                val left = String.format(Locale.ROOT, "%d:%02d", secs / 60, secs % 60)
+                pairingStatusView.text = getString(R.string.pairing_status_valid, left)
+            }
+            PairingSession.State.EXPIRED -> {
+                pairingCodeView.text = getString(R.string.pairing_code_hidden)
+                pairingStatusView.text = getString(R.string.pairing_status_expired)
+            }
+            PairingSession.State.NONE -> {
+                pairingCodeView.text = getString(R.string.pairing_code_hidden)
+                pairingStatusView.text = getString(R.string.pairing_status_none)
+            }
+        }
     }
 
     private fun refreshClients() {
@@ -235,9 +288,16 @@ class MainActivity : AppCompatActivity() {
         opsLog.text = sb.toString()
     }
 
-    private fun copyToClipboard(label: String, text: String) {
+    private fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        val clip = ClipData.newPlainText(label, text)
+        if (sensitive && Build.VERSION.SDK_INT >= 33) {
+            // Keeps the code out of clipboard previews and suggestion surfaces.
+            clip.description.extras = android.os.PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+        }
+        cm.setPrimaryClip(clip)
         Toast.makeText(this, R.string.copied_toast, Toast.LENGTH_SHORT).show()
     }
 

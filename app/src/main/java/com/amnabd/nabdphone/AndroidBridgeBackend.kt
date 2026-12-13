@@ -1,10 +1,10 @@
 package com.amnabd.nabdphone
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import org.json.JSONArray
 import org.json.JSONObject
-import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -49,7 +49,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean =
         oauth.revokeToken(token, clientId, clientSecret)
 
-    override fun revokeAll() = oauth.revokeAll()
+    /** Revoke All also invalidates the pairing code, so a leaked code cannot register a new client afterwards. */
+    override fun revokeAll() {
+        oauth.revokeAll()
+        synchronized(pairingLock) { clearPairing() }
+    }
 
     override fun listClients(): List<ClientRecord> = oauth.listClients()
 
@@ -58,9 +62,6 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     // ---- pairing gate ----
 
     override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
-        val wrapped = Prefs.prefs(appCtx).getString(Prefs.KEY_PAIRING_WRAPPED, null)
-            ?: return PairingCheck.Invalid
-        val expected = PairingStore.unwrap(appCtx, wrapped) ?: return PairingCheck.Invalid
         synchronized(pairingLock) {
             val prefs = Prefs.prefs(appCtx)
             val limiter = PairingRateLimiter().apply {
@@ -72,24 +73,45 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             if (limiter.isLocked(nowMs)) {
                 return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
             }
-            val candidate = code.trim()
-            val matches = candidate.length == expected.length && MessageDigest.isEqual(
-                candidate.toByteArray(Charsets.UTF_8),
-                expected.toByteArray(Charsets.UTF_8)
-            )
-            if (matches) {
-                limiter.recordSuccess()
-                persistLimiter(limiter)
-                return PairingCheck.Ok
-            }
-            val nowLocked = limiter.recordFailure(nowMs)
-            persistLimiter(limiter)
-            return if (nowLocked) {
-                PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
-            } else {
-                PairingCheck.Invalid
+            val wrapped = prefs.getString(Prefs.KEY_PAIRING_WRAPPED, null) ?: return PairingCheck.Expired
+            val expected = PairingStore.unwrap(appCtx, wrapped) ?: return PairingCheck.Expired
+            val session = PairingSession(expected, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L))
+            return when (session.check(code.trim(), nowMs)) {
+                PairingSession.Result.OK -> {
+                    // Single use: burn the code before anything else can happen.
+                    clearPairing()
+                    limiter.recordSuccess()
+                    persistLimiter(limiter)
+                    PairingCheck.Ok
+                }
+                PairingSession.Result.EXPIRED, PairingSession.Result.NONE -> PairingCheck.Expired
+                PairingSession.Result.INVALID -> {
+                    val nowLocked = limiter.recordFailure(nowMs)
+                    persistLimiter(limiter)
+                    if (nowLocked) PairingCheck.Locked(limiter.remainingLockoutMs(nowMs)) else PairingCheck.Invalid
+                }
             }
         }
+    }
+
+    /** Stores a freshly generated code (Keystore-wrapped) with its issue time. */
+    @SuppressLint("ApplySharedPref") // commit(): the new code must be durable before the UI shows it
+    fun issuePairingCode(code: String, nowMs: Long) {
+        synchronized(pairingLock) {
+            Prefs.prefs(appCtx).edit()
+                .putString(Prefs.KEY_PAIRING_WRAPPED, PairingStore.wrap(appCtx, code))
+                .putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs)
+                .commit()
+        }
+    }
+
+    /** Deletes the active code. commit() so a process kill cannot resurrect a burned code. */
+    @SuppressLint("ApplySharedPref")
+    private fun clearPairing() {
+        Prefs.prefs(appCtx).edit()
+            .remove(Prefs.KEY_PAIRING_WRAPPED)
+            .remove(Prefs.KEY_PAIRING_ISSUED_AT)
+            .commit()
     }
 
     private fun persistLimiter(limiter: PairingRateLimiter) {
@@ -98,7 +120,6 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             .putLong(Prefs.KEY_PAIRING_LOCKOUT_UNTIL, limiter.lockoutUntilSnapshot())
             .apply()
     }
-
     // ---- tools ----
 
     override fun isPaused(): Boolean = Prefs.pauseOn(appCtx)

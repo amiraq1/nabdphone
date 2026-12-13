@@ -11,6 +11,7 @@ object Prefs {
     const val KEY_START_ON_BOOT = "start_on_boot"
     const val KEY_CONTROL_INDICATOR = "control_indicator_on"
     const val KEY_PAIRING_WRAPPED = "pairing_wrapped"
+    const val KEY_PAIRING_ISSUED_AT = "pairing_issued_at"
     const val KEY_PAIRING_FAILURES = "pairing_failures"
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
 

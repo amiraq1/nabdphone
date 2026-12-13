@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="notif_channel_name">جسر MCP</string>
+    <string name="notif_title">جسر نبض فون</string>
+    <string name="notif_text">محلي فقط: 127.0.0.1</string>
+    <string name="notif_pause">إيقاف مؤقت</string>
+    <string name="notif_bind_failed_title">تعذّر تشغيل الجسر</string>
+    <string name="notif_bind_failed_text">المنفذ 8765 مشغول بتطبيق آخر أو تعذّر الربط. لم يبدأ الخادم.</string>
+    <string name="pairing_status_valid">الرمز صالح لمدة %1$s</string>
+    <string name="pairing_status_expired">انتهت صلاحية الرمز. اضغط «رمز جديد».</string>
+    <string name="pairing_status_none">لا يوجد رمز نشط (استُهلك أو أُبطل). اضغط «رمز جديد».</string>
+    <string name="pairing_code_hidden">••••••</string>
+</resources>

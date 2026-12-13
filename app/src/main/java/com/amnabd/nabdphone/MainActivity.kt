@@ -32,6 +32,11 @@ class MainActivity : AppCompatActivity() {
     private lateinit var clientsCount: TextView
     private lateinit var pairingCodeView: TextView
     private lateinit var pairingStatusView: TextView
+    private lateinit var funnelWarning: TextView
+    private lateinit var tunnelStatus: TextView
+    private lateinit var tunnelUrl: TextView
+    private lateinit var copyTunnelUrl: MaterialButton
+    private lateinit var openAuthUrl: MaterialButton
     private var cachedCode: String? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val ticker = object : Runnable {
@@ -128,10 +133,16 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.rotateCode).setOnClickListener {
             val code = PairingStore.generateCode()
-            AndroidBridgeBackend(this).issuePairingCode(code, System.currentTimeMillis())
+            // Opening the window is the only way to make registration and the consent page reachable.
+            AndroidBridgeBackend(this).openPairingWindow(code, System.currentTimeMillis())
             cachedCode = code
             refreshPairingUi()
         }
+        findViewById<MaterialButton>(R.id.closePairingWindow).setOnClickListener {
+            AndroidBridgeBackend(this).closePairingWindow()
+            refreshPairingUi()
+        }
+        setupRemoteAccess()
         findViewById<MaterialButton>(R.id.copyPairingCode).setOnClickListener {
             val code = cachedCode
             if (code != null && currentPairingSession().state(System.currentTimeMillis()) == PairingSession.State.VALID) {
@@ -209,6 +220,104 @@ class MainActivity : AppCompatActivity() {
         togglePause.text = getString(if (Prefs.pauseOn(this)) R.string.resume_action else R.string.pause_action)
         mcpUrlView.text = LocalServer.MCP_URL
         refreshPairingUi()
+        refreshTunnelUi()
+    }
+
+    private fun setupRemoteAccess() {
+        funnelWarning = findViewById(R.id.funnelWarning)
+        tunnelStatus = findViewById(R.id.tunnelStatus)
+        tunnelUrl = findViewById(R.id.tunnelUrl)
+        copyTunnelUrl = findViewById(R.id.copyTunnelUrl)
+        openAuthUrl = findViewById(R.id.openAuthUrl)
+        val group = findViewById<android.widget.RadioGroup>(R.id.netModeGroup)
+        val current = Prefs.netMode(this)
+        group.check(
+            when (current) {
+                NetMode.LOCAL_ONLY -> R.id.modeLocal
+                NetMode.TAILNET -> R.id.modeTailnet
+                NetMode.FUNNEL -> R.id.modeFunnel
+            }
+        )
+        funnelWarning.visibility = if (current == NetMode.FUNNEL) android.view.View.VISIBLE else android.view.View.GONE
+        group.setOnCheckedChangeListener { _, id ->
+            val mode = when (id) {
+                R.id.modeTailnet -> NetMode.TAILNET
+                R.id.modeFunnel -> NetMode.FUNNEL
+                else -> NetMode.LOCAL_ONLY
+            }
+            Prefs.prefs(this).edit().putString(Prefs.KEY_NET_MODE, mode.key).apply()
+            funnelWarning.visibility = if (mode == NetMode.FUNNEL) android.view.View.VISIBLE else android.view.View.GONE
+            // The tunnel runs inside the bridge service; turning remote access on starts it.
+            if (mode.external && !LocalServer.running) {
+                ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
+            }
+            refreshTunnelUi()
+        }
+        val hostField = findViewById<EditText>(R.id.tsHostname)
+        hostField.setText(Prefs.tsHostname(this))
+        findViewById<MaterialButton>(R.id.saveTsHostname).setOnClickListener {
+            val name = hostField.text.toString().trim().lowercase()
+            if (NetMode.isValidHostname(name)) {
+                Prefs.prefs(this).edit().putString(Prefs.KEY_TS_HOSTNAME, name).apply()
+                hostField.setText(name)
+                hostField.error = null
+            } else {
+                hostField.error = getString(R.string.ts_hostname_invalid)
+            }
+        }
+        val keyField = findViewById<EditText>(R.id.tsAuthKey)
+        findViewById<MaterialButton>(R.id.saveTsAuthKey).setOnClickListener {
+            TunnelSecretStore.save(this, keyField.text.toString())
+            keyField.setText("")
+            Toast.makeText(this, R.string.ts_authkey_saved, Toast.LENGTH_SHORT).show()
+        }
+        copyTunnelUrl.setOnClickListener {
+            // The address contains no secret, so it is copied without the sensitive flag.
+            TunnelSupervisor.readyHost()?.let { host -> copyToClipboard(getString(R.string.copy_mcp_url), "https://$host/mcp") }
+        }
+        openAuthUrl.setOnClickListener {
+            val state = TunnelSupervisor.state
+            if (state is TunnelState.AuthRequired) {
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(state.url)))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    Toast.makeText(this, R.string.settings_unavailable, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    private fun refreshTunnelUi() {
+        val mode = Prefs.netMode(this)
+        val state = TunnelSupervisor.state
+        copyTunnelUrl.visibility = android.view.View.GONE
+        openAuthUrl.visibility = android.view.View.GONE
+        tunnelUrl.text = ""
+        if (!mode.external) {
+            tunnelStatus.setText(R.string.tunnel_state_off)
+            return
+        }
+        when (state) {
+            is TunnelState.Ready -> {
+                tunnelStatus.setText(R.string.tunnel_state_ready)
+                tunnelUrl.text = "https://${state.fqdn}/mcp"
+                copyTunnelUrl.visibility = android.view.View.VISIBLE
+            }
+            is TunnelState.AuthRequired -> {
+                tunnelStatus.setText(R.string.tunnel_state_auth)
+                openAuthUrl.visibility = android.view.View.VISIBLE
+            }
+            is TunnelState.Failed -> {
+                val reason = when (state.code) {
+                    "binary_missing" -> R.string.tunnel_error_binary_missing
+                    "auth_failed" -> R.string.tunnel_error_auth_failed
+                    "bad_config", "mode_mismatch" -> R.string.tunnel_error_bad_config
+                    else -> R.string.tunnel_error_other
+                }
+                tunnelStatus.text = getString(R.string.tunnel_state_failed, getString(reason))
+            }
+            else -> tunnelStatus.setText(R.string.tunnel_state_starting)
+        }
     }
 
     private fun loadPairingCode() {
@@ -227,7 +336,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshPairingUi() {
         val session = currentPairingSession()
         val now = System.currentTimeMillis()
-        when (session.state(now)) {
+        val windowOpen = PairingWindowController(PrefsWindowStore(this)).isOpen(now, Prefs.pauseOn(this))
+        when (if (windowOpen) session.state(now) else if (session.state(now) == PairingSession.State.NONE) PairingSession.State.NONE else PairingSession.State.EXPIRED) {
             PairingSession.State.VALID -> {
                 pairingCodeView.text = cachedCode
                 val secs = (session.remainingMs(now) / 1000).coerceAtLeast(0)

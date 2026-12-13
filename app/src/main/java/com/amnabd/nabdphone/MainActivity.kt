@@ -17,6 +17,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusText: TextView
     private lateinit var statusDetail: TextView
     private lateinit var packagesInput: EditText
+    private lateinit var bridgeState: TextView
+    private lateinit var pairingCodeView: TextView
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,6 +43,24 @@ class MainActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.openAccessibility).setOnClickListener {
             try { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             catch (_: android.content.ActivityNotFoundException) { Toast.makeText(this, R.string.settings_unavailable, Toast.LENGTH_LONG).show() }
+        }
+        bridgeState = findViewById(R.id.bridgeState)
+        pairingCodeView = findViewById(R.id.pairingCode)
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        findViewById<MaterialButton>(R.id.toggleBridge).setOnClickListener {
+            if (LocalServer.running) {
+                stopService(Intent(this, BridgeService::class.java))
+                bridgeState.text = "الخادم: متوقف (127.0.0.1:8765)"
+            } else {
+                androidx.core.content.ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
+                bridgeState.text = "الخادم: يعمل (127.0.0.1:8765)"
+            }
+        }
+        findViewById<MaterialButton>(R.id.rotateCode).setOnClickListener {
+            val code = PairingStore.generateCode()
+            val wrapped = PairingStore.wrap(this, code)
+            Prefs.prefs(this).edit().putString("pairing_wrapped", wrapped).apply()
+            pairingCodeView.text = code
         }
         findViewById<MaterialButton>(R.id.savePackages).setOnClickListener {
             val list = PackageList.parse(packagesInput.text.toString())

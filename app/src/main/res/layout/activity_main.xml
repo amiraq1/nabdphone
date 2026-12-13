@@ -29,6 +29,17 @@
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/packages_detail" android:textColor="@color/muted" android:textSize="14sp" />
         <EditText android:id="@+id/packagesInput" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="72dp" android:layout_marginTop="10dp" android:gravity="top|start" android:inputType="textMultiLine|textNoSuggestions" android:hint="@string/packages_hint" android:importantForAutofill="no" android:layoutDirection="ltr" android:textDirection="ltr" android:textColor="@color/ink" />
         <com.google.android.material.button.MaterialButton android:id="@+id/savePackages" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/save_packages" />
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="جسر MCP المحلي" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+                <TextView android:id="@+id/bridgeState" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="الخادم: متوقف (127.0.0.1:8765)" android:textColor="@color/muted" android:textSize="14sp" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/toggleBridge" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:minHeight="48dp" android:text="تشغيل الجسر" />
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="رمز الاقتران" android:textColor="@color/muted" android:textSize="13sp" />
+                <TextView android:id="@+id/pairingCode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="••••••" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" android:layoutDirection="ltr" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/rotateCode" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:minHeight="48dp" android:text="رمز جديد" />
+                <TextView android:id="@+id/mcpUrl" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="http://127.0.0.1:8765/mcp" android:textColor="@color/muted" android:textSize="14sp" android:layoutDirection="ltr" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" android:text="@string/footer" android:textColor="@color/muted" android:textSize="13sp" />
     </LinearLayout>
 </ScrollView>

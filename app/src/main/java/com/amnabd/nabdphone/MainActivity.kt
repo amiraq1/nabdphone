@@ -116,15 +116,18 @@ class MainActivity : AppCompatActivity() {
             refreshBridgeUi()
         }
         findViewById<MaterialButton>(R.id.rotateCode).setOnClickListener {
-            val code = PairingStore.generateCode()
-            val wrapped = PairingStore.wrap(this, code)
-            Prefs.prefs(this).edit().putString(Prefs.KEY_PAIRING_WRAPPED, wrapped).apply()
-            pairingCodeView.text = code
-            Toast.makeText(this, R.string.copied_toast, Toast.LENGTH_SHORT).show()
+            // One write replaces the code for everyone: this screen and the HTTP verifier read the same source.
+            val code = AndroidPairingCodes.get(this).rotate()
+            if (code == null) {
+                Toast.makeText(this, R.string.pairing_unavailable, Toast.LENGTH_LONG).show()
+            } else {
+                pairingCodeView.text = code
+            }
         }
         findViewById<MaterialButton>(R.id.copyPairingCode).setOnClickListener {
-            val code = pairingCodeView.text.toString()
-            if (code != getString(R.string.no_pairing_code) && code != "••••••") {
+            // Copy what the verifier will accept, not whatever text the view happens to hold.
+            val code = AndroidPairingCodes.get(this).current()
+            if (code != null) {
                 copyToClipboard(getString(R.string.pairing_code_label), code)
             } else {
                 Toast.makeText(this, R.string.no_pairing_code, Toast.LENGTH_SHORT).show()
@@ -186,8 +189,7 @@ class MainActivity : AppCompatActivity() {
         bridgeState.text = if (running) "${getString(R.string.bridge_running)} (127.0.0.1:${LocalServer.PORT})" else getString(R.string.bridge_stopped)
         toggleBridge.text = getString(if (running) R.string.stop_bridge else R.string.start_bridge)
         togglePause.text = getString(if (Prefs.pauseOn(this)) R.string.resume_action else R.string.pause_action)
-        val wrapped = Prefs.prefs(this).getString(Prefs.KEY_PAIRING_WRAPPED, null)
-        val code = wrapped?.let { PairingStore.unwrap(this, it) }
+        val code = AndroidPairingCodes.get(this).current()
         pairingCodeView.text = code ?: "••••••"
         mcpUrlView.text = LocalServer.MCP_URL
     }

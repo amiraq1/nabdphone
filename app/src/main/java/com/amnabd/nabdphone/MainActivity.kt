@@ -38,8 +38,8 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        // Keep pairing codes and the setup prompt off screenshots/recents.
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE)
+        // Owner decision: no secure-window flag, so the pairing code can be captured in screenshots.
+        // Rotate the code after sharing one (NoSecureWindowFlagTest guards against re-adding it silently).
         // The bridge's foreground notification is the visible "running" indicator on 13+.
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

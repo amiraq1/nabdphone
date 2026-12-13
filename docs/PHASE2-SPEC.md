@@ -19,7 +19,7 @@ Transport: Tailscale Funnel is Phase 3. This phase binds LOOPBACK ONLY.
    - Revoke All: invalidates every client/token immediately. Pause: tools/call refused while paused.
 3. Secrets in Android Keystore: pairing code and token-signing/encryption keys wrapped by Keystore AES-GCM;
    no secrets in plain SharedPreferences. Pairing code: 6 digits SecureRandom, rotatable, rate-limited
-   consent attempts (lockout after 5 failures for 5 minutes), FLAG_SECURE on pairing UI.
+   consent attempts (lockout after 5 failures for 5 minutes). (The secure-window flag on the pairing UI was removed later at the owner's order.)
 4. MainActivity UI (Arabic RTL, pulse identity), matching owner-requested layout:
    - Live status card: server state, loopback address, paired clients count, Pause/Resume button.
    - Pairing code card: large code, Copy, New (rotate).

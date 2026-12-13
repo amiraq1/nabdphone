@@ -76,6 +76,9 @@ sealed interface CreateCodeOutcome {
 sealed interface PairingCheck {
     object Ok : PairingCheck
     object Invalid : PairingCheck
+
+    /** No active code: it expired, was already used, or was invalidated by Revoke All. */
+    object Expired : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 
@@ -397,6 +400,25 @@ class OAuthStore private constructor(
                 val scheme = u.scheme ?: return false
                 if (!scheme.matches(Regex("[a-zA-Z][a-zA-Z0-9+.-]*"))) return false
                 val host = u.host ?: return false
+                // java.net.URI accepts any digit run as a port (e.g. 99999) and reports -1 on overflow,
+                // so validate the raw authority text: an explicit port must be 1..65535.
+                val authority = u.rawAuthority ?: return false
+                val portText: String? = if (authority.startsWith("[")) {
+                    val rest = authority.substringAfter(']')
+                    when {
+                        rest.isEmpty() -> null
+                        rest.startsWith(":") -> rest.substring(1)
+                        else -> return false
+                    }
+                } else if (authority.contains(':')) {
+                    authority.substringAfterLast(':')
+                } else {
+                    null
+                }
+                if (portText != null) {
+                    if (!portText.matches(Regex("[0-9]{1,5}"))) return false
+                    if (portText.toInt() !in 1..65535) return false
+                }
                 // Only https, or http bound to a loopback host (RFC 8252 native-app redirects).
                 when (scheme.lowercase()) {
                     "https" -> host.isNotBlank()

@@ -242,6 +242,10 @@ class HttpRouter(
                     mapOf("Retry-After" to retrySeconds.toString())
                 )
             }
+            is PairingCheck.Unavailable -> htmlPage(
+                403,
+                consentPage(ok, errorMessage = "لا يوجد رمز اقتران صالح أو تعذّرت قراءته. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.")
+            )
             is PairingCheck.Invalid -> htmlPage(
                 403,
                 consentPage(ok, errorMessage = "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")

@@ -76,6 +76,9 @@ sealed interface CreateCodeOutcome {
 sealed interface PairingCheck {
     object Ok : PairingCheck
     object Invalid : PairingCheck
+
+    /** There is no readable pairing code (never generated, or it could not be decrypted). */
+    object Unavailable : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 

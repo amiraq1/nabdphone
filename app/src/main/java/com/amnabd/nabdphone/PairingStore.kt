@@ -32,7 +32,8 @@ object PairingStore {
         return gen.generateKey()
     }
 
-    fun generateCode(): String = "%06d".format(SecureRandom().nextInt(1_000_000))
+    /** ASCII digits always: String.format without a locale yields Arabic-Indic digits on Arabic phones. */
+    fun generateCode(): String = PairingCodes.format(SecureRandom().nextInt(1_000_000))
 
     fun wrap(ctx: android.content.Context, plaintext: String): String {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")

@@ -1,3 +1,34 @@
+# Verification - pairing code rejected on the consent page
+
+Reported on a real device (main `8a5b356`): the code shown in the UI and copied with the Copy button was refused as wrong, and Arabic-Indic digits were refused too.
+
+## Root cause
+
+1. **Proven (JVM):** `PairingStore.generateCode()` used `"%06d".format(n)`, which follows the phone's locale. On this JDK, `String.format(Locale.forLanguageTag("ar-IQ"), "%06d", 227647)` returns U+0662 U+0662 U+0667 U+0666 U+0664 U+0667 (`٢٢٧٦٤٧`), and `ar`, `ar-SA` give the same; `fa-IR` gives U+06F2... On an Arabic phone the stored and displayed code was therefore made of Arabic-Indic digits.
+2. **By code reading:** `checkPairingCode` compared the submitted text to the stored text byte for byte (`trim()` only). Any difference in digit script (a keyboard or browser converting to Latin digits, someone typing the digits they see on a Latin keyboard) or any invisible character added when pasting (direction marks, non-breaking space) made the code "wrong". Latin digits were also refused because the stored code was Arabic-Indic.
+3. **Checked and ruled out by reading, not by device test:** a split between the displayed code and the verifier. Both read the same SharedPreferences key and the same Keystore alias, in one process, with no cached copy in `BridgeService`/`LocalServer` (`AndroidBridgeBackend` reads the preference on each call, `apply()` updates the in-memory preferences at once). A stale code after rotation is not supported by the code.
+4. **Not reproduced:** the exact failure of a pasted code was not reproduced on a device. It is covered by the fix whichever way the paste changed the text (digit script or invisible marks).
+
+## Fix
+
+- `PairingCodes` is now the only owner of the code: `rotate()` (one atomic write of the Keystore-sealed value), `current()` (what the UI shows and the Copy button copies), `matches()` (what the verifier uses). It keeps no copy and reads the store on every call. The activity and the service share one instance (`AndroidPairingCodes`); writes use `commit()`.
+- Codes are generated with `Locale.ROOT` (always ASCII).
+- `PairingDigits.normalize` maps Arabic-Indic (U+0660-0669), Eastern Arabic/Persian (U+06F0-06F9) and full-width digits to ASCII and drops whitespace, zero-width characters, direction marks and isolates, on both the typed value and the stored one. Codes already stored with Arabic digits keep working and are displayed as ASCII from now on.
+- No readable code (never generated, or Keystore could not decrypt) now returns a distinct `PairingCheck.Unavailable` with a clear message, and does not count toward the lockout. Before, it looked like a wrong code.
+- Rotation failure shows a message instead of showing a code that was not stored.
+
+## Gate (2026-12-13)
+
+`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` passed: 95 JVM tests across 16 suites, 0 failures (78 before); lint 0 errors, 10 warnings (11 before).
+
+Regression tests: `PairingCodesTest` (rotate: new code passes, old fails; UI and service instances share one source with no stale copy; ASCII generation under ar-IQ, ar-SA, ar, fa-IR, ur-PK; Arabic-Indic `٢٢٧٦٤٧`, Eastern Arabic, full-width, mixed scripts; pasted whitespace and direction marks; legacy Arabic-digit stored code; wrong codes still fail; unavailable) and `HttpRouterTest` (a percent-encoded UTF-8 form POST in each script is accepted; a wrong Arabic code is refused; unavailable code gives a helpful page).
+
+## Not verified
+
+- On a device: the real Keystore, the real browser/keyboard behaviour that changed the pasted text, and the Copy button after the change.
+- Whether the user's phone locale really produced Arabic digits in the stored code (strongly implied by the report and by the JVM result, not observed).
+
+---
 # Verification - removal of the secure-window flag
 
 Owner decision, explicit order: the screen-capture protection on the pairing UI (``FLAG_SECURE``) is removed permanently.

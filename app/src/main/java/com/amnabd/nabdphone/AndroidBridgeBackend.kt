@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.Intent
 import org.json.JSONArray
 import org.json.JSONObject
-import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -24,6 +23,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private val appCtx: Context = ctx.applicationContext
     private val oauth = PersistentOAuthStore(appCtx)
     private val pairingLock = Any()
+    private val pairingCodes = AndroidPairingCodes.get(appCtx)
 
     // ---- OAuthPort delegation ----
 
@@ -58,9 +58,6 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     // ---- pairing gate ----
 
     override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
-        val wrapped = Prefs.prefs(appCtx).getString(Prefs.KEY_PAIRING_WRAPPED, null)
-            ?: return PairingCheck.Invalid
-        val expected = PairingStore.unwrap(appCtx, wrapped) ?: return PairingCheck.Invalid
         synchronized(pairingLock) {
             val prefs = Prefs.prefs(appCtx)
             val limiter = PairingRateLimiter().apply {
@@ -72,26 +69,23 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             if (limiter.isLocked(nowMs)) {
                 return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
             }
-            val candidate = code.trim()
-            val matches = candidate.length == expected.length && MessageDigest.isEqual(
-                candidate.toByteArray(Charsets.UTF_8),
-                expected.toByteArray(Charsets.UTF_8)
-            )
-            if (matches) {
-                limiter.recordSuccess()
-                persistLimiter(limiter)
-                return PairingCheck.Ok
-            }
-            val nowLocked = limiter.recordFailure(nowMs)
-            persistLimiter(limiter)
-            return if (nowLocked) {
-                PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
-            } else {
-                PairingCheck.Invalid
+            // Same PairingCodes instance the UI displays from: no separate copy to go stale.
+            // Digit scripts and invisible direction marks are normalized inside matches().
+            return when (pairingCodes.matches(code)) {
+                PairingCodes.Match.UNAVAILABLE -> PairingCheck.Unavailable // no readable code: not a wrong guess
+                PairingCodes.Match.MATCH -> {
+                    limiter.recordSuccess()
+                    persistLimiter(limiter)
+                    PairingCheck.Ok
+                }
+                PairingCodes.Match.MISMATCH -> {
+                    val nowLocked = limiter.recordFailure(nowMs)
+                    persistLimiter(limiter)
+                    if (nowLocked) PairingCheck.Locked(limiter.remainingLockoutMs(nowMs)) else PairingCheck.Invalid
+                }
             }
         }
     }
-
     private fun persistLimiter(limiter: PairingRateLimiter) {
         Prefs.prefs(appCtx).edit()
             .putInt(Prefs.KEY_PAIRING_FAILURES, limiter.failuresSnapshot())

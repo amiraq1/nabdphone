@@ -12,6 +12,10 @@ object Prefs {
     const val KEY_CONTROL_INDICATOR = "control_indicator_on"
     const val KEY_PAIRING_WRAPPED = "pairing_wrapped"
     const val KEY_PAIRING_ISSUED_AT = "pairing_issued_at"
+    const val KEY_PAIRING_WINDOW_UNTIL = "pairing_window_until"
+    const val KEY_NET_MODE = "net_mode"
+    const val KEY_TS_HOSTNAME = "ts_hostname"
+    const val KEY_TS_AUTHKEY_WRAPPED = "ts_authkey_wrapped"
     const val KEY_PAIRING_FAILURES = "pairing_failures"
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
 
@@ -20,6 +24,8 @@ object Prefs {
     fun pauseOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_PAUSE, ReadPolicy.DEFAULT_PAUSE)
     fun extraSensitive(ctx: Context): List<String> =
         PackageList.parse(prefs(ctx).getString(KEY_EXTRA_SENSITIVE, "").orEmpty())
+    fun netMode(ctx: Context): NetMode = NetMode.parse(prefs(ctx).getString(KEY_NET_MODE, null))
+    fun tsHostname(ctx: Context): String = prefs(ctx).getString(KEY_TS_HOSTNAME, null)?.takeIf { NetMode.isValidHostname(it) } ?: "nabdphone"
     fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
 }

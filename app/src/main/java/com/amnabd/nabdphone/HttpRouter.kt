@@ -17,8 +17,17 @@ import java.util.Base64
  */
 class HttpRouter(
     private val backend: BridgeBackend,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val clock: () -> Long = { System.currentTimeMillis() },
+    /** Per-run secret shared with the tunnel process; null when no tunnel is configured. */
+    private val proxySecret: () -> String? = { null },
+    /** Verified `*.ts.net` name of this device while the tunnel is ready, else null. */
+    private val trustedHost: () -> String? = { null },
+    registerLimitPerMinute: Int = 5
 ) {
+    private val registerLimiter = SlidingWindowLimiter(registerLimitPerMinute, 60_000L)
+
+    /** What the request is allowed to assume about where it came from. */
+    private class Ctx(val base: String, val external: Boolean, val origins: List<String>)
 
     companion object {
         const val PORT = 8765
@@ -26,16 +35,52 @@ class HttpRouter(
         const val MCP_URL = "$BASE_URL/mcp"
     }
 
+    /**
+     * Forwarding headers are trusted only from the tunnel process: it must present the per-run
+     * secret (constant-time compare), a verified X-Forwarded-Host and X-Forwarded-Proto: https.
+     * Any proxy-style header without the secret is refused, so a local app cannot spoof an
+     * "https://<fqdn>" issuer or origin.
+     */
+    private fun resolveContext(req: HttpRequest): Any {
+        val proxied = req.headers.keys.any {
+            it.equals("X-Nabd-Proxy-Auth", true) || it.equals("Forwarded", true) ||
+                it.equals("X-Real-IP", true) || it.startsWith("X-Forwarded-", true)
+        }
+        if (!proxied) return Ctx(BASE_URL, false, allowedOrigins)
+        val secret = proxySecret()
+        val presented = req.header("X-Nabd-Proxy-Auth")
+        if (secret.isNullOrEmpty() || presented == null || !constantTimeEquals(secret, presented)) {
+            return forbidden("untrusted proxy headers")
+        }
+        val host = trustedHost()?.lowercase() ?: return forbidden("tunnel not ready")
+        if (req.header("X-Forwarded-Host")?.trim()?.lowercase() != host) return forbidden("forwarded host mismatch")
+        if (req.header("X-Forwarded-Proto")?.trim()?.lowercase() != "https") return forbidden("forwarded proto must be https")
+        val base = "https://$host"
+        return Ctx(base, true, listOf(base))
+    }
+
+    private fun constantTimeEquals(a: String, b: String): Boolean {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        return java.security.MessageDigest.isEqual(
+            md.digest(a.toByteArray(Charsets.UTF_8)),
+            md.digest(b.toByteArray(Charsets.UTF_8))
+        )
+    }
+
     fun handle(req: HttpRequest): HttpResponse {
-        if (!isAllowedHost(req.header("Host"))) {
+        val ctx = when (val resolved = resolveContext(req)) {
+            is HttpResponse -> return resolved
+            else -> resolved as Ctx
+        }
+        if (!ctx.external && !isAllowedHost(req.header("Host"))) {
             return HttpResponse.json(
                 400,
                 JSONObject().put("error", "invalid_host").put("error_description", "unexpected Host header")
             )
         }
-        guard(req)?.let { return it }
+        guard(req, ctx)?.let { return it }
         return try {
-            dispatch(req)
+            dispatch(req, ctx)
         } catch (e: Exception) {
             HttpResponse.json(
                 500,
@@ -75,9 +120,9 @@ class HttpRouter(
      * - POST bodies must declare the matching media type, so a cross-site form or
      *   fetch(..., {body}) with text/plain cannot reach the JSON/form parsers.
      */
-    private fun guard(req: HttpRequest): HttpResponse? {
+    private fun guard(req: HttpRequest, ctx: Ctx): HttpResponse? {
         val origin = req.header("Origin")
-        if (origin != null && allowedOrigins.none { it.equals(origin.trim(), ignoreCase = true) }) {
+        if (origin != null && ctx.origins.none { it.equals(origin.trim(), ignoreCase = true) }) {
             return forbidden("origin not allowed")
         }
         val mutating = req.path in strictPaths || (req.path == "/oauth/authorize" && req.method == "POST")
@@ -109,7 +154,7 @@ class HttpRouter(
         JSONObject().put("error", "access_denied").put("error_description", description)
     )
 
-    private fun dispatch(req: HttpRequest): HttpResponse {
+    private fun dispatch(req: HttpRequest, ctx: Ctx): HttpResponse {
         if (req.malformed) {
             return HttpResponse.json(
                 400,
@@ -122,12 +167,20 @@ class HttpRouter(
                 JSONObject().put("error", "invalid_request").put("error_description", "request body too large")
             )
         }
+        // Registration and the consent page exist only while the user has opened the pairing window.
+        if ((req.path == "/oauth/register" || req.path == "/oauth/authorize") && !backend.isPairingWindowOpen(clock())) {
+            return HttpResponse.json(
+                403,
+                JSONObject().put("error", "pairing_closed")
+                    .put("error_description", "pairing window is closed; open it in the NabdPhone app")
+            )
+        }
         return when (req.path) {
             "/.well-known/oauth-authorization-server" ->
-                if (req.method == "GET") discovery() else methodNotAllowed("GET")
+                if (req.method == "GET") discovery(ctx) else methodNotAllowed("GET")
 
             "/.well-known/oauth-protected-resource" ->
-                if (req.method == "GET") protectedResource() else methodNotAllowed("GET")
+                if (req.method == "GET") protectedResource(ctx) else methodNotAllowed("GET")
 
             "/oauth/register" ->
                 if (req.method == "POST") register(req) else methodNotAllowed("POST")
@@ -145,7 +198,7 @@ class HttpRouter(
                 if (req.method == "POST") revoke(req) else methodNotAllowed("POST")
 
             "/mcp" -> when (req.method) {
-                "POST" -> mcp(req)
+                "POST" -> mcp(req, ctx)
                 else -> methodNotAllowed("POST")
             }
 
@@ -158,13 +211,13 @@ class HttpRouter(
 
     // ---------- discovery / registration ----------
 
-    private fun discovery(): HttpResponse {
+    private fun discovery(ctx: Ctx): HttpResponse {
         val body = JSONObject()
-            .put("issuer", BASE_URL)
-            .put("authorization_endpoint", "$BASE_URL/oauth/authorize")
-            .put("token_endpoint", "$BASE_URL/oauth/token")
-            .put("registration_endpoint", "$BASE_URL/oauth/register")
-            .put("revocation_endpoint", "$BASE_URL/oauth/revoke")
+            .put("issuer", ctx.base)
+            .put("authorization_endpoint", "${ctx.base}/oauth/authorize")
+            .put("token_endpoint", "${ctx.base}/oauth/token")
+            .put("registration_endpoint", "${ctx.base}/oauth/register")
+            .put("revocation_endpoint", "${ctx.base}/oauth/revoke")
             .put("response_types_supported", jsonArray(listOf("code")))
             .put("grant_types_supported", jsonArray(listOf("authorization_code", "refresh_token")))
             .put("scopes_supported", jsonArray(listOf(Scope.READ)))
@@ -180,16 +233,23 @@ class HttpRouter(
         return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
     }
 
-    private fun protectedResource(): HttpResponse {
+    private fun protectedResource(ctx: Ctx): HttpResponse {
         val body = JSONObject()
-            .put("resource", MCP_URL)
-            .put("authorization_servers", jsonArray(listOf(BASE_URL)))
+            .put("resource", "${ctx.base}/mcp")
+            .put("authorization_servers", jsonArray(listOf(ctx.base)))
             .put("scopes_supported", jsonArray(listOf(Scope.READ)))
             .put("bearer_methods_supported", jsonArray(listOf("header")))
         return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
     }
 
     private fun register(req: HttpRequest): HttpResponse {
+        if (!registerLimiter.tryAcquire(clock())) {
+            return HttpResponse.json(
+                429,
+                JSONObject().put("error", "temporarily_unavailable").put("error_description", "too many registrations"),
+                mapOf("Retry-After" to ((registerLimiter.retryAfterMs(clock()) + 999) / 1000).coerceAtLeast(1).toString())
+            )
+        }
         val json = try {
             JSONObject(req.bodyText())
         } catch (e: Exception) {
@@ -487,13 +547,17 @@ class HttpRouter(
 
     // ---------- MCP endpoint ----------
 
-    private fun mcp(req: HttpRequest): HttpResponse {
+    private fun mcp(req: HttpRequest, ctx: Ctx): HttpResponse {
         val token = bearerToken(req)
         val valid = token?.let { backend.validateAccessToken(it, clock()) }
         if (token.isNullOrBlank() || valid !is AccessOutcome.Valid) {
             val id = extractJsonRpcId(req.bodyText())
             val reason = if (valid is AccessOutcome.Invalid) valid.reason else "missing_token"
-            val www = "Bearer realm=\"nabdphone\", error=\"invalid_token\", error_description=\"$reason\""
+            // MCP 2025-06-18 / RFC 9728: point the client at the protected-resource metadata. A request
+            // with no credentials gets the bare challenge; a bad credential also names the error.
+            val metadata = "resource_metadata=\"${ctx.base}/.well-known/oauth-protected-resource\""
+            val www = if (token.isNullOrBlank()) "Bearer realm=\"nabdphone\", $metadata"
+            else "Bearer realm=\"nabdphone\", $metadata, error=\"invalid_token\", error_description=\"$reason\""
             return HttpResponse.json(
                 401,
                 JsonRpc.error(id, -32001, "unauthorized: $reason"),

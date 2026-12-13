@@ -24,6 +24,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private val appCtx: Context = ctx.applicationContext
     private val oauth = PersistentOAuthStore(appCtx)
     private val pairingLock = Any()
+    private val window = PairingWindowController(PrefsWindowStore(appCtx))
 
     // ---- OAuthPort delegation ----
 
@@ -53,6 +54,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun revokeAll() {
         oauth.revokeAll()
         synchronized(pairingLock) { clearPairing() }
+        window.close()
     }
 
     override fun listClients(): List<ClientRecord> = oauth.listClients()
@@ -80,6 +82,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                 PairingSession.Result.OK -> {
                     // Single use: burn the code before anything else can happen.
                     clearPairing()
+                    window.close() // one pairing per window
                     limiter.recordSuccess()
                     persistLimiter(limiter)
                     PairingCheck.Ok
@@ -93,6 +96,16 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             }
         }
     }
+
+    override fun isPairingWindowOpen(nowMs: Long): Boolean = window.isOpen(nowMs, isPaused())
+
+    /** Opens the 10-minute pairing window with a freshly generated code; returns the deadline. */
+    fun openPairingWindow(code: String, nowMs: Long): Long {
+        issuePairingCode(code, nowMs)
+        return window.open(nowMs)
+    }
+
+    fun closePairingWindow() = window.close()
 
     /** Stores a freshly generated code (Keystore-wrapped) with its issue time. */
     @SuppressLint("ApplySharedPref") // commit(): the new code must be durable before the UI shows it

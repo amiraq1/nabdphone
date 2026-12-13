@@ -10,6 +10,7 @@ import java.util.Base64
 /** Fake backend: in-memory OAuthStore + scripted pairing/tool behaviour. */
 private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend {
     var pairingCode = "424242"
+    var pairingExpired = false
     val limiter = PairingRateLimiter()
     val logs = mutableListOf<Triple<String, String, String>>()
 
@@ -34,6 +35,7 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
     override fun clientCount() = store.clientCount()
 
     override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
+        if (pairingExpired) return PairingCheck.Expired
         if (limiter.isLocked(nowMs)) return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
         return if (code == pairingCode) {
             limiter.recordSuccess()
@@ -70,8 +72,15 @@ class HttpRouterTest {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(d)
     }
 
-    private fun req(method: String, target: String, body: String = "", headers: Map<String, String> = emptyMap()): HttpRequest =
-        HttpRequest(method, target, headers, body.toByteArray(Charsets.UTF_8))
+    /** Adds the Content-Type a well-behaved client sends for POSTs unless the test sets one. */
+    private fun req(method: String, target: String, body: String = "", headers: Map<String, String> = emptyMap()): HttpRequest {
+        val h = headers.toMutableMap()
+        if (method == "POST" && h.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+            h["Content-Type"] = if (target.substringBefore('?') in setOf("/mcp", "/oauth/register")) "application/json"
+            else "application/x-www-form-urlencoded"
+        }
+        return HttpRequest(method, target, h, body.toByteArray(Charsets.UTF_8))
+    }
 
     private fun form(map: Map<String, String>): String =
         map.entries.joinToString("&") { (k, v) -> "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}" }
@@ -476,5 +485,124 @@ class HttpRouterTest {
         )
         assertEquals(401, resp.status)
         assertEquals("invalid_client", json(resp).getString("error"))
+    }
+
+    // ---------- Phase A hardening: Origin / Sec-Fetch-Site / Content-Type / CSP ----------
+
+    private val regBody get() = JSONObject().put("redirect_uris", org.json.JSONArray().put(redirect)).toString()
+
+    @Test fun foreignOriginRefusedOnEveryPath() {
+        val (_, router) = newRouter()
+        for (origin in listOf("http://evil.example", "https://127.0.0.1:8765", "http://127.0.0.1:9", "null", "http://127.0.0.1.evil.example:8765")) {
+            assertEquals(origin, 403, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to origin))).status)
+            assertEquals(origin, 403, router.handle(req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Origin" to origin))).status)
+            assertEquals(origin, 403, router.handle(req("POST", "/mcp", "{}", mapOf("Origin" to origin))).status)
+            assertEquals(origin, 403, router.handle(req("POST", "/oauth/token", "grant_type=x", mapOf("Origin" to origin))).status)
+        }
+    }
+
+    @Test fun loopbackOriginAndNoOriginAreAccepted() {
+        val (_, router) = newRouter()
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to "http://127.0.0.1:8765"))).status)
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to "http://localhost:8765"))).status)
+    }
+
+    @Test fun crossSiteFetchRefusedOnStateChangingPaths() {
+        val (_, router) = newRouter()
+        val cross = mapOf("Sec-Fetch-Site" to "cross-site")
+        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody, cross)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/token", "grant_type=x", cross)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/revoke", "token=x", cross)).status)
+        assertEquals(403, router.handle(req("POST", "/mcp", "{}", cross)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/authorize", "client_id=x", cross)).status)
+        // same-origin / none / same-site are not refused by this check
+        for (site in listOf("same-origin", "none", "same-site")) {
+            assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, mapOf("Sec-Fetch-Site" to site))).status)
+        }
+        // The consent page itself is reached by navigation from the MCP client, so GET stays open.
+        val (_, r2) = newRouter()
+        val (clientId, _) = register(r2)
+        assertEquals(200, r2.handle(req("GET", authorizeQuery(clientId), headers = cross)).status)
+    }
+
+    @Test fun contentTypeIsEnforcedAndNeverCorsPermissive() {
+        val (_, router) = newRouter()
+        val rpc = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+        fun post(path: String, body: String, type: String?) = router.handle(
+            HttpRequest("POST", path, if (type == null) emptyMap() else mapOf("Content-Type" to type), body.toByteArray())
+        )
+        for (path in listOf("/mcp", "/oauth/register")) {
+            assertEquals(path, 415, post(path, regBody, "text/plain").status)
+            assertEquals(path, 415, post(path, regBody, null).status)
+            assertEquals(path, 415, post(path, regBody, "application/x-www-form-urlencoded").status)
+        }
+        for (path in listOf("/oauth/token", "/oauth/revoke", "/oauth/authorize")) {
+            assertEquals(path, 415, post(path, "a=b", "text/plain").status)
+            assertEquals(path, 415, post(path, "a=b", "application/json").status)
+            assertEquals(path, 415, post(path, "a=b", null).status)
+        }
+        // Standard media types, with parameters and any case, still work.
+        assertEquals(201, post("/oauth/register", regBody, "application/json; charset=utf-8").status)
+        assertEquals(401, post("/mcp", rpc, "Application/JSON").status) // reaches auth
+        assertEquals(400, post("/oauth/token", "grant_type=bogus", "application/x-www-form-urlencoded; charset=UTF-8").status)
+        val resp = post("/oauth/register", regBody, "application/json")
+        assertTrue(resp.headers.keys.none { it.startsWith("Access-Control-", ignoreCase = true) })
+    }
+
+    @Test fun malformedFramingIs400() {
+        val (_, router) = newRouter()
+        val bad = HttpRequest("POST", "/oauth/register", mapOf("Content-Type" to "application/json"), ByteArray(0), malformed = true)
+        assertEquals(400, router.handle(bad).status)
+    }
+
+    @Test fun consentPageCspAllowsOnlySelfAndTheValidatedRedirectOrigin() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("GET", authorizeQuery(clientId)))
+        assertEquals(200, resp.status)
+        val csp = resp.headers.entries.first { it.key.equals("Content-Security-Policy", true) }.value
+        assertEquals(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:9999; frame-ancestors 'none'",
+            csp
+        )
+        assertEquals("DENY", resp.headers["X-Frame-Options"])
+        // Error pages (unknown client) get no extra origin.
+        val err = router.handle(req("GET", authorizeQuery("no-such-client")))
+        val errCsp = err.headers.entries.first { it.key.equals("Content-Security-Policy", true) }.value
+        assertTrue(errCsp.contains("form-action 'self';"))
+        assertTrue(errCsp.contains("frame-ancestors 'none'"))
+    }
+
+    @Test fun cspOriginIsStrictlySanitised() {
+        val (_, router) = newRouter()
+        assertEquals("http://127.0.0.1:9999", router.cspOrigin("http://127.0.0.1:9999/cb?x=1"))
+        assertEquals("https://app.example", router.cspOrigin("https://app.example/cb"))
+        assertEquals("http://[::1]:8080", router.cspOrigin("http://[::1]:8080/cb"))
+        assertNull(router.cspOrigin("javascript:alert(1)"))
+        assertNull(router.cspOrigin("com.example.app:/cb"))
+        assertNull(router.cspOrigin("https://a.example;script-src *"))
+        assertNull(router.cspOrigin("not a uri"))
+    }
+
+    @Test fun expiredOrConsumedPairingCodeIsRefusedWithoutIssuingCode() {
+        val (backend, router) = newRouter()
+        val (clientId, _) = register(router)
+        backend.pairingExpired = true
+        val resp = router.handle(
+            req(
+                "POST", "/oauth/authorize",
+                form(
+                    mapOf(
+                        "client_id" to clientId, "redirect_uri" to redirect, "response_type" to "code",
+                        "scope" to "phone:read", "code_challenge" to challengeFor(verifier),
+                        "code_challenge_method" to "S256", "pairing_code" to "424242", "action" to "approve"
+                    )
+                )
+            )
+        )
+        assertEquals(403, resp.status)
+        assertTrue(resp.headers.entries.none { it.key.equals("Location", true) })
+        assertTrue(text(resp).contains("pairing_code"))
     }
 }

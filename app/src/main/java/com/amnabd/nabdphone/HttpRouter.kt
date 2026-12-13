@@ -21,7 +21,8 @@ class HttpRouter(
 ) {
 
     companion object {
-        const val BASE_URL = "http://127.0.0.1:8765"
+        const val PORT = 8765
+        const val BASE_URL = "http://127.0.0.1:$PORT"
         const val MCP_URL = "$BASE_URL/mcp"
     }
 
@@ -32,6 +33,7 @@ class HttpRouter(
                 JSONObject().put("error", "invalid_host").put("error_description", "unexpected Host header")
             )
         }
+        guard(req)?.let { return it }
         return try {
             dispatch(req)
         } catch (e: Exception) {
@@ -56,7 +58,64 @@ class HttpRouter(
         return name == "127.0.0.1" || name == "localhost" || name == "[::1]"
     }
 
+    // ---------- browser-origin / content-type guards ----------
+
+    private val allowedOrigins = listOf("http://127.0.0.1:$PORT", "http://localhost:$PORT", "http://[::1]:$PORT")
+
+    private val jsonPaths = setOf("/mcp", "/oauth/register")
+    private val formPaths = setOf("/oauth/token", "/oauth/revoke", "/oauth/authorize")
+    private val strictPaths = setOf("/mcp", "/oauth/register", "/oauth/token", "/oauth/revoke")
+
+    /**
+     * Defense in depth against web pages (CSRF / DNS rebinding) without any custom header:
+     * - Origin, when sent, must be exactly this server's loopback origin. Browsers send it on
+     *   cross-origin POSTs; native MCP clients send none, so they are unaffected.
+     * - Sec-Fetch-Site: cross-site is refused on state-changing endpoints. (GET /oauth/authorize
+     *   stays open because the user is legitimately sent there by an MCP client.)
+     * - POST bodies must declare the matching media type, so a cross-site form or
+     *   fetch(..., {body}) with text/plain cannot reach the JSON/form parsers.
+     */
+    private fun guard(req: HttpRequest): HttpResponse? {
+        val origin = req.header("Origin")
+        if (origin != null && allowedOrigins.none { it.equals(origin.trim(), ignoreCase = true) }) {
+            return forbidden("origin not allowed")
+        }
+        val mutating = req.path in strictPaths || (req.path == "/oauth/authorize" && req.method == "POST")
+        if (mutating && req.header("Sec-Fetch-Site")?.trim()?.equals("cross-site", ignoreCase = true) == true) {
+            return forbidden("cross-site request refused")
+        }
+        if (req.method == "POST") {
+            val allowed = when (req.path) {
+                in jsonPaths -> "application/json"
+                in formPaths -> "application/x-www-form-urlencoded"
+                else -> null
+            }
+            if (allowed != null) {
+                val type = req.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+                if (type != allowed) {
+                    return HttpResponse.json(
+                        415,
+                        JSONObject().put("error", "invalid_request")
+                            .put("error_description", "Content-Type must be $allowed")
+                    )
+                }
+            }
+        }
+        return null
+    }
+
+    private fun forbidden(description: String): HttpResponse = HttpResponse.json(
+        403,
+        JSONObject().put("error", "access_denied").put("error_description", description)
+    )
+
     private fun dispatch(req: HttpRequest): HttpResponse {
+        if (req.malformed) {
+            return HttpResponse.json(
+                400,
+                JSONObject().put("error", "invalid_request").put("error_description", "malformed request body")
+            )
+        }
         if (req.bodyTooLarge) {
             return HttpResponse.json(
                 413,
@@ -218,7 +277,7 @@ class HttpRouter(
         when (val check = validateAuthorize(params)) {
             is AuthorizeCheck.PageError -> htmlError(check.status, check.description)
             is AuthorizeCheck.RedirectError -> redirectError(check)
-            is AuthorizeCheck.Ok -> htmlPage(200, consentPage(check, errorMessage = null))
+            is AuthorizeCheck.Ok -> consentResponse(200, check, null)
         }
 
     private fun authorizePost(form: Map<String, String>): HttpResponse {
@@ -242,10 +301,8 @@ class HttpRouter(
                     mapOf("Retry-After" to retrySeconds.toString())
                 )
             }
-            is PairingCheck.Invalid -> htmlPage(
-                403,
-                consentPage(ok, errorMessage = "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
-            )
+            is PairingCheck.Expired -> consentResponse(403, ok, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.")
+            is PairingCheck.Invalid -> consentResponse(403, ok, "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
             is PairingCheck.Ok -> {
                 when (val created = backend.createAuthorizationCode(
                     ok.client.clientId, ok.redirectUri, ok.scope, ok.codeChallenge, clock()
@@ -305,6 +362,24 @@ class HttpRouter(
         return html.toString()
     }
 
+    private fun consentResponse(status: Int, ok: AuthorizeCheck.Ok, errorMessage: String?): HttpResponse =
+        htmlPage(status, consentPage(ok, errorMessage), formActionOrigin = cspOrigin(ok.redirectUri))
+
+    /**
+     * Origin (scheme://host[:port]) of an already-validated redirect_uri, for the consent page
+     * CSP form-action. Chromium applies form-action to the 302 that follows the form POST, so the
+     * redirect target must be allowed. Anything outside a strict character set yields null
+     * (no extra origin), which also rules out header/CSP injection.
+     */
+    internal fun cspOrigin(redirectUri: String): String? {
+        val u = try { java.net.URI(redirectUri) } catch (e: Exception) { return null }
+        val scheme = u.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = u.host ?: return null
+        val origin = "$scheme://$host" + if (u.port != -1) ":${u.port}" else ""
+        return if (Regex("https?://[A-Za-z0-9.\\-\\[\\]:]+").matches(origin)) origin else null
+    }
+
     private fun appendHidden(html: StringBuilder, name: String, value: String) {
         html.append("<input type=\"hidden\" name=\"").append(escapeHtml(name))
             .append("\" value=\"").append(escapeHtml(value)).append("\">")
@@ -319,14 +394,14 @@ class HttpRouter(
         htmlPage(status, errorPage("خطأ في الاقتران", description))
 
     /** Consent/error pages are never frameable (clickjacking defense) and load nothing external. */
-    private fun htmlPage(status: Int, html: String, headers: Map<String, String> = emptyMap()): HttpResponse =
+    private fun htmlPage(status: Int, html: String, headers: Map<String, String> = emptyMap(), formActionOrigin: String? = null): HttpResponse =
         HttpResponse.html(
             status,
             html,
             mapOf(
                 "X-Frame-Options" to "DENY",
                 "Content-Security-Policy" to
-                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" + (formActionOrigin?.let { " $it" } ?: "") + "; frame-ancestors 'none'"
             ) + headers
         )
 

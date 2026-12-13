@@ -518,4 +518,70 @@ class HttpRouterTest {
         assertTrue(resp.headers.entries.none { it.key.equals("Location", true) })
         assertTrue(text(resp).contains("pairing_code")) // the form is shown again
     }
+
+    // ---------- consent form submit must not be blocked by the page's own CSP ----------
+    // Regression: with `form-action 'self'` only, Chromium blocks the 302 to the client's callback
+    // (a different port), so tapping "approve" did nothing.
+
+    private fun cspOf(resp: HttpResponse): String =
+        resp.headers.entries.first { it.key.equals("Content-Security-Policy", true) }.value
+
+    @Test fun consentPageCspAllowsTheRegisteredRedirectOriginForTheFormRedirect() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("GET", authorizeQuery(clientId)))
+        assertEquals(200, resp.status)
+        assertEquals(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:9999; frame-ancestors 'none'",
+            cspOf(resp)
+        )
+        assertEquals("DENY", resp.headers["X-Frame-Options"])
+    }
+
+    @Test fun theOriginInCspCoversTheLocationOfTheApproveRedirect() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val page = router.handle(req("GET", authorizeQuery(clientId)))
+        val post = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, "424242")))
+        assertEquals(302, post.status)
+        val location = java.net.URI(post.headers.entries.first { it.key.equals("Location", true) }.value)
+        val origin = "${location.scheme}://${location.host}:${location.port}"
+        assertTrue(cspOf(page).contains("form-action 'self' $origin;"))
+    }
+
+    @Test fun theConsentPageAfterAWrongCodeKeepsTheSameCsp() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, "000000")))
+        assertEquals(403, resp.status)
+        assertTrue(cspOf(resp).contains("form-action 'self' http://127.0.0.1:9999;"))
+    }
+
+    @Test fun theSubmitButtonsAndFormTargetAreWellFormed() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val html = text(router.handle(req("GET", authorizeQuery(clientId))))
+        assertTrue(html.contains("<form method=\"post\" action=\"/oauth/authorize\">"))
+        assertTrue(html.contains("<button type=\"submit\" name=\"action\" value=\"approve\""))
+        assertTrue(html.contains("name=\"pairing_code\""))
+        assertFalse("no script is needed or allowed", html.contains("<script", ignoreCase = true))
+    }
+
+    @Test fun errorPagesGetNoExtraFormActionOrigin() {
+        val (_, router) = newRouter()
+        val err = router.handle(req("GET", authorizeQuery("no-such-client")))
+        assertTrue(cspOf(err).contains("form-action 'self';"))
+    }
+
+    @Test fun cspOriginIsStrictlySanitised() {
+        val (_, router) = newRouter()
+        assertEquals("http://127.0.0.1:9999", router.cspOrigin("http://127.0.0.1:9999/cb?x=1"))
+        assertEquals("https://example.com", router.cspOrigin("https://example.com/cb"))
+        assertEquals("http://[::1]:8080", router.cspOrigin("http://[::1]:8080/cb"))
+        assertNull(router.cspOrigin("javascript:alert(1)"))
+        assertNull(router.cspOrigin("myapp://cb"))
+        assertNull(router.cspOrigin("not a uri"))
+        assertNull(router.cspOrigin("https://ex'ample.com/cb"))
+        assertNull(router.cspOrigin("https://a.com;script-src *"))
+    }
 }

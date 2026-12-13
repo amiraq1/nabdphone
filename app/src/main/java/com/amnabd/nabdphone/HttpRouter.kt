@@ -218,7 +218,7 @@ class HttpRouter(
         when (val check = validateAuthorize(params)) {
             is AuthorizeCheck.PageError -> htmlError(check.status, check.description)
             is AuthorizeCheck.RedirectError -> redirectError(check)
-            is AuthorizeCheck.Ok -> htmlPage(200, consentPage(check, errorMessage = null))
+            is AuthorizeCheck.Ok -> consentResponse(200, check, errorMessage = null)
         }
 
     private fun authorizePost(form: Map<String, String>): HttpResponse {
@@ -242,14 +242,8 @@ class HttpRouter(
                     mapOf("Retry-After" to retrySeconds.toString())
                 )
             }
-            is PairingCheck.Unavailable -> htmlPage(
-                403,
-                consentPage(ok, errorMessage = "لا يوجد رمز اقتران صالح أو تعذّرت قراءته. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.")
-            )
-            is PairingCheck.Invalid -> htmlPage(
-                403,
-                consentPage(ok, errorMessage = "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
-            )
+            is PairingCheck.Unavailable -> consentResponse(403, ok, errorMessage = "لا يوجد رمز اقتران صالح أو تعذّرت قراءته. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.")
+            is PairingCheck.Invalid -> consentResponse(403, ok, errorMessage = "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
             is PairingCheck.Ok -> {
                 when (val created = backend.createAuthorizationCode(
                     ok.client.clientId, ok.redirectUri, ok.scope, ok.codeChallenge, clock()
@@ -309,6 +303,24 @@ class HttpRouter(
         return html.toString()
     }
 
+    private fun consentResponse(status: Int, ok: AuthorizeCheck.Ok, errorMessage: String?): HttpResponse =
+        htmlPage(status, consentPage(ok, errorMessage), formActionOrigin = cspOrigin(ok.redirectUri))
+
+    /**
+     * Origin (scheme://host[:port]) of an already-validated redirect_uri, for the consent page's CSP
+     * form-action. Chromium applies form-action to the redirect that answers the form POST, so a
+     * policy of just 'self' silently blocks the 302 to the client's callback (another origin or port).
+     * Anything outside a strict character set yields null (no extra origin), which also rules out
+     * header and CSP injection.
+     */
+    internal fun cspOrigin(redirectUri: String): String? {
+        val u = try { java.net.URI(redirectUri) } catch (e: Exception) { return null }
+        val scheme = u.scheme?.lowercase() ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = u.host ?: return null
+        val origin = "$scheme://$host" + if (u.port != -1) ":${u.port}" else ""
+        return if (Regex("https?://[A-Za-z0-9.\\-\\[\\]:]+").matches(origin)) origin else null
+    }
     private fun appendHidden(html: StringBuilder, name: String, value: String) {
         html.append("<input type=\"hidden\" name=\"").append(escapeHtml(name))
             .append("\" value=\"").append(escapeHtml(value)).append("\">")
@@ -323,14 +335,14 @@ class HttpRouter(
         htmlPage(status, errorPage("خطأ في الاقتران", description))
 
     /** Consent/error pages are never frameable (clickjacking defense) and load nothing external. */
-    private fun htmlPage(status: Int, html: String, headers: Map<String, String> = emptyMap()): HttpResponse =
+    private fun htmlPage(status: Int, html: String, headers: Map<String, String> = emptyMap(), formActionOrigin: String? = null): HttpResponse =
         HttpResponse.html(
             status,
             html,
             mapOf(
                 "X-Frame-Options" to "DENY",
                 "Content-Security-Policy" to
-                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" + (formActionOrigin?.let { " $it" } ?: "") + "; frame-ancestors 'none'"
             ) + headers
         )
 

@@ -1,0 +1,17 @@
+package com.amnabd.nabdphone
+
+import android.content.Context
+import android.content.SharedPreferences
+
+object Prefs {
+    const val NAME = "nabdphone"
+    const val KEY_GUARD = "sensitive_guard_on"
+    const val KEY_PAUSE = "pause_on"
+    const val KEY_EXTRA_SENSITIVE = "extra_sensitive_packages"
+
+    fun prefs(ctx: Context): SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
+    fun guardOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_GUARD, ReadPolicy.DEFAULT_GUARD)
+    fun pauseOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_PAUSE, ReadPolicy.DEFAULT_PAUSE)
+    fun extraSensitive(ctx: Context): List<String> =
+        PackageList.parse(prefs(ctx).getString(KEY_EXTRA_SENSITIVE, "").orEmpty())
+}

@@ -18,7 +18,9 @@ class HttpRequest(
     val target: String,
     val headers: Map<String, String>,
     val body: ByteArray,
-    val bodyTooLarge: Boolean = false
+    val bodyTooLarge: Boolean = false,
+    /** Framing could not be parsed (bad chunk size, bad Content-Length). Router answers 400. */
+    val malformed: Boolean = false
 ) {
     val path: String get() = target.substringBefore('?')
     val query: Map<String, String> get() = HttpCore.parseParameters(target.substringAfter('?', ""))
@@ -85,6 +87,7 @@ class HttpResponse(
             404 -> "Not Found"
             405 -> "Method Not Allowed"
             413 -> "Payload Too Large"
+            415 -> "Unsupported Media Type"
             429 -> "Too Many Requests"
             500 -> "Internal Server Error"
             else -> ""
@@ -128,11 +131,17 @@ object HttpCore {
 }
 
 object HttpParser {
+    /** Longest accepted chunk-size line ("<8 hex digits>;ext"), including any chunk extension. */
+    private const val MAX_CHUNK_LINE = 64
+    private const val MAX_CHUNKS = 4096
+    private const val MAX_TRAILER_LINES = 32
+    private const val MAX_TRAILER_LINE = 8192
 
     /**
      * Reads one HTTP request from [input]. Returns null only on clean EOF before any
      * request line. Oversized bodies are not read (the socket layer closes the
-     * connection) and are flagged via HttpRequest.bodyTooLarge.
+     * connection) and are flagged via HttpRequest.bodyTooLarge; unparseable
+     * framing is flagged via HttpRequest.malformed.
      */
     fun readRequest(input: InputStream, onExpectContinue: () -> Unit = {}): HttpRequest? {
         var requestLine = readLine(input) ?: return null
@@ -169,16 +178,22 @@ object HttpParser {
 
         val chunked = headers["transfer-encoding"]?.lowercase()?.contains("chunked") == true
         if (chunked) {
-            val (bytes, tooLarge) = readChunked(input)
-            return HttpRequest(method, target, headers, bytes, bodyTooLarge = tooLarge)
+            val result = readChunked(input)
+            return when (result.status) {
+                ChunkStatus.OK -> HttpRequest(method, target, headers, result.body)
+                ChunkStatus.TOO_LARGE -> HttpRequest(method, target, headers, ByteArray(0), bodyTooLarge = true)
+                ChunkStatus.MALFORMED -> HttpRequest(method, target, headers, ByteArray(0), malformed = true)
+            }
         }
 
-        val length = headers["content-length"]?.trim()?.toIntOrNull() ?: 0
-        if (length < 0) return HttpRequest(method, target, headers, ByteArray(0))
+        val rawLength = headers["content-length"]?.trim()
+        val length = if (rawLength == null) 0L else rawLength.toLongOrNull()
+            ?: return HttpRequest(method, target, headers, ByteArray(0), malformed = true)
+        if (length < 0) return HttpRequest(method, target, headers, ByteArray(0), malformed = true)
         if (length > HttpCore.MAX_BODY_BYTES) {
             return HttpRequest(method, target, headers, ByteArray(0), bodyTooLarge = true)
         }
-        val body = readFully(input, length)
+        val body = readFully(input, length.toInt())
         return HttpRequest(method, target, headers, body)
     }
 
@@ -198,6 +213,20 @@ object HttpParser {
         return String(out.toByteArray(), Charsets.UTF_8)
     }
 
+    /** Like [readLine] but returns null on EOF or when the line exceeds [max] bytes (never buffers more). */
+    private fun readBoundedLine(input: InputStream, max: Int): String? {
+        val out = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b == -1) return null
+            if (b == '\n'.code) return String(out.toByteArray(), Charsets.UTF_8)
+            if (b != '\r'.code) {
+                if (out.size() >= max) return null
+                out.write(b)
+            }
+        }
+    }
+
     private fun readFully(input: InputStream, count: Int): ByteArray {
         if (count <= 0) return ByteArray(0)
         val out = ByteArrayOutputStream(minOf(count, 8192))
@@ -212,29 +241,42 @@ object HttpParser {
         return out.toByteArray()
     }
 
-    private fun readChunked(input: InputStream): Pair<ByteArray, Boolean> {
+    private enum class ChunkStatus { OK, TOO_LARGE, MALFORMED }
+
+    private class ChunkResult(val body: ByteArray, val status: ChunkStatus)
+
+    private val hexSize = Regex("[0-9a-fA-F]{1,8}")
+
+    /**
+     * Chunked decoding with the size limit enforced BEFORE any chunk data is read or
+     * allocated: a chunk header that would push the body over MAX_BODY_BYTES stops
+     * the parse immediately. Malformed framing (non-hex or negative size, overlong
+     * size line, short chunk, missing CRLF) is rejected, not silently truncated.
+     */
+    private fun readChunked(input: InputStream): ChunkResult {
         val out = ByteArrayOutputStream()
+        var chunks = 0
         while (true) {
-            val sizeLine = readLine(input) ?: break
-            val size = sizeLine.substringBefore(';').trim().toIntOrNull(16) ?: break
-            if (size == 0) {
-                // consume trailers until empty line
+            val sizeLine = readBoundedLine(input, MAX_CHUNK_LINE) ?: return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
+            val sizeText = sizeLine.substringBefore(';').trim()
+            if (!hexSize.matches(sizeText)) return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
+            val size = sizeText.toLong(16)
+            if (size == 0L) {
+                var trailers = 0
                 while (true) {
-                    val trailer = readLine(input) ?: break
+                    val trailer = readBoundedLine(input, MAX_TRAILER_LINE) ?: return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
                     if (trailer.isEmpty()) break
+                    if (++trailers > MAX_TRAILER_LINES) return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
                 }
-                break
+                return ChunkResult(out.toByteArray(), ChunkStatus.OK)
             }
-            if (size < 0) break
-            val data = readFully(input, size)
-            if (out.size() + data.size > HttpCore.MAX_BODY_BYTES) {
-                return Pair(ByteArray(0), true)
-            }
+            if (++chunks > MAX_CHUNKS) return ChunkResult(ByteArray(0), ChunkStatus.TOO_LARGE)
+            if (size > HttpCore.MAX_BODY_BYTES - out.size()) return ChunkResult(ByteArray(0), ChunkStatus.TOO_LARGE)
+            val data = readFully(input, size.toInt())
+            if (data.size.toLong() != size) return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
             out.write(data)
-            val trailing = readLine(input) ?: break
-            if (trailing.isNotEmpty()) break
-            if (data.size < size) break
+            val trailing = readBoundedLine(input, 2) ?: return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
+            if (trailing.isNotEmpty()) return ChunkResult(ByteArray(0), ChunkStatus.MALFORMED)
         }
-        return Pair(out.toByteArray(), false)
     }
 }

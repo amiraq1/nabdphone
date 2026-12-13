@@ -1,3 +1,49 @@
+# Verification - Phase 3 (Tailscale transport and pre-Internet hardening)
+
+Date: 2026-12-13. Branch `phase3/tailscale-funnel`, built on `phase2/security-hardening-a` (Phase A was not yet merged into `main` when this was written; nothing was pushed).
+
+## Local gate
+
+`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` - **passed** (JDK 17, Gradle 8.9, Android SDK 36), `BUILD SUCCESSFUL in 1m 9s`.
+
+- 170 JVM tests across 23 suites, 0 failures/errors (was 128 / 20).
+- Lint: 0 errors, 16 warnings (was 11). New: 3 more `SetTextI18n` (formatted status strings), 1 `UnusedResources` (the old `new_code_button` string), 1 `TypographyDashes` in a new string. No new categories of risk.
+- `funnel-daemon`: `go test ./...` passed, 8 tests (`go version go1.27.3`, module requires 1.27.4 through `tailscale.com v1.106.5`, so Go switched toolchain automatically). Verbose result: TestLoadConfigAcceptsAValidEnvironment, TestLoadConfigRejectsBadValues, TestEventsAreOneJSONObjectPerLine, TestEventsNeverContainSecrets, TestProxyInjectsTrustedHeaders, TestProxyStripsForgedHeadersFromTheClient, TestProxyRewritesHostToTheLoopbackUpstream, TestProxyHidesUpstreamFailureDetails: all PASS. `go vet` clean.
+- `libnabdfunnel.so` cross-built for `android/arm64` with NDK 27.2 (`CGO_ENABLED=1`, 22,155,512 bytes) and the debug APK contains `lib/arm64-v8a/libnabdfunnel.so` (APK 20,567,127 bytes). The binary is git-ignored; `scripts/build-tsfunnel.sh` is the documented way to produce it (the PowerShell commands used here were equivalent, the shell script itself was not run). Without the binary the app builds and runs in `LOCAL_ONLY`.
+
+## What is covered by automated tests
+
+| Requirement | Tests |
+|---|---|
+| Pairing window closed by default, 10 min, closes on first pairing / Pause / Revoke All / expiry | PairingWindowTest, HttpRouterTest (`closedPairingWindow...`, `openingTheWindow...`, `theWindowCloses...`, `revokeAllClosesTheWindow`) |
+| Paired clients keep `/mcp`, refresh, revoke, discovery while closed | HttpRouterTest `pairedClientsKeepWorkingWhileTheWindowIsClosed` |
+| DCR clean-up after 15 min, slots freed, rate limit 5/min | CachedOAuthStoreTest (`clientsThatNeverAuthorized...`, `pruningFreesRegistrationSlots...`, `activationSurvivesSerialization`), HttpRouterTest `registrationIsRateLimited...` |
+| Forwarded headers need the secret, issuer/resource_metadata/WWW-Authenticate use `https://<fqdn>`, only that Origin accepted | HttpRouterTest (`forwardedHeadersWithoutTheSecretAreRefused`, `trustedProxyNeeds...`, `metadataUsesThePublicHttpsName...`, `unauthorizedMcpAdvertisesResourceMetadata`, `onlyThePublicHttpsOrigin...`, `fullOAuthFlowWorksThroughTheTrustedProxy`) |
+| Bounded pool answers 503, total request deadline stops Slowloris | LocalServerTest (`overloadGets503...`, `slowlorisIsCutOff...`) |
+| Cached store: one parse, 16 threads, reload, failed write fails closed | CachedOAuthStoreTest |
+| Tunnel event parsing, hostname/FQDN/URL validation, backoff, notification status | TunnelStateMachineTest |
+| Header injection and stripping in the helper | Go tests (`proxy_test.go`, `config_events_test.go`) |
+
+## Behavior changes
+
+- Registration and the consent page are closed until the user presses "فتح نافذة الاقتران (10 دقائق)". Before, they were always reachable locally.
+- `initialize` now negotiates `2025-06-18` as the latest version. `401` from `/mcp` includes `resource_metadata`.
+- `PersistentOAuthStore` is a process-wide cache that writes with `commit()` on the request thread.
+- Existing registrations from earlier builds load as activated and are not pruned.
+
+## Not verified (needs a real device and a real Tailscale account)
+
+- The helper binary was **never executed**. Not on a phone, not on this PC. `tsnet` login, `ListenTLS`, `ListenFunnel`, the `auth_required` URL flow, certificate provisioning and reconnection are untested. Funnel also needs HTTPS and Funnel enabled for the node in the Tailscale admin console and the right ACL attribute; this was not checked.
+- Launching the helper from `nativeLibraryDir` as a child process on Android 14 to 16, SELinux behavior, `extractNativeLibs`, battery and Doze effects on the process, and process cleanup when the app is killed (the helper also exits when stdin closes).
+- Keystore wrapping of the optional auth key, the new settings screen (layout, RTL, radio group, warnings), foreground-service notification updates, and the bind-failure path.
+- Interoperability with a real MCP client (Muse) over the tunnel: DCR from a remote client, redirect URI forms it uses, consent page in its browser, token refresh through Funnel.
+- Chrome's treatment of the consent page `form-action` on the post-approval redirect (carried over from Phase A).
+- `WindowPolicy` behavior on real devices (carried over from Phase A).
+- Load behavior: the 8-thread pool and 60 s connection cap were tested only on loopback; large screenshots through the tunnel were not measured.
+- `armeabi-v7a` was not built.
+- No independent security review of this phase.
+
+---
 # Verification - Phase A security hardening
 
 Date: 2026-12-13. Branch `phase2/security-hardening-a`, from `main` at `8a5b356`.

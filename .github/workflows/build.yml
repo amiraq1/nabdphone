@@ -11,6 +11,11 @@ jobs:
           java-version: '17'
       - name: Install Android SDK 36
         run: |
+          TOOLS_BIN="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin"
+          if [ ! -x "$TOOLS_BIN/sdkmanager" ]; then
+            TOOLS_BIN="$(dirname "$(find "${ANDROID_HOME:-/usr/local/lib/android/sdk}" -name sdkmanager -type f | head -n 1)")"
+          fi
+          export PATH="$TOOLS_BIN:$PATH"
           yes | sdkmanager --licenses > /dev/null
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
       - name: Unit tests, lint and debug APK

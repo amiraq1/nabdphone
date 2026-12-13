@@ -20,7 +20,8 @@ object SensitiveApps {
         "com.chase",
         "com.infonow.bofa",
         "com.wf.wellsfargomobile",
-        "com.google.android.apps.walletnfcrel"
+        "com.google.android.apps.walletnfcrel",
+        "com.amnabd.nabdphone"
     )
 
     fun isSensitive(pkg: String?, guardPackages: List<String> = emptyList()): Boolean {

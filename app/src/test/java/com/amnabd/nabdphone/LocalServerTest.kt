@@ -79,4 +79,65 @@ class LocalServerTest {
         val ok = get(port, "/.well-known/oauth-protected-resource")
         assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
     }
+
+    @Test fun overloadGets503InsteadOfNewThreads() {
+        val port = freePort()
+        val config = LocalServer.Config(maxThreads = 2, queueSize = 1, requestDeadlineMs = 5_000)
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port, config))
+        // Two idle connections occupy both workers and one waits in the queue.
+        val idle = (1..3).map { Socket(loopback, port) }
+        try {
+            Thread.sleep(300)
+            Socket(loopback, port).use { s ->
+                s.soTimeout = 5_000
+                val response = String(s.getInputStream().readBytes(), Charsets.UTF_8)
+                assertTrue(response, response.startsWith("HTTP/1.1 503"))
+                assertTrue(response, response.contains("Retry-After: 1"))
+            }
+            assertTrue(LocalServer.running)
+        } finally {
+            idle.forEach { it.close() }
+        }
+        // Once the idle clients are gone the server serves again.
+        Thread.sleep(300)
+        val ok = get(port, "/.well-known/oauth-protected-resource")
+        assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
+    }
+
+    @Test fun slowlorisIsCutOffByTheTotalRequestDeadline() {
+        val port = freePort()
+        val config = LocalServer.Config(requestDeadlineMs = 1_000)
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port, config))
+        val started = System.currentTimeMillis()
+        var closedAfterMs = -1L
+        Socket(loopback, port).use { s ->
+            s.soTimeout = 500
+            val out = s.getOutputStream()
+            val input = s.getInputStream()
+            out.write("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Slow: ".toByteArray())
+            out.flush()
+            // One byte every 200 ms never trips a per-read timeout; only the total deadline can stop it.
+            loop@ for (i in 0 until 40) {
+                try {
+                    out.write('a'.code)
+                    out.flush()
+                } catch (_: Exception) {
+                    closedAfterMs = System.currentTimeMillis() - started
+                    break@loop
+                }
+                try {
+                    if (input.read() == -1) {
+                        closedAfterMs = System.currentTimeMillis() - started
+                        break@loop
+                    }
+                } catch (_: java.net.SocketTimeoutException) {
+                    // nothing yet
+                }
+                Thread.sleep(200)
+            }
+        }
+        assertTrue("connection was never cut off", closedAfterMs >= 0)
+        assertTrue("cut off after $closedAfterMs ms", closedAfterMs in 800..4_000)
+        assertTrue(LocalServer.running)
+    }
 }

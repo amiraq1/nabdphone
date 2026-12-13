@@ -3,9 +3,9 @@
 Android app exposing phone (later MCP). Phase 1: skeleton + accessibility read path only.
 
 ## Build
-- JDK 17, Android SDK (compileSdk 35)
-- `gradle :app:assembleDebug`
-- Unit tests: `gradle :app:testDebugUnitTest`
+- JDK 17, Android SDK (compileSdk 36)
+- `./gradlew :app:assembleDebug`
+- Unit tests: `./gradlew :app:testDebugUnitTest`
 
 ## Pulse identity
 - Warm paper bg: #F3EDE0
@@ -16,4 +16,4 @@ Android app exposing phone (later MCP). Phase 1: skeleton + accessibility read p
 No network server, no MCP, no control actions, no internet permission.
 
 ## Security
-allowBackup=false; sensitive guard ON by default; pause OFF by default; password node text redacted.
+allowBackup=false; sensitive guard ON by default; pause OFF by default; password node text and contentDescription redacted.

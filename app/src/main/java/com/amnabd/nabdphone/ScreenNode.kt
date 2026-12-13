@@ -20,7 +20,8 @@ object ScreenTreeSerializer {
         sb.append("\"class\":").append(jsonString(node.className))
         val textOut = if (redactPasswords && node.password) null else node.text
         sb.append(",\"text\":").append(jsonString(textOut))
-        sb.append(",\"contentDescription\":").append(jsonString(node.contentDescription))
+        val descOut = if (redactPasswords && node.password) null else node.contentDescription
+        sb.append(",\"contentDescription\":").append(jsonString(descOut))
         sb.append(",\"bounds\":").append(jsonString(node.bounds))
         sb.append(",\"clickable\":").append(node.clickable)
         sb.append(",\"editable\":").append(node.editable)
@@ -36,5 +37,24 @@ object ScreenTreeSerializer {
     }
 
     private fun jsonString(v: String?): String =
-        if (v == null) "null" else "\"" + v.replace("\\", "\\\\").replace("\"", "\\\"").replace("\n", "\\n").replace("\r", "\\r").replace("\t", "\\t") + "\""
+        if (v == null) "null" else "\"" + escapeJson(v) + "\""
+
+    private fun escapeJson(s: String): String {
+        val sb = StringBuilder()
+        for (c in s) {
+            when (c) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                '\b' -> sb.append("\\b")
+                '\f' -> sb.append("\\f")
+                else -> {
+                    if (c.isControl()) sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
+                }
+            }
+        }
+        return sb.toString()
+    }
 }

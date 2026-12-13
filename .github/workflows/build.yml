@@ -10,4 +10,7 @@ jobs:
           distribution: temurin
           java-version: 17
       - uses: android-actions/setup-android@v3
-      - run: gradle :app:assembleDebug :app:testDebugUnitTest
+        with:
+          api-level: 36
+          ndk-version: r27c
+      - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest

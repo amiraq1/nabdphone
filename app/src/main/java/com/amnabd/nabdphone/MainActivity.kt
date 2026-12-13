@@ -9,10 +9,12 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 
 class MainActivity : AppCompatActivity() {
+    private lateinit var statusText: TextView
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
-        val status = findViewById<TextView>(R.id.statusText)
+        statusText = findViewById(R.id.statusText)
         val guardSwitch = findViewById<Switch>(R.id.guardSwitch)
         val pauseSwitch = findViewById<Switch>(R.id.pauseSwitch)
         val openSettings = findViewById<Button>(R.id.openAccessibility)
@@ -28,7 +30,16 @@ class MainActivity : AppCompatActivity() {
         openSettings.setOnClickListener {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        status.text = if (isAccessibilityEnabled()) "خدمة الإمكانية: مفعلة" else "خدمة الإمكانية: غير مفعلة"
+        updateAccessibilityStatus()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        updateAccessibilityStatus()
+    }
+
+    private fun updateAccessibilityStatus() {
+        statusText.text = if (isAccessibilityEnabled()) "خدمة الإمكانية: مفعلة" else "خدمة الإمكانية: غير مفعلة"
     }
 
     private fun isAccessibilityEnabled(): Boolean {

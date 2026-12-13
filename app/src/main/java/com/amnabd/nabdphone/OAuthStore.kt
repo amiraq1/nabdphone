@@ -1,0 +1,455 @@
+package com.amnabd.nabdphone
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.UUID
+
+/**
+ * Pure OAuth store (no Android imports): dynamic clients, authorization codes and
+ * access/refresh tokens. Plaintext secrets (client_secret, codes, tokens) are
+ * generated, returned exactly once to the caller, and NEVER retained: only their
+ * SHA-256 hashes are stored here (and only hashes are serialized for persistence).
+ */
+
+data class ClientRecord(
+    val clientId: String,
+    val name: String,
+    val redirectUris: List<String>,
+    val scope: String,
+    val secretHash: String?,
+    val createdAtMs: Long
+)
+
+data class TokenRecord(
+    val tokenHash: String,
+    val clientId: String,
+    val scope: String,
+    val kind: String, // "access" | "refresh"
+    val issuedAtMs: Long,
+    val expiresAtMs: Long,
+    val familyId: String,
+    val revoked: Boolean = false,
+    val replacedByHash: String? = null
+)
+
+data class CodeRecord(
+    val codeHash: String,
+    val clientId: String,
+    val redirectUri: String,
+    val scope: String,
+    val codeChallenge: String,
+    val issuedAtMs: Long,
+    val expiresAtMs: Long,
+    val used: Boolean = false
+)
+
+sealed interface RegisterOutcome {
+    data class Success(val client: ClientRecord, val clientSecret: String) : RegisterOutcome
+    data class Failure(val error: String, val description: String) : RegisterOutcome
+}
+
+sealed interface TokenOutcome {
+    data class Success(
+        val accessToken: String,
+        val refreshToken: String,
+        val clientId: String,
+        val scope: String,
+        val expiresInSeconds: Long
+    ) : TokenOutcome
+
+    data class Failure(val error: String, val description: String) : TokenOutcome
+}
+
+sealed interface AccessOutcome {
+    data class Valid(val clientId: String, val scope: String, val expiresAtMs: Long) : AccessOutcome
+    data class Invalid(val reason: String) : AccessOutcome
+}
+
+sealed interface CreateCodeOutcome {
+    data class Success(val code: String) : CreateCodeOutcome
+    data class Failure(val error: String, val description: String) : CreateCodeOutcome
+}
+
+sealed interface PairingCheck {
+    object Ok : PairingCheck
+    object Invalid : PairingCheck
+    data class Locked(val retryAfterMs: Long) : PairingCheck
+}
+
+data class ToolOutcome(val isError: Boolean, val text: String, val logResult: String)
+
+/** Auth surface the HTTP router needs. Implemented by OAuthStore (in-memory) and
+ * by PersistentOAuthStore (SharedPreferences-backed) on Android. */
+interface OAuthPort {
+    fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome
+    fun createAuthorizationCode(
+        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
+    ): CreateCodeOutcome
+
+    fun exchangeAuthorizationCode(
+        code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
+        clientSecret: String?, nowMs: Long
+    ): TokenOutcome
+
+    fun rotateRefreshToken(
+        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
+    ): TokenOutcome
+
+    fun validateAccessToken(token: String, nowMs: Long): AccessOutcome
+    fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean
+    fun revokeAll()
+    fun listClients(): List<ClientRecord>
+    fun clientCount(): Int
+}
+
+/** Everything the HTTP/MCP router needs from the host application. */
+interface BridgeBackend : OAuthPort {
+    fun checkPairingCode(code: String, nowMs: Long): PairingCheck
+    fun isPaused(): Boolean
+    fun callTool(name: String, arguments: JSONObject?): ToolOutcome
+    fun logOperation(tool: String, clientId: String, result: String)
+}
+
+class OAuthStore private constructor(
+    private val clients: MutableMap<String, ClientRecord>,
+    private val tokens: MutableMap<String, TokenRecord>,
+    private val codes: MutableMap<String, CodeRecord>
+) : OAuthPort {
+
+    constructor() : this(linkedMapOf(), linkedMapOf(), linkedMapOf())
+
+    private val random = SecureRandom()
+
+    private fun randomToken(): String {
+        val bytes = ByteArray(32)
+        random.nextBytes(bytes)
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    private fun pruneExpired(nowMs: Long) {
+        val codeIt = codes.values.iterator()
+        while (codeIt.hasNext()) if (nowMs >= codeIt.next().expiresAtMs) codeIt.remove()
+        val tokenIt = tokens.values.iterator()
+        while (tokenIt.hasNext()) if (nowMs >= tokenIt.next().expiresAtMs) tokenIt.remove()
+    }
+
+    private fun verifyClientSecret(clientId: String, secret: String?): Boolean {
+        if (secret == null) return true // public-client (PKCE) flow: secret optional
+        val hash = clients[clientId]?.secretHash ?: return false
+        return TokenHash.equalsHash(secret, hash)
+    }
+
+    /** Issues a fresh access+refresh pair in [familyId]; returns (access, refresh, refreshHash). */
+    private fun issueTokenPair(clientId: String, scope: String, familyId: String, nowMs: Long): Triple<String, String, String> {
+        val access = randomToken()
+        tokens[TokenHash.sha256Hex(access)] = TokenRecord(
+            tokenHash = TokenHash.sha256Hex(access),
+            clientId = clientId, scope = scope, kind = "access",
+            issuedAtMs = nowMs, expiresAtMs = nowMs + TokenExpiry.ACCESS_TTL_MS, familyId = familyId
+        )
+        val refresh = randomToken()
+        val refreshHash = TokenHash.sha256Hex(refresh)
+        tokens[refreshHash] = TokenRecord(
+            tokenHash = refreshHash,
+            clientId = clientId, scope = scope, kind = "refresh",
+            issuedAtMs = nowMs, expiresAtMs = nowMs + REFRESH_TTL_MS, familyId = familyId
+        )
+        return Triple(access, refresh, refreshHash)
+    }
+
+    private fun revokeFamily(familyId: String) {
+        for ((hash, rec) in tokens.entries.toList()) {
+            if (rec.familyId == familyId && !rec.revoked) tokens[hash] = rec.copy(revoked = true)
+        }
+    }
+
+    @Synchronized
+    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome {
+        pruneExpired(nowMs)
+        if (redirectUris.isEmpty()) {
+            return RegisterOutcome.Failure("invalid_redirect_uri", "redirect_uris must not be empty")
+        }
+        for (uri in redirectUris) {
+            if (!isValidRedirectUri(uri)) {
+                return RegisterOutcome.Failure("invalid_redirect_uri", "invalid redirect_uri")
+            }
+        }
+        val requested = Scope.parse(scope)
+        val effective = if (requested.isEmpty()) listOf(Scope.READ) else requested
+        Scope.validate(effective)?.let {
+            return RegisterOutcome.Failure(it, "only phone:read scope is supported in this phase")
+        }
+        val secret = randomToken()
+        val client = ClientRecord(
+            clientId = UUID.randomUUID().toString(),
+            name = name?.trim()?.ifBlank { null } ?: "MCP client",
+            redirectUris = redirectUris.distinct(),
+            scope = effective.joinToString(" "),
+            secretHash = TokenHash.sha256Hex(secret),
+            createdAtMs = nowMs
+        )
+        clients[client.clientId] = client
+        return RegisterOutcome.Success(client, secret)
+    }
+
+    @Synchronized
+    override fun createAuthorizationCode(
+        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
+    ): CreateCodeOutcome {
+        pruneExpired(nowMs)
+        val client = clients[clientId]
+            ?: return CreateCodeOutcome.Failure("invalid_client", "unknown client")
+        if (redirectUri !in client.redirectUris) {
+            return CreateCodeOutcome.Failure("invalid_redirect_uri", "redirect_uri is not registered for this client")
+        }
+        val requested = Scope.parse(scope)
+        val effective = if (requested.isEmpty()) listOf(Scope.READ) else requested
+        Scope.validate(effective)?.let {
+            return CreateCodeOutcome.Failure(it, "only phone:read scope is supported in this phase")
+        }
+        if (!isValidCodeChallenge(codeChallenge)) {
+            return CreateCodeOutcome.Failure("invalid_request", "code_challenge must be S256 (43-128 base64url chars)")
+        }
+        val code = randomToken()
+        val hash = TokenHash.sha256Hex(code)
+        codes[hash] = CodeRecord(
+            codeHash = hash, clientId = clientId, redirectUri = redirectUri,
+            scope = effective.joinToString(" "), codeChallenge = codeChallenge,
+            issuedAtMs = nowMs, expiresAtMs = nowMs + CODE_TTL_MS
+        )
+        return CreateCodeOutcome.Success(code)
+    }
+
+    @Synchronized
+    override fun exchangeAuthorizationCode(
+        code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
+        clientSecret: String?, nowMs: Long
+    ): TokenOutcome {
+        pruneExpired(nowMs)
+        if (code.isBlank()) return TokenOutcome.Failure("invalid_request", "code is required")
+        val hash = TokenHash.sha256Hex(code)
+        val rec = codes[hash] ?: return TokenOutcome.Failure("invalid_grant", "code not found or expired")
+        // Consume on any exchange attempt so a leaked/guessed code cannot be retried.
+        codes[hash] = rec.copy(used = true)
+        if (rec.used) return TokenOutcome.Failure("invalid_grant", "code already used")
+        if (clientId.isNullOrBlank()) return TokenOutcome.Failure("invalid_request", "client_id is required")
+        val client = clients[clientId] ?: return TokenOutcome.Failure("invalid_client", "unknown client")
+        if (!verifyClientSecret(clientId, clientSecret)) {
+            return TokenOutcome.Failure("invalid_client", "client authentication failed")
+        }
+        if (clientId != rec.clientId) return TokenOutcome.Failure("invalid_grant", "code was issued to a different client")
+        if (redirectUri.isNullOrBlank()) return TokenOutcome.Failure("invalid_request", "redirect_uri is required")
+        if (redirectUri != rec.redirectUri) return TokenOutcome.Failure("invalid_grant", "redirect_uri mismatch")
+        if (codeVerifier.isNullOrBlank()) return TokenOutcome.Failure("invalid_request", "code_verifier is required")
+        if (!Pkce.verify(codeVerifier, rec.codeChallenge)) {
+            return TokenOutcome.Failure("invalid_grant", "PKCE verification failed")
+        }
+        val (access, refresh, _) = issueTokenPair(rec.clientId, rec.scope, UUID.randomUUID().toString(), nowMs)
+        return TokenOutcome.Success(
+            accessToken = access, refreshToken = refresh, clientId = client.clientId,
+            scope = rec.scope, expiresInSeconds = TokenExpiry.ACCESS_TTL_MS / 1000
+        )
+    }
+
+    @Synchronized
+    override fun rotateRefreshToken(
+        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
+    ): TokenOutcome {
+        pruneExpired(nowMs)
+        if (refreshToken.isBlank()) return TokenOutcome.Failure("invalid_request", "refresh_token is required")
+        val hash = TokenHash.sha256Hex(refreshToken)
+        val rec = tokens[hash] ?: return TokenOutcome.Failure("invalid_grant", "refresh token not found or expired")
+        if (rec.kind != "refresh") return TokenOutcome.Failure("invalid_grant", "not a refresh token")
+        if (clientId.isNullOrBlank()) return TokenOutcome.Failure("invalid_request", "client_id is required")
+        clients[clientId] ?: return TokenOutcome.Failure("invalid_client", "unknown client")
+        if (!verifyClientSecret(clientId, clientSecret)) {
+            return TokenOutcome.Failure("invalid_client", "client authentication failed")
+        }
+        if (clientId != rec.clientId) return TokenOutcome.Failure("invalid_grant", "refresh token belongs to a different client")
+        if (rec.revoked) {
+            // Reuse of a rotated refresh token: treat as theft, kill the whole family.
+            if (rec.replacedByHash != null) revokeFamily(rec.familyId)
+            return TokenOutcome.Failure("invalid_grant", "refresh token revoked")
+        }
+        val (access, refresh, newRefreshHash) = issueTokenPair(rec.clientId, rec.scope, rec.familyId, nowMs)
+        tokens[hash] = rec.copy(revoked = true, replacedByHash = newRefreshHash)
+        return TokenOutcome.Success(
+            accessToken = access, refreshToken = refresh, clientId = rec.clientId,
+            scope = rec.scope, expiresInSeconds = TokenExpiry.ACCESS_TTL_MS / 1000
+        )
+    }
+
+    @Synchronized
+    override fun validateAccessToken(token: String, nowMs: Long): AccessOutcome {
+        if (token.isBlank()) return AccessOutcome.Invalid("missing_token")
+        val rec = tokens[TokenHash.sha256Hex(token)] ?: return AccessOutcome.Invalid("unknown_token")
+        if (rec.kind != "access") return AccessOutcome.Invalid("wrong_token_type")
+        if (rec.revoked) return AccessOutcome.Invalid("revoked")
+        if (nowMs >= rec.expiresAtMs) return AccessOutcome.Invalid("expired")
+        if (rec.clientId !in clients) return AccessOutcome.Invalid("unknown_client")
+        if (Scope.READ !in Scope.parse(rec.scope)) return AccessOutcome.Invalid("insufficient_scope")
+        return AccessOutcome.Valid(rec.clientId, rec.scope, rec.expiresAtMs)
+    }
+
+    @Synchronized
+    override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean {
+        if (token.isBlank()) return false
+        val hash = TokenHash.sha256Hex(token)
+        val rec = tokens[hash] ?: return false
+        if (!clientId.isNullOrBlank() && clientId != rec.clientId) return false
+        if (!verifyClientSecret(rec.clientId, clientSecret)) return false
+        if (rec.kind == "refresh") revokeFamily(rec.familyId) else tokens[hash] = rec.copy(revoked = true)
+        return true
+    }
+
+    @Synchronized
+    override fun revokeAll() {
+        clients.clear()
+        tokens.clear()
+        codes.clear()
+    }
+
+    @Synchronized
+    override fun listClients(): List<ClientRecord> = clients.values.sortedBy { it.createdAtMs }
+
+    @Synchronized
+    override fun clientCount(): Int = clients.size
+
+    @Synchronized
+    fun serialize(): String {
+        val root = JSONObject()
+        val clientArr = JSONArray()
+        for (c in clients.values) {
+            val o = JSONObject()
+                .put("client_id", c.clientId)
+                .put("client_name", c.name)
+                .put("redirect_uris", JSONArray().apply { c.redirectUris.forEach { put(it) } })
+                .put("scope", c.scope)
+                .put("created_at_ms", c.createdAtMs)
+            c.secretHash?.let { o.put("secret_hash", it) }
+            clientArr.put(o)
+        }
+        val tokenArr = JSONArray()
+        for (t in tokens.values) {
+            val o = JSONObject()
+                .put("token_hash", t.tokenHash)
+                .put("client_id", t.clientId)
+                .put("scope", t.scope)
+                .put("kind", t.kind)
+                .put("issued_at_ms", t.issuedAtMs)
+                .put("expires_at_ms", t.expiresAtMs)
+                .put("family_id", t.familyId)
+                .put("revoked", t.revoked)
+            t.replacedByHash?.let { o.put("replaced_by_hash", it) }
+            tokenArr.put(o)
+        }
+        val codeArr = JSONArray()
+        for (code in codes.values) {
+            codeArr.put(
+                JSONObject()
+                    .put("code_hash", code.codeHash)
+                    .put("client_id", code.clientId)
+                    .put("redirect_uri", code.redirectUri)
+                    .put("scope", code.scope)
+                    .put("code_challenge", code.codeChallenge)
+                    .put("issued_at_ms", code.issuedAtMs)
+                    .put("expires_at_ms", code.expiresAtMs)
+                    .put("used", code.used)
+            )
+        }
+        return root.put("clients", clientArr).put("tokens", tokenArr).put("codes", codeArr).toString()
+    }
+
+    companion object {
+        const val CODE_TTL_MS = 5 * 60 * 1000L
+        const val REFRESH_TTL_MS = 30L * 24 * 60 * 60 * 1000L
+        private const val MAX_SERIALIZED = 1_000_000
+
+        fun isValidCodeChallenge(challenge: String): Boolean {
+            if (challenge.length !in 43..128) return false
+            return challenge.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+        }
+
+        fun isValidRedirectUri(uri: String): Boolean {
+            if (uri.isBlank() || uri.length > 2048) return false
+            if (uri.any { it.isWhitespace() || it.code < 0x20 }) return false
+            if (uri.contains('*')) return false
+            return try {
+                val u = URI(uri)
+                if (u.fragment != null || u.userInfo != null) return false
+                val scheme = u.scheme ?: return false
+                if (!scheme.matches(Regex("[a-zA-Z][a-zA-Z0-9+.-]*"))) return false
+                if (u.host.isNullOrBlank() && u.rawSchemeSpecificPart.isNullOrBlank()) return false
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        fun deserialize(json: String?): OAuthStore {
+            if (json.isNullOrBlank() || json.length > MAX_SERIALIZED) return OAuthStore()
+            return try {
+                val root = JSONObject(json)
+                val clients = linkedMapOf<String, ClientRecord>()
+                val clientArr = root.optJSONArray("clients") ?: JSONArray()
+                for (i in 0 until clientArr.length()) {
+                    val o = clientArr.optJSONObject(i) ?: continue
+                    val id = o.optString("client_id")
+                    if (id.isBlank()) continue
+                    val uris = mutableListOf<String>()
+                    val ua = o.optJSONArray("redirect_uris") ?: JSONArray()
+                    for (j in 0 until ua.length()) uris.add(ua.optString(j))
+                    clients[id] = ClientRecord(
+                        clientId = id,
+                        name = o.optString("client_name", "MCP client").ifBlank { "MCP client" },
+                        redirectUris = uris,
+                        scope = o.optString("scope", Scope.READ),
+                        secretHash = o.optString("secret_hash", "").takeIf { it.isNotBlank() },
+                        createdAtMs = o.optLong("created_at_ms", 0L)
+                    )
+                }
+                val tokens = linkedMapOf<String, TokenRecord>()
+                val tokenArr = root.optJSONArray("tokens") ?: JSONArray()
+                for (i in 0 until tokenArr.length()) {
+                    val o = tokenArr.optJSONObject(i) ?: continue
+                    val hash = o.optString("token_hash")
+                    if (hash.isBlank()) continue
+                    tokens[hash] = TokenRecord(
+                        tokenHash = hash,
+                        clientId = o.optString("client_id"),
+                        scope = o.optString("scope", Scope.READ),
+                        kind = o.optString("kind", "access"),
+                        issuedAtMs = o.optLong("issued_at_ms", 0L),
+                        expiresAtMs = o.optLong("expires_at_ms", 0L),
+                        familyId = o.optString("family_id"),
+                        revoked = o.optBoolean("revoked", false),
+                        replacedByHash = o.optString("replaced_by_hash", "").takeIf { it.isNotBlank() }
+                    )
+                }
+                val codes = linkedMapOf<String, CodeRecord>()
+                val codeArr = root.optJSONArray("codes") ?: JSONArray()
+                for (i in 0 until codeArr.length()) {
+                    val o = codeArr.optJSONObject(i) ?: continue
+                    val hash = o.optString("code_hash")
+                    if (hash.isBlank()) continue
+                    codes[hash] = CodeRecord(
+                        codeHash = hash,
+                        clientId = o.optString("client_id"),
+                        redirectUri = o.optString("redirect_uri"),
+                        scope = o.optString("scope", Scope.READ),
+                        codeChallenge = o.optString("code_challenge"),
+                        issuedAtMs = o.optLong("issued_at_ms", 0L),
+                        expiresAtMs = o.optLong("expires_at_ms", 0L),
+                        used = o.optBoolean("used", false)
+                    )
+                }
+                OAuthStore(clients, tokens, codes)
+            } catch (e: Exception) {
+                OAuthStore()
+            }
+        }
+    }
+}

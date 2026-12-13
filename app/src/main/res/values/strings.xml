@@ -1,6 +1,6 @@
 <resources>
     <string name="app_name">نبض فون</string>
-    <string name="eyebrow">المرحلة الأولى · قراءة محلية</string>
+    <string name="eyebrow">المرحلة الثانية · جسر MCP محلي</string>
     <string name="intro">تحكّم واضح في صلاحية الوصول وحماية التطبيقات الحساسة.</string>
     <string name="status_label">حالة خدمة إمكانية الوصول</string>
     <string name="status_on">الخدمة مفعّلة</string>
@@ -20,6 +20,41 @@
     <string name="packages_invalid">أدخل معرّفات حزم صالحة، مثل com.example.app</string>
     <string name="packages_saved">تم حفظ القائمة الإضافية.</string>
     <string name="save_packages">حفظ القائمة</string>
-    <string name="footer">لا يتصل التطبيق بالإنترنت في هذه المرحلة. لا تشمل القائمة الافتراضية جميع التطبيقات الحساسة.</string>
+    <string name="footer">في هذه المرحلة يعمل الجسر على 127.0.0.1 فقط داخل هذا الهاتف، دون أي اتصال خارجي. الاتصال الخارجي عبر Tailscale Funnel يأتي في المرحلة الثالثة.</string>
     <string name="service_description">قراءة محتوى النافذة النشطة ولقطات الشاشة محليًا وفق إعدادات الخصوصية.</string>
+
+    <string name="bridge_title">جسر MCP المحلي</string>
+    <string name="bridge_running">الخادم: يعمل</string>
+    <string name="bridge_stopped">الخادم: متوقف</string>
+    <string name="start_bridge">تشغيل الجسر</string>
+    <string name="stop_bridge">إيقاف الجسر</string>
+    <string name="pause_action">إيقاف مؤقت</string>
+    <string name="resume_action">استئناف</string>
+    <string name="start_on_boot_title">التشغيل عند بدء التشغيل</string>
+    <string name="start_on_boot_detail">إعادة تشغيل الجسر بعد بدء التشغيل. متوقف افتراضيًا.</string>
+    <string name="clients_count_label">العملاء المقترنين:</string>
+    <string name="pairing_code_label">رمز الاقتران</string>
+    <string name="copy_button">نسخ</string>
+    <string name="new_code_button">رمز جديد</string>
+    <string name="copied_toast">تم النسخ.</string>
+    <string name="no_pairing_code">لا يوجد رمز اقتران حاليًا.</string>
+    <string name="pairing_unavailable">تعذّر عرض رمز الاقتران على هذا الجهاز.</string>
+    <string name="copy_mcp_url">نسخ رابط MCP</string>
+    <string name="share_mcp_url">مشاركة الرابط</string>
+    <string name="copy_setup_prompt">نسخ تعليمات الإعداد</string>
+    <string name="setup_prompt">أنت مساعد إعداد «نبض فون» على هذا الهاتف فقط، عبر http://127.0.0.1:8765/mcp.\n\nلا تطلب من المستخدم لصق رمز الاقتران أو أي سر (كلمة سر العميل أو الرموز) في هذه المحادثة، ولا تعرض أي سر في ردك.\n\nإذا كان عميل MCP يدعم التسجيل الديناميكي OAuth فدعه يسجّل تلقائيًا عبر http://127.0.0.1:8765/.well-known/oauth-authorization-server. ولا تسجّل يدويًا إلا عند الحاجة عبر POST http://127.0.0.1:8765/oauth/register.\n\nوجّه المستخدم إلى صفحة الموافقة على الهاتف http://127.0.0.1:8765/oauth/authorize ليدخل رمز الاقتران بنفسه على صفحة الهاتف ويوافق هناك فقط، ثم يعيدك إلى الاتصال بـ http://127.0.0.1:8765/mcp.\n\nعند الانتهاء رد بـ «تم» فقط.</string>
+
+    <string name="access_protection_title">الوصول والحماية</string>
+    <string name="clients_list_label">العملاء المتصلون</string>
+    <string name="no_clients">لا يوجد عملاء مقترنين بعد.</string>
+    <string name="created_label">أُنشئ:</string>
+    <string name="revoke_all_button">إلغاء كل العملاء والرموز</string>
+    <string name="revoke_all_title">إلغاء الكل؟</string>
+    <string name="revoke_all_message">سيتم إلغاء كل العملاء والرموز فورًا، وستحتاج إلى الاقتران من جديد.</string>
+    <string name="cancel_button">إلغاء</string>
+    <string name="revoked_all_toast">تم إلغاء كل العملاء والرموز.</string>
+    <string name="control_indicator_title">مؤشر التحكم</string>
+    <string name="control_indicator_detail">محفوظ فقط في هذه المرحلة؛ المؤشر نفسه يأتي في المرحلة الرابعة.</string>
+    <string name="operation_log_title">سجل العمليات</string>
+    <string name="no_operations">لا توجد عمليات بعد.</string>
 </resources>

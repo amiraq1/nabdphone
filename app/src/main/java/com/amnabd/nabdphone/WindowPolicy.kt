@@ -1,0 +1,63 @@
+package com.amnabd.nabdphone
+
+/** Simplified view of an AccessibilityWindowInfo so the policy runs on the JVM. */
+data class WindowModel(
+    val type: Int,
+    val packageName: String?,
+    val isFocused: Boolean,
+    val isActive: Boolean
+)
+
+/**
+ * Decides whether the whole display may be captured. takeScreenshot grabs every visible
+ * window (keyboard, overlays, notification shade, split screen), so checking only the
+ * active window's package is not enough. Any doubt refuses (fail closed).
+ *
+ * Window type values mirror AccessibilityWindowInfo.TYPE_* (API 28-36).
+ */
+object WindowPolicy {
+    const val TYPE_APPLICATION = 1
+    const val TYPE_INPUT_METHOD = 2
+    const val TYPE_SYSTEM = 3
+    const val TYPE_ACCESSIBILITY_OVERLAY = 4
+    const val TYPE_SPLIT_SCREEN_DIVIDER = 5
+    const val TYPE_MAGNIFICATION_OVERLAY = 6
+
+    const val SYSTEM_UI_PACKAGE = "com.android.systemui"
+
+    /** Highest priority first. */
+    private val priority = listOf(
+        "self_app", "sensitive_window", "ime_visible", "overlay_present",
+        "system_ui_active", "multi_window", "unknown_foreground"
+    )
+
+    fun refusal(windows: List<WindowModel>, guard: Boolean, extras: List<String>): String? {
+        if (windows.isEmpty()) return "unknown_foreground"
+        val reasons = HashSet<String>()
+        var appWindows = 0
+        for (w in windows) {
+            val pkg = w.packageName
+            if (ReadPolicy.isSelf(pkg)) reasons.add("self_app")
+            when (w.type) {
+                TYPE_APPLICATION -> {
+                    appWindows++
+                    if (pkg.isNullOrBlank()) reasons.add("unknown_foreground")
+                    else if (guard && SensitiveApps.isSensitive(pkg, extras)) reasons.add("sensitive_window")
+                }
+                TYPE_INPUT_METHOD -> reasons.add("ime_visible")
+                TYPE_ACCESSIBILITY_OVERLAY, TYPE_MAGNIFICATION_OVERLAY -> reasons.add("overlay_present")
+                TYPE_SPLIT_SCREEN_DIVIDER -> reasons.add("multi_window")
+                TYPE_SYSTEM -> when {
+                    // Status/navigation bars belong to SystemUI; the open shade holds focus.
+                    pkg == SYSTEM_UI_PACKAGE -> if (w.isActive || w.isFocused) reasons.add("system_ui_active")
+                    // Any other system-level window (for example TYPE_APPLICATION_OVERLAY) can draw over apps.
+                    else -> reasons.add("overlay_present")
+                }
+                else -> reasons.add("overlay_present")
+            }
+        }
+        if (appWindows == 0) reasons.add("unknown_foreground")
+        if (appWindows > 1) reasons.add("multi_window")
+        return priority.firstOrNull { it in reasons }
+    }
+}

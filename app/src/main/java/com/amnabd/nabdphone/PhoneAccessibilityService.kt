@@ -47,6 +47,23 @@ class PhoneAccessibilityService : AccessibilityService() {
         } catch (_: Exception) { null }
     }
 
+    /**
+     * takeScreenshot captures every visible window, so the whole window list is checked
+     * (keyboard, overlays, shade, split screen, sensitive or own-app windows), not just the active one.
+     */
+    private fun windowsRefusal(): String? {
+        val models = try {
+            windows.map { w ->
+                val pkg = try {
+                    val r = w.root
+                    try { r?.packageName?.toString() } finally { r?.recycle() }
+                } catch (_: Exception) { null }
+                WindowModel(w.type, pkg, w.isFocused, w.isActive)
+            }
+        } catch (_: Exception) { return "unknown_foreground" }
+        return WindowPolicy.refusal(models, Prefs.guardOn(this), Prefs.extraSensitive(this))
+    }
+
     private fun denied(pkg: String?): String? = ReadPolicy.refusal(
         Prefs.pauseOn(this), Prefs.guardOn(this), pkg, Prefs.extraSensitive(this)
     )
@@ -74,6 +91,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(refusal("unsupported")); return }
         val pkg = currentForegroundPackage()
         denied(pkg)?.let { onResult(refusal(it)); return }
+        windowsRefusal()?.let { onResult(refusal(it)); return }
         val revision = windowRevision.get()
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
@@ -83,7 +101,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                     var scaled: Bitmap? = null
                     val result = try {
                         val laterPkg = currentForegroundPackage()
-                        val reason = denied(laterPkg)
+                        val reason = denied(laterPkg) ?: windowsRefusal()
                         when {
                             reason != null -> refusal(reason)
                             pkg != laterPkg || revision != windowRevision.get() -> refusal("window_changed")
@@ -97,7 +115,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                                     ) else src
                                     val out = ByteArrayOutputStream()
                                     if (scaled?.compress(Bitmap.CompressFormat.JPEG, 80, out) != true) refusal("capture_failed")
-                                    else if (denied(currentForegroundPackage()) != null || pkg != currentForegroundPackage() || revision != windowRevision.get()) refusal("window_changed")
+                                    else if (denied(currentForegroundPackage()) != null || windowsRefusal() != null || pkg != currentForegroundPackage() || revision != windowRevision.get()) refusal("window_changed")
                                     else "{\"jpegBase64\":\"${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}\"}"
                                 }
                             }

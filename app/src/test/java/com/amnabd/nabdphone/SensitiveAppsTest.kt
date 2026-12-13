@@ -11,7 +11,8 @@ class SensitiveAppsTest {
     @Test fun userAddition() { assertTrue(SensitiveApps.isSensitive("com.foo", listOf("com.foo"))) }
     @Test fun nullPackage() { assertFalse(SensitiveApps.isSensitive(null)) }
     @Test fun newPackages() {
-        assertTrue(SensitiveApps.isSensitive("com.proton.android.pass"))
+        assertTrue(SensitiveApps.isSensitive("proton.android.pass"))
+        assertTrue(SensitiveApps.isSensitive("org.fedorahosted.freeotp"))
         assertTrue(SensitiveApps.isSensitive("com.beemdevelopment.aegis"))
         assertTrue(SensitiveApps.isSensitive("com.google.android.apps.walletnfcrel"))
         assertTrue(SensitiveApps.isSensitive("com.azure.authenticator"))

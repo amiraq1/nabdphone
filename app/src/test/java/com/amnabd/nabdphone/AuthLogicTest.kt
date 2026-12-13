@@ -20,4 +20,9 @@ class JsonRpcTest {
         val e = JsonRpc.error(1, JsonRpc.INVALID_REQUEST, "bad")
         assertEquals(-32600, e.getJSONObject("error").getInt("code"))
     }
+    @Test fun errorWithNullIdSerializesIdNull() {
+        val e = JsonRpc.error(null, JsonRpc.PARSE_ERROR, "bad")
+        assertTrue(e.isNull("id"))
+        assertEquals(-32700, e.getJSONObject("error").getInt("code"))
+    }
 }

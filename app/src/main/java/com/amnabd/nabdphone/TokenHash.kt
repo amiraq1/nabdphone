@@ -8,6 +8,13 @@ object TokenHash {
         val d = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
         return d.joinToString("") { "%02x".format(it) }
     }
-    fun equalsHash(token: String, storedHash: String): Boolean =
-        sha256Hex(token).equals(storedHash, ignoreCase = true)
+    fun equalsHash(token: String, storedHash: String): Boolean {
+        val computed = sha256Hex(token)
+        val expected = storedHash.trim().lowercase()
+        if (computed.length != expected.length) return false
+        return MessageDigest.isEqual(
+            computed.toByteArray(Charsets.US_ASCII),
+            expected.toByteArray(Charsets.US_ASCII)
+        )
+    }
 }

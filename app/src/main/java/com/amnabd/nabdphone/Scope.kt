@@ -13,4 +13,8 @@ object Scope {
         return null
     }
     fun containsControl(requested: Collection<String>): Boolean = requested.contains(CONTROL)
+
+    /** Splits a space-separated OAuth scope string; blank/null yields an empty list. */
+    fun parse(raw: String?): List<String> =
+        raw.orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
 }

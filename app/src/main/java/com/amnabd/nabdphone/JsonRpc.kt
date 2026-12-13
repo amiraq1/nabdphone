@@ -20,10 +20,11 @@ object JsonRpc {
     }
 
     fun error(id: Any?, code: Int, message: String): JSONObject =
-        JSONObject().put("jsonrpc", "2.0").put("id", id).put("error", JSONObject().put("code", code).put("message", message))
+        JSONObject().put("jsonrpc", "2.0").put("id", id ?: JSONObject.NULL)
+            .put("error", JSONObject().put("code", code).put("message", message))
 
     fun result(id: Any?, result: Any): JSONObject =
-        JSONObject().put("jsonrpc", "2.0").put("id", id).put("result", result)
+        JSONObject().put("jsonrpc", "2.0").put("id", id ?: JSONObject.NULL).put("result", result)
 
     const val PARSE_ERROR = -32700
     const val INVALID_REQUEST = -32600

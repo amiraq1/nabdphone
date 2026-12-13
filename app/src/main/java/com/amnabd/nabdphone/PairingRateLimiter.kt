@@ -27,4 +27,14 @@ class PairingRateLimiter(
     fun recordSuccess() { failures = 0; lockoutUntil = 0L }
 
     fun remainingLockoutMs(now: Long): Long = (lockoutUntil - now).coerceAtLeast(0L)
+
+    // Snapshot/restore so the Android backend can persist (non-secret) limiter state
+    // across process restarts without changing failure semantics.
+    fun failuresSnapshot(): Int = failures
+    fun lockoutUntilSnapshot(): Long = lockoutUntil
+
+    fun restore(failures: Int, lockoutUntilMs: Long) {
+        this.failures = failures.coerceAtLeast(0)
+        this.lockoutUntil = lockoutUntilMs.coerceAtLeast(0L)
+    }
 }

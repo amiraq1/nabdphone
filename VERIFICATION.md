@@ -1,3 +1,35 @@
+# Verification - reconciliation with main (37fc730), code-replay fix, Android pre-flight
+
+Branch `phase3/tailscale-funnel` = Phase A patches + Phase 3 patches, rebuilt on `a7a36ab` (PR #3) and merged with `main` `37fc730` (PR #4). Nothing was pushed. This section supersedes the numbers in the older sections below.
+
+## Gate (this commit)
+
+- `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: `BUILD SUCCESSFUL`.
+- JVM: 197 tests, 0 failures, 0 skipped (8 new for the code-replay fix, 2 for `DnsServers`).
+- Lint: 0 errors, 8 warnings (UnusedAttribute 1, QueryPermissionsNeeded 1, GradleDependency 3, DataExtractionRules 1, HardcodedText 2). The earlier 16-warning count dropped by the 5 `SetTextI18n`, 1 `UnusedResources` and 1 `TypographyDashes` fixes, and main's own baseline was 10.
+- Go (`funnel-daemon/`): `go test ./...` ok, 12 tests (4 new DNS tests); `go vet ./...` clean.
+- `app-debug.apk` is 21,646,483 bytes and contains `lib/arm64-v8a/libnabdfunnel.so` (22,159,768 bytes, `android/arm64`, NDK 27.2). Merged manifest: `allowBackup=false`, `extractNativeLibs=true`; permissions INTERNET, ACCESS_NETWORK_STATE (new, normal, no prompt), FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED (already in main).
+
+## Merge with main
+
+Conflicts were in HttpRouter, MainActivity, OAuthStore, AndroidBridgeBackend, HttpRouterTest, VERIFICATION. Resolution: `PairingCodes` (PR #4) is the single source of the code and digit normalization; `PairingSession` (Phase A F-02) still enforces 10-minute life and single use on top; the pairing window (Phase 3) is opened by the same rotation. `PairingCheck` has both `Unavailable` and `Expired`. `PhoneAccessibilityService`, `WindowPolicy` and `ReadPolicy` were not touched by PR #3/#4, so `self_app` refusal (unconditional) and the before/after `WindowPolicy` check around `takeScreenshot` are unchanged (SelfAppPolicyTest, WindowPolicyTest pass).
+
+## authorization_code replay (RFC 6749 4.1.2)
+
+A successful exchange records `ConsumedCode(hash, familyId, expiry = refresh lifetime)`. Replaying the code revokes every token of that family and returns `invalid_grant`. The record is serialized (`consumed_codes`), pruned on expiry, capped at 1024, and cleared by Revoke All. Tests: replay revokes access and refresh; replay also kills already-rotated tokens; survives serialize/deserialize after the 5-minute code TTL; same through `CachedOAuthStore` across reloads.
+
+## Android pre-flight
+
+1. `packaging.jniLibs.useLegacyPackaging = true` added; manifest already had `extractNativeLibs="true"`.
+2. DNS: Android passes the active network's DNS servers in `NABD_DNS_SERVERS`; the helper uses them for a pure-Go resolver. With no env value and no `/etc/resolv.conf` it falls back to 1.1.1.1 and 8.8.8.8.
+3. `BridgeService`: `startForeground()` is the first statement of `onStartCommand()`, including the pause and null-intent paths; the bind runs afterwards on a worker thread; bind failure still posts the error notification and stops the service.
+4. Lint: SetTextI18n and UnusedResources fixed with string resources; TypographyDashes suppressed on the one string where a literal hyphen is the intended character.
+
+## Not verified
+
+No device or emulator was available. Not exercised: install on Android 10-16, `startForeground()` timing, the helper process starting from `nativeLibraryDir`, DNS resolution on a real network, a Tailscale login, Funnel reachability, Chrome consent flow. The replay revocation is in memory first; if the disk write fails the cache is dropped and the old state reloads (existing fail-closed policy).
+
+---
 # Verification - Phase 3 (Tailscale transport and pre-Internet hardening)
 
 Date: 2026-12-13. Branch `phase3/tailscale-funnel`, built on `phase2/security-hardening-a` (Phase A was not yet merged into `main` when this was written; nothing was pushed).

@@ -305,7 +305,7 @@ class MainActivity : AppCompatActivity() {
         when (state) {
             is TunnelState.Ready -> {
                 tunnelStatus.setText(R.string.tunnel_state_ready)
-                tunnelUrl.text = "https://${state.fqdn}/mcp"
+                tunnelUrl.text = getString(R.string.tunnel_mcp_url, state.fqdn)
                 copyTunnelUrl.visibility = android.view.View.VISIBLE
             }
             is TunnelState.AuthRequired -> {
@@ -362,11 +362,11 @@ class MainActivity : AppCompatActivity() {
     private fun refreshClients() {
         clientsContainer.removeAllViews()
         val clients = AndroidBridgeBackend(this).listClients()
-        clientsCount.text = "${getString(R.string.clients_count_label)} ${clients.size}"
+        clientsCount.text = getString(R.string.clients_count_line, getString(R.string.clients_count_label), clients.size)
         val df = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.ROOT)
         for (c in clients) {
             val row = TextView(this)
-            row.text = "${c.clientId}\n${getString(R.string.created_label)} ${df.format(java.util.Date(c.createdAtMs))}"
+            row.text = getString(R.string.client_row, c.clientId, getString(R.string.created_label), df.format(java.util.Date(c.createdAtMs)))
             row.textSize = 14f
             row.setTextColor(androidx.core.content.ContextCompat.getColor(this, R.color.ink))
             clientsContainer.addView(row)

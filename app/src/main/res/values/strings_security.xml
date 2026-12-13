@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <string name="notif_channel_name">جسر MCP</string>
     <string name="notif_title">جسر نبض فون</string>
     <string name="notif_text">محلي فقط: 127.0.0.1</string>
@@ -23,7 +23,7 @@
     <string name="mode_tailnet">شبكة Tailnet الخاصة</string>
     <string name="mode_funnel">إنترنت عام (Funnel)</string>
     <string name="funnel_warning">تحذير: Funnel يجعل الجسر قابلاً للوصول من الإنترنت العام. يبقى الاقتران مغلقاً إلا أثناء نافذة تفتحها بنفسك، ولا تفتحها إلا لعميل تثق به.</string>
-    <string name="ts_hostname_hint">اسم الجهاز (a-z و0-9 و- فقط)</string>
+    <string name="ts_hostname_hint" tools:ignore="TypographyDashes">اسم الجهاز (a-z و0-9 و- فقط)</string>
     <string name="ts_hostname_save">حفظ اسم الجهاز</string>
     <string name="ts_hostname_invalid">اسم غير صالح. استخدم أحرفاً لاتينية صغيرة وأرقاماً وشرطة فقط.</string>
     <string name="ts_authkey_hint">مفتاح Auth اختياري (يُخزَّن مشفّراً)</string>

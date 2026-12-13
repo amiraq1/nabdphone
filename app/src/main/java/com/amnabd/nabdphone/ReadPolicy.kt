@@ -7,7 +7,7 @@ object ReadPolicy {
 
     /**
      * This app's own package. It is refused unconditionally (even with the sensitive guard
-     * off) because MainActivity shows the pairing code, and FLAG_SECURE does not stop the
+     * off) because MainActivity shows the pairing code, and window capture protection would not stop the
      * accessibility tree or AccessibilityService.takeScreenshot.
      */
     const val SELF_PACKAGE = "com.amnabd.nabdphone"

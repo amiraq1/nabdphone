@@ -25,6 +25,8 @@ func main() {
 		os.Exit(2)
 	}
 
+	configureDNS(os.Getenv)
+
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	// Closing stdin is the supervisor's polite stop request.

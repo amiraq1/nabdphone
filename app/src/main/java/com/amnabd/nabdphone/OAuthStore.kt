@@ -37,6 +37,8 @@ data class TokenRecord(
     val replacedByHash: String? = null
 )
 
+data class ConsumedCode(val codeHash: String, val familyId: String, val expiresAtMs: Long)
+
 data class CodeRecord(
     val codeHash: String,
     val clientId: String,
@@ -126,10 +128,12 @@ interface BridgeBackend : OAuthPort {
 class OAuthStore private constructor(
     private val clients: MutableMap<String, ClientRecord>,
     private val tokens: MutableMap<String, TokenRecord>,
-    private val codes: MutableMap<String, CodeRecord>
+    private val codes: MutableMap<String, CodeRecord>,
+    /** Hashes of authorization codes that were successfully exchanged, with the token family they produced. */
+    private val consumed: MutableMap<String, ConsumedCode> = linkedMapOf()
 ) : OAuthPort {
 
-    constructor() : this(linkedMapOf(), linkedMapOf(), linkedMapOf())
+    constructor() : this(linkedMapOf(), linkedMapOf(), linkedMapOf(), linkedMapOf())
 
     private val random = SecureRandom()
 
@@ -142,6 +146,8 @@ class OAuthStore private constructor(
     private fun pruneExpired(nowMs: Long) {
         val codeIt = codes.values.iterator()
         while (codeIt.hasNext()) if (nowMs >= codeIt.next().expiresAtMs) codeIt.remove()
+        val consumedIt = consumed.values.iterator()
+        while (consumedIt.hasNext()) if (nowMs >= consumedIt.next().expiresAtMs) consumedIt.remove()
         val tokenIt = tokens.values.iterator()
         while (tokenIt.hasNext()) if (nowMs >= tokenIt.next().expiresAtMs) tokenIt.remove()
         // Dynamic registrations that never completed authorization must not hold a slot forever.
@@ -252,6 +258,13 @@ class OAuthStore private constructor(
         pruneExpired(nowMs)
         if (code.isBlank()) return TokenOutcome.Failure("invalid_request", "code is required")
         val hash = TokenHash.sha256Hex(code)
+        // RFC 6749 4.1.2: a code that was already redeemed successfully is a replay. Revoke every token
+        // issued from it (the whole family) and refuse. This is checked before the (short-lived) code
+        // table because that entry is gone after the exchange.
+        consumed[hash]?.let { prior ->
+            revokeFamily(prior.familyId)
+            return TokenOutcome.Failure("invalid_grant", "code already used")
+        }
         val rec = codes[hash] ?: return TokenOutcome.Failure("invalid_grant", "code not found or expired")
         // Consume on any exchange attempt so a leaked/guessed code cannot be retried.
         codes[hash] = rec.copy(used = true)
@@ -269,7 +282,10 @@ class OAuthStore private constructor(
             return TokenOutcome.Failure("invalid_grant", "PKCE verification failed")
         }
         clients[client.clientId] = client.copy(activated = true)
-        val (access, refresh, _) = issueTokenPair(rec.clientId, rec.scope, UUID.randomUUID().toString(), nowMs)
+        val familyId = UUID.randomUUID().toString()
+        val (access, refresh, _) = issueTokenPair(rec.clientId, rec.scope, familyId, nowMs)
+        consumed[hash] = ConsumedCode(hash, familyId, nowMs + CONSUMED_CODE_TTL_MS)
+        while (consumed.size > MAX_CONSUMED) consumed.remove(consumed.keys.first())
         return TokenOutcome.Success(
             accessToken = access, refreshToken = refresh, clientId = client.clientId,
             scope = rec.scope, expiresInSeconds = TokenExpiry.ACCESS_TTL_MS / 1000
@@ -332,6 +348,7 @@ class OAuthStore private constructor(
         clients.clear()
         tokens.clear()
         codes.clear()
+        consumed.clear()
     }
 
     @Synchronized
@@ -391,12 +408,19 @@ class OAuthStore private constructor(
                     .put("used", code.used)
             )
         }
-        return root.put("clients", clientArr).put("tokens", tokenArr).put("codes", codeArr).toString()
+        val consumedArr = JSONArray()
+        for (c in consumed.values) {
+            consumedArr.put(JSONObject().put("code_hash", c.codeHash).put("family_id", c.familyId).put("expires_at_ms", c.expiresAtMs))
+        }
+        return root.put("clients", clientArr).put("tokens", tokenArr).put("codes", codeArr).put("consumed_codes", consumedArr).toString()
     }
 
     companion object {
         const val CODE_TTL_MS = 5 * 60 * 1000L
         const val REFRESH_TTL_MS = 30L * 24 * 60 * 60 * 1000L
+        /** A redeemed code stays recognisable as long as the refresh token of its family can live. */
+        const val CONSUMED_CODE_TTL_MS = REFRESH_TTL_MS
+        const val MAX_CONSUMED = 1024
         const val MAX_CLIENTS = 64
         const val UNACTIVATED_CLIENT_TTL_MS = 15 * 60 * 1000L
         const val MAX_SERIALIZED = 4_000_000
@@ -507,7 +531,16 @@ class OAuthStore private constructor(
                         used = o.optBoolean("used", false)
                     )
                 }
-                OAuthStore(clients, tokens, codes)
+                val consumed = linkedMapOf<String, ConsumedCode>()
+                val consumedArr = root.optJSONArray("consumed_codes") ?: JSONArray()
+                for (i in 0 until consumedArr.length()) {
+                    val o = consumedArr.optJSONObject(i) ?: continue
+                    val hash = o.optString("code_hash")
+                    val family = o.optString("family_id")
+                    if (hash.isBlank() || family.isBlank()) continue
+                    consumed[hash] = ConsumedCode(hash, family, o.optLong("expires_at_ms", 0L))
+                }
+                OAuthStore(clients, tokens, codes, consumed)
             } catch (e: Exception) {
                 OAuthStore()
             }

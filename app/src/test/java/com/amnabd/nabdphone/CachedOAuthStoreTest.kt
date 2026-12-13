@@ -62,6 +62,24 @@ class CachedOAuthStoreTest {
         assertTrue(third.validateAccessToken(rotated.accessToken, now) is AccessOutcome.Invalid)
     }
 
+    @Test fun replayedCodeRevokesTheFamilyAndStaysRevokedAcrossReload() {
+        val storage = MemStorage()
+        val first = CachedOAuthStore(storage) { now }
+        val c = first.registerClient("c", listOf(redirect), null, now) as RegisterOutcome.Success
+        val code = (first.createAuthorizationCode(c.client.clientId, redirect, "phone:read", challenge(verifier), now) as CreateCodeOutcome.Success).code
+        val t = first.exchangeAuthorizationCode(code, c.client.clientId, redirect, verifier, c.clientSecret, now) as TokenOutcome.Success
+
+        val later = now + OAuthStore.CODE_TTL_MS + 1_000 // the plain code entry is long gone
+        val second = CachedOAuthStore(storage) { later } // new process: state comes from the blob
+        assertTrue(second.validateAccessToken(t.accessToken, later) is AccessOutcome.Valid)
+        val replay = second.exchangeAuthorizationCode(code, c.client.clientId, redirect, verifier, c.clientSecret, later)
+        assertEquals("invalid_grant", (replay as TokenOutcome.Failure).error)
+        assertTrue(second.validateAccessToken(t.accessToken, later) is AccessOutcome.Invalid)
+
+        val third = CachedOAuthStore(storage) { later }
+        assertTrue(third.validateAccessToken(t.accessToken, later) is AccessOutcome.Invalid)
+        assertTrue(third.rotateRefreshToken(t.refreshToken, c.client.clientId, c.clientSecret, later) is TokenOutcome.Failure)
+    }
     @Test fun sixteenThreadsLoseNothingAndNeverThrow() {
         val storage = MemStorage()
         val store = CachedOAuthStore(storage) { now }

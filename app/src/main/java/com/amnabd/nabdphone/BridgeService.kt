@@ -18,6 +18,7 @@ import kotlin.concurrent.thread
 class BridgeService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var failed = false
+    private val workerStarted = java.util.concurrent.atomic.AtomicBoolean(false)
 
     private val tunnelListener = TunnelSupervisor.Listener { main.post { refreshNotification() } }
 
@@ -33,18 +34,42 @@ class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        // First statement, before any other work: Android 14-16 throw
+        // ForegroundServiceDidNotStartInTimeException if startForeground() is late. This also covers
+        // the pause action and a sticky restart (null intent), which must still call it once.
+        enterForeground()
+        if (intent?.action == ACTION_PAUSE) {
+            // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
+            PairingWindowController(PrefsWindowStore(this)).close()
+            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()
+            TunnelSupervisor.stop()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        startWorkerOnce()
+        return START_STICKY
+    }
+
+    private fun enterForeground() {
         val notif = buildNotif()
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
             startForeground(NOTIF_ID, notif)
         }
+    }
+
+    private fun startWorkerOnce() {
+        if (!workerStarted.compareAndSet(false, true)) return
         TunnelSupervisor.addListener(tunnelListener)
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
-        // Bind off the main thread. The foreground notification above is only the "starting"
-        // state: if bind() fails it is replaced by an error and the service stops, so the
-        // notification never claims a server that is not listening. The tunnel starts only after
-        // the local server is up (it forwards to it) and never while paused or in LOCAL_ONLY.
+        // Bind off the main thread, after the foreground notification is up. That notification is only
+        // the "starting" state: if bind() fails it is replaced by an error and the service stops, so
+        // it never claims a server that is not listening. The tunnel starts only after the local
+        // server is up (it forwards to it) and never while paused or in LOCAL_ONLY.
         val appContext = applicationContext
         thread(name = "nabd-start") {
             val result = LocalServer.start(appContext)
@@ -55,19 +80,6 @@ class BridgeService : Service() {
             }
         }
     }
-
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_PAUSE) {
-            // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
-            PairingWindowController(PrefsWindowStore(this)).close()
-            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()
-            TunnelSupervisor.stop()
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        return START_STICKY
-    }
-
     override fun onDestroy() {
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         TunnelSupervisor.removeListener(tunnelListener)

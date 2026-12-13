@@ -35,7 +35,6 @@
     <string name="clients_count_label">العملاء المقترنين:</string>
     <string name="pairing_code_label">رمز الاقتران</string>
     <string name="copy_button">نسخ</string>
-    <string name="new_code_button">رمز جديد</string>
     <string name="copied_toast">تم النسخ.</string>
     <string name="no_pairing_code">لا يوجد رمز اقتران حاليًا.</string>
     <string name="pairing_unavailable">تعذّر عرض رمز الاقتران على هذا الجهاز.</string>
@@ -57,4 +56,7 @@
     <string name="control_indicator_detail">محفوظ فقط في هذه المرحلة؛ المؤشر نفسه يأتي في المرحلة الرابعة.</string>
     <string name="operation_log_title">سجل العمليات</string>
     <string name="no_operations">لا توجد عمليات بعد.</string>
+    <string name="tunnel_mcp_url">https://%1$s/mcp</string>
+    <string name="clients_count_line">%1$s %2$d</string>
+    <string name="client_row">%1$s\n%2$s %3$s</string>
 </resources>

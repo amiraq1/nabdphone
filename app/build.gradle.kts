@@ -29,6 +29,12 @@ android {
     kotlinOptions {
         jvmTarget = "17"
     }
+    packaging {
+        jniLibs {
+            // libnabdfunnel.so is executed as a process, so it must exist as a real file in nativeLibraryDir.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {

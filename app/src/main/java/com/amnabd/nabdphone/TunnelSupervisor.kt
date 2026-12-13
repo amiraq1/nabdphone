@@ -125,6 +125,7 @@ object TunnelSupervisor {
             put("NABD_UPSTREAM", "127.0.0.1:${LocalServer.PORT}")
             put("NABD_PROXY_SECRET", ProxySecret.generate())
             put("HOME", ctx.filesDir.absolutePath)
+            put("NABD_DNS_SERVERS", DnsServers.forEnvironment(ctx))
             TunnelSecretStore.read(ctx)?.let { put("NABD_TS_AUTHKEY", it) }
         }
         val p = try {

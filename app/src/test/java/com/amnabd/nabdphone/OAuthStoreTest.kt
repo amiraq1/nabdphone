@@ -194,4 +194,76 @@ class OAuthStoreTest {
     @Test fun pkceChallengeHelperMatchesRfcVector() {
         assertEquals(challenge, challengeFor(verifier))
     }
+
+    // ---------- RFC 6749 4.1.2: replay of a redeemed authorization code ----------
+
+    private fun redeem(store: OAuthStore, clientId: String, secret: String?, code: String) =
+        store.exchangeAuthorizationCode(code, clientId, redirect, verifier, secret, now)
+
+    @Test fun replayedCodeRevokesTheWholeFamilyImmediately() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val code = codeFor(store, client.clientId)
+        val first = redeem(store, client.clientId, secret, code) as TokenOutcome.Success
+        assertTrue(store.validateAccessToken(first.accessToken, now) is AccessOutcome.Valid)
+
+        val replay = redeem(store, client.clientId, secret, code)
+        assertTrue("$replay", replay is TokenOutcome.Failure)
+        assertEquals("invalid_grant", (replay as TokenOutcome.Failure).error)
+        assertTrue(store.validateAccessToken(first.accessToken, now) is AccessOutcome.Invalid)
+        val refresh = store.rotateRefreshToken(first.refreshToken, client.clientId, secret, now)
+        assertEquals("invalid_grant", (refresh as TokenOutcome.Failure).error)
+    }
+
+    @Test fun replayAlsoKillsTokensAlreadyRotatedFromTheFamily() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val code = codeFor(store, client.clientId)
+        val first = redeem(store, client.clientId, secret, code) as TokenOutcome.Success
+        val rotated = store.rotateRefreshToken(first.refreshToken, client.clientId, secret, now + 1) as TokenOutcome.Success
+        assertTrue(store.validateAccessToken(rotated.accessToken, now + 1) is AccessOutcome.Valid)
+        redeem(store, client.clientId, secret, code)
+        assertTrue(store.validateAccessToken(rotated.accessToken, now + 1) is AccessOutcome.Invalid)
+        assertTrue(store.rotateRefreshToken(rotated.refreshToken, client.clientId, secret, now + 2) is TokenOutcome.Failure)
+    }
+
+    @Test fun replayRevocationSurvivesSerializeDeserialize() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val code = codeFor(store, client.clientId)
+        val first = redeem(store, client.clientId, secret, code) as TokenOutcome.Success
+
+        // Restart between the successful exchange and the replay, long after the 5-minute code TTL.
+        val restored = OAuthStore.deserialize(store.serialize())
+        val later = now + OAuthStore.CODE_TTL_MS + 60_000
+        assertTrue(restored.validateAccessToken(first.accessToken, later) is AccessOutcome.Valid)
+        val replay = restored.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, secret, later)
+        assertEquals("invalid_grant", (replay as TokenOutcome.Failure).error)
+        assertTrue(restored.validateAccessToken(first.accessToken, later) is AccessOutcome.Invalid)
+
+        // The revoked state itself also persists.
+        val again = OAuthStore.deserialize(restored.serialize())
+        assertTrue(again.validateAccessToken(first.accessToken, later) is AccessOutcome.Invalid)
+        assertTrue(again.rotateRefreshToken(first.refreshToken, client.clientId, secret, later) is TokenOutcome.Failure)
+    }
+
+    @Test fun consumedCodeRecordExpiresWithTheRefreshLifetime() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val code = codeFor(store, client.clientId)
+        redeem(store, client.clientId, secret, code)
+        assertTrue(store.serialize().contains("consumed_codes"))
+        val past = now + OAuthStore.CONSUMED_CODE_TTL_MS + 1
+        store.exchangeAuthorizationCode("x", client.clientId, redirect, verifier, secret, past) // triggers pruning
+        assertFalse(store.serialize().contains(TokenHash.sha256Hex(code)))
+    }
+
+    @Test fun revokeAllForgetsConsumedCodes() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val code = codeFor(store, client.clientId)
+        redeem(store, client.clientId, secret, code)
+        store.revokeAll()
+        assertFalse(store.serialize().contains(TokenHash.sha256Hex(code)))
+    }
 }

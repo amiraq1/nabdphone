@@ -1,3 +1,15 @@
+# Verification - consent "approve" button did nothing in Chrome Android
+
+Root cause: the consent page was served with `Content-Security-Policy: ... form-action 'self'`. Chromium applies `form-action` to the redirect that answers the form POST. The server handled the POST and answered `302` to the client's callback (`http://127.0.0.1:<other port>/...`), a different origin from the page, and the browser blocked it silently (console only). Fix: the consent page (and its wrong-code re-render) allows `form-action 'self' <origin of the already validated redirect_uri>`. Error pages are unchanged.
+
+Ruled out: a blocked server. `LocalServer` starts one thread per connection; `LocalServerConnectionTest` runs the production accept loop with idle pre-connections and a half-sent request open, and the POST is still answered with the 302. Markup is correct (`type="submit"`, `method="post"`, `action="/oauth/authorize"`).
+
+- Browser repro (Microsoft Edge 159.0.4402.55 (Chromium), headless, CDP, `nabdphone-audit/repro/consent-csp-edge.mjs`, mock server with the same headers and markup): with `form-action 'self'` the server receives the POST, the callback receives nothing, console: `Sending form data ... violates ... "form-action 'self'". The request has been blocked.` With the origin added, the callback receives the request.
+- Regression tests: 6 in `HttpRouterTest`, 3 in `LocalServerConnectionTest`. With the fix disabled, 4 of them fail.
+- Gate `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: BUILD SUCCESSFUL, 104 JVM tests, 0 failures, lint 0 errors / 10 warnings (same as main).
+- Not verified: Chrome on a real Android device.
+
+---
 # Verification - pairing code rejected on the consent page
 
 Reported on a real device (main `8a5b356`): the code shown in the UI and copied with the Copy button was refused as wrong, and Arabic-Indic digits were refused too.

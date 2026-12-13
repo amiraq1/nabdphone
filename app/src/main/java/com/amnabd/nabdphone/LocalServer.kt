@@ -53,10 +53,7 @@ object LocalServer {
                 val socket = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
                 serverSocket = socket
                 running = true
-                while (running && !socket.isClosed) {
-                    val client = socket.accept()
-                    thread { handleClient(client, activeRouter) }
-                }
+                acceptLoop(socket, activeRouter) { running }
             } catch (e: Exception) {
                 if (!stopping) {
                     lastError = "فشل بدء الخادم (المنفذ مستخدم غالبًا): ${e.javaClass.simpleName}"
@@ -79,7 +76,15 @@ object LocalServer {
         router = null
     }
 
-    private fun handleClient(client: Socket, activeRouter: HttpRouter) {
+    /** One thread per connection: an idle or keep-alive connection can never hold up another one. */
+    internal fun acceptLoop(socket: ServerSocket, activeRouter: HttpRouter, isRunning: () -> Boolean = { true }) {
+        while (isRunning() && !socket.isClosed) {
+            val client = socket.accept()
+            thread { handleClient(client, activeRouter) }
+        }
+    }
+
+    internal fun handleClient(client: Socket, activeRouter: HttpRouter) {
         try {
             client.use { c ->
                 c.soTimeout = 30_000

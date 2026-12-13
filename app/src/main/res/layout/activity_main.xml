@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:padding="24dp">
+    <TextView android:id="@+id/statusText" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textSize="18sp"/>
+    <Switch android:id="@+id/guardSwitch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="حارس التطبيقات الحساسة"/>
+    <Switch android:id="@+id/pauseSwitch" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="إيقاف مؤقت"/>
+    <Button android:id="@+id/openAccessibility" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="فتح إعدادات الإمكانية"/>
+</LinearLayout>

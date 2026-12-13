@@ -1,3 +1,25 @@
 <resources>
-    <string name="app_name">NabdPhone</string>
+    <string name="app_name">نبض فون</string>
+    <string name="eyebrow">المرحلة الأولى · قراءة محلية</string>
+    <string name="intro">تحكّم واضح في صلاحية الوصول وحماية التطبيقات الحساسة.</string>
+    <string name="status_label">حالة خدمة إمكانية الوصول</string>
+    <string name="status_on">الخدمة مفعّلة</string>
+    <string name="status_off">الخدمة غير مفعّلة</string>
+    <string name="status_on_detail">يمكن لخدمة نبض فون العمل وفق إعدادات الحماية أدناه.</string>
+    <string name="status_off_detail">فعّل الخدمة من إعدادات الجهاز لتمكين القراءة المحلية.</string>
+    <string name="open_settings">فتح إعدادات إمكانية الوصول</string>
+    <string name="settings_unavailable">تعذّر فتح إعدادات إمكانية الوصول على هذا الجهاز.</string>
+    <string name="privacy_title">الخصوصية والتحكم</string>
+    <string name="guard_title">حماية التطبيقات الحساسة</string>
+    <string name="guard_detail">رفض القراءة للتطبيقات المحمية. يُنصح بإبقائها مفعّلة.</string>
+    <string name="pause_title">إيقاف مؤقت</string>
+    <string name="pause_detail">إيقاف قراءة الشجرة ولقطات الشاشة فورًا.</string>
+    <string name="packages_title">تطبيقات إضافية للحماية</string>
+    <string name="packages_detail">أضف معرّف حزمة واحدًا في كل سطر أو افصل بينها بفاصلة. تسري القائمة عند تفعيل الحماية.</string>
+    <string name="packages_hint">com.example.app</string>
+    <string name="packages_invalid">أدخل معرّفات حزم صالحة، مثل com.example.app</string>
+    <string name="packages_saved">تم حفظ القائمة الإضافية.</string>
+    <string name="save_packages">حفظ القائمة</string>
+    <string name="footer">لا يتصل التطبيق بالإنترنت في هذه المرحلة. لا تشمل القائمة الافتراضية جميع التطبيقات الحساسة.</string>
+    <string name="service_description">قراءة محتوى النافذة النشطة ولقطات الشاشة محليًا وفق إعدادات الخصوصية.</string>
 </resources>

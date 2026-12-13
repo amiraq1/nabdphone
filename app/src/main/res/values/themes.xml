@@ -1,7 +1,8 @@
 <resources>
     <style name="Theme.NabdPhone" parent="Theme.Material3.Light.NoActionBar">
-        <item name="colorPrimary">#2F4F3F</item>
-        <item name="colorSecondary">#C88A2B</item>
-        <item name="android:windowBackground">#F3EDE0</item>
+        <item name="colorPrimary">@color/ink</item><item name="colorSecondary">@color/accent</item>
+        <item name="android:fontFamily">sans</item><item name="android:windowBackground">@color/paper</item>
+        <item name="android:statusBarColor">@color/paper</item><item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/paper</item><item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

@@ -1,0 +1,5 @@
+<resources>
+    <color name="paper">#F3EDE0</color><color name="ink">#2F4F3F</color>
+    <color name="accent">#C88A2B</color><color name="card">#FFFCF6</color>
+    <color name="muted">#506057</color><color name="stroke">#D9D2C4</color>
+</resources>

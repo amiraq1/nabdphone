@@ -27,7 +27,7 @@ class ScreenTreeRedactionTest {
         assertTrue(json.contains("\"contentDescription\":\"icon desc\""))
     }
     @Test fun escapesControlChars() {
-        val node = ScreenNode("TextView", "a\nb\rc\t", "desc\b\f", "0,0,10,10", false, false, false, false)
+        val node = ScreenNode("TextView", "a\nb\rc\t", "desc\b\u000C", "0,0,10,10", false, false, false, false)
         val json = ScreenTreeSerializer.toJson(node)
         assertTrue(json.contains("\\n"))
         assertTrue(json.contains("\\r"))
@@ -40,5 +40,13 @@ class ScreenTreeRedactionTest {
         val json = ScreenTreeSerializer.toJson(node)
         assertTrue(json.contains("\\\\"))
         assertTrue(json.contains("\\\""))
+    }
+    @Test fun redactsNestedPasswordFields() {
+        val child = ScreenNode("EditText", "nested-secret", "secret-desc", "0,0,1,1", false, true, false, true)
+        val parent = ScreenNode("View", "public", null, "0,0,1,1", false, false, false, false, listOf(child))
+        val json = ScreenTreeSerializer.toJson(parent)
+        assertFalse(json.contains("nested-secret")); assertFalse(json.contains("secret-desc"))
+        assertTrue(json.contains("public"))
+        org.json.JSONObject(json) // Valid JSON, including nested children.
     }
 }

@@ -13,14 +13,14 @@ data class ScreenNode(
 )
 
 object ScreenTreeSerializer {
-    fun toJson(node: ScreenNode?, redactPasswords: Boolean = true): String {
+    fun toJson(node: ScreenNode?): String {
         if (node == null) return "null"
         val sb = StringBuilder()
         sb.append("{")
         sb.append("\"class\":").append(jsonString(node.className))
-        val textOut = if (redactPasswords && node.password) null else node.text
+        val textOut = if (node.password) null else node.text
         sb.append(",\"text\":").append(jsonString(textOut))
-        val descOut = if (redactPasswords && node.password) null else node.contentDescription
+        val descOut = if (node.password) null else node.contentDescription
         sb.append(",\"contentDescription\":").append(jsonString(descOut))
         sb.append(",\"bounds\":").append(jsonString(node.bounds))
         sb.append(",\"clickable\":").append(node.clickable)
@@ -30,7 +30,7 @@ object ScreenTreeSerializer {
         sb.append(",\"children\":[")
         node.children.forEachIndexed { i, c ->
             if (i > 0) sb.append(",")
-            sb.append(toJson(c, redactPasswords))
+            sb.append(toJson(c))
         }
         sb.append("]}")
         return sb.toString()
@@ -49,9 +49,9 @@ object ScreenTreeSerializer {
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
                 '\b' -> sb.append("\\b")
-                '\f' -> sb.append("\\f")
+                '\u000C' -> sb.append("\\f")
                 else -> {
-                    if (c.isControl()) sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
+                    if (c.code < 0x20) sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
                 }
             }
         }

@@ -1,1 +1,5 @@
 opencode-phase1.log
+
+.gradle/
+**/build/
+local.properties

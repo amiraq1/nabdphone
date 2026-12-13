@@ -1,4 +1,4 @@
-name: Build
+name: Android verification
 on: [push, pull_request]
 jobs:
   build:
@@ -8,9 +8,13 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: '17'
       - uses: android-actions/setup-android@v3
+      - name: Install Android SDK 36
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Unit tests, lint and debug APK
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - uses: actions/upload-artifact@v4
         with:
-          api-level: 36
-          ndk-version: r27c
-      - run: ./gradlew :app:assembleDebug :app:testDebugUnitTest
+          name: nabdphone-debug
+          path: app/build/outputs/apk/debug/*.apk

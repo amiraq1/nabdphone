@@ -1,0 +1,480 @@
+package com.amnabd.nabdphone
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.util.Base64
+
+/** Fake backend: in-memory OAuthStore + scripted pairing/tool behaviour. */
+private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend {
+    var pairingCode = "424242"
+    val limiter = PairingRateLimiter()
+    val logs = mutableListOf<Triple<String, String, String>>()
+
+    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long) =
+        store.registerClient(name, redirectUris, scope, nowMs)
+
+    override fun createAuthorizationCode(clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long) =
+        store.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs)
+
+    override fun exchangeAuthorizationCode(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long) =
+        store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+
+    override fun rotateRefreshToken(refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long) =
+        store.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs)
+
+    override fun validateAccessToken(token: String, nowMs: Long) = store.validateAccessToken(token, nowMs)
+    override fun revokeToken(token: String, clientId: String?, clientSecret: String?) =
+        store.revokeToken(token, clientId, clientSecret)
+
+    override fun revokeAll() = store.revokeAll()
+    override fun listClients() = store.listClients()
+    override fun clientCount() = store.clientCount()
+
+    override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
+        if (limiter.isLocked(nowMs)) return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
+        return if (code == pairingCode) {
+            limiter.recordSuccess()
+            PairingCheck.Ok
+        } else if (limiter.recordFailure(nowMs)) {
+            PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
+        } else {
+            PairingCheck.Invalid
+        }
+    }
+
+    override fun isPaused() = false
+
+    override fun callTool(name: String, arguments: JSONObject?): ToolOutcome = when (name) {
+        "phone_status" -> ToolOutcome(false, "{\"paused\":false}", "ok")
+        "phone_get_tree" -> ToolOutcome(false, "{\"tree\":true}", "ok")
+        "phone_screenshot" -> ToolOutcome(true, "{\"refused\":true,\"reason\":\"sensitive_app\"}", "refused:sensitive_app")
+        "phone_list_apps" -> ToolOutcome(false, "{\"apps\":[]}", "ok")
+        else -> ToolOutcome(true, "{}", "invalid_tool")
+    }
+
+    override fun logOperation(tool: String, clientId: String, result: String) {
+        logs.add(Triple(tool, clientId, result))
+    }
+}
+
+class HttpRouterTest {
+    private val redirect = "http://127.0.0.1:9999/callback"
+    private val verifier = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQ12"
+    private var now = 5_000_000L
+
+    private fun challengeFor(v: String): String {
+        val d = MessageDigest.getInstance("SHA-256").digest(v.toByteArray(Charsets.US_ASCII))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(d)
+    }
+
+    private fun req(method: String, target: String, body: String = "", headers: Map<String, String> = emptyMap()): HttpRequest =
+        HttpRequest(method, target, headers, body.toByteArray(Charsets.UTF_8))
+
+    private fun form(map: Map<String, String>): String =
+        map.entries.joinToString("&") { (k, v) -> "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}" }
+
+    private fun json(resp: HttpResponse): JSONObject =
+        JSONObject(String(resp.body, Charsets.UTF_8))
+
+    private fun text(resp: HttpResponse): String = String(resp.body, Charsets.UTF_8)
+
+    private fun newRouter(backend: FakeBackend = FakeBackend()): Pair<FakeBackend, HttpRouter> {
+        val router = HttpRouter(backend) { now }
+        return backend to router
+    }
+
+    private fun register(router: HttpRouter, name: String = "TestClient", scope: String = "phone:read"): Pair<String, String> {
+        val body = JSONObject()
+            .put("client_name", name)
+            .put("redirect_uris", org.json.JSONArray().put(redirect))
+            .put("scope", scope)
+            .toString()
+        val resp = router.handle(req("POST", "/oauth/register", body))
+        assertEquals(201, resp.status)
+        val obj = json(resp)
+        return obj.getString("client_id") to obj.getString("client_secret")
+    }
+
+    private fun authorizeQuery(clientId: String, scope: String = "phone:read", challenge: String = challengeFor(verifier)): String =
+        "/oauth/authorize?" + form(
+            mapOf(
+                "client_id" to clientId,
+                "redirect_uri" to redirect,
+                "response_type" to "code",
+                "scope" to scope,
+                "state" to "state-1",
+                "code_challenge" to challenge,
+                "code_challenge_method" to "S256"
+            )
+        )
+
+    private fun authorizeCode(router: HttpRouter, clientId: String): String {
+        val post = router.handle(
+            req(
+                "POST", "/oauth/authorize",
+                form(
+                    mapOf(
+                        "client_id" to clientId,
+                        "redirect_uri" to redirect,
+                        "response_type" to "code",
+                        "scope" to "phone:read",
+                        "state" to "state-1",
+                        "code_challenge" to challengeFor(verifier),
+                        "code_challenge_method" to "S256",
+                        "pairing_code" to "424242",
+                        "action" to "approve"
+                    )
+                )
+            )
+        )
+        assertEquals(302, post.status)
+        val location = post.headers.entries.first { it.key.equals("Location", true) }.value
+        val params = HttpCore.parseParameters(location.substringAfter('?', ""))
+        assertEquals("state-1", params["state"])
+        return params.getValue("code")
+    }
+
+    private fun tokenPair(router: HttpRouter, clientId: String, secret: String?): Pair<String, String> {
+        val code = authorizeCode(router, clientId)
+        val formMap = mutableMapOf(
+            "grant_type" to "authorization_code",
+            "code" to code,
+            "redirect_uri" to redirect,
+            "code_verifier" to verifier,
+            "client_id" to clientId
+        )
+        if (secret != null) formMap["client_secret"] = secret
+        val resp = router.handle(req("POST", "/oauth/token", form(formMap)))
+        assertEquals(200, resp.status)
+        val obj = json(resp)
+        assertEquals("Bearer", obj.getString("token_type"))
+        assertEquals("no-store", resp.headers.entries.first { it.key.equals("Cache-Control", true) }.value)
+        return obj.getString("access_token") to obj.getString("refresh_token")
+    }
+
+    private fun mcpCall(router: HttpRouter, token: String?, body: String): HttpResponse {
+        val headers = if (token == null) emptyMap() else mapOf("Authorization" to "Bearer $token")
+        return router.handle(req("POST", "/mcp", body, headers))
+    }
+
+    @Test fun discoveryAdvertisesLoopbackEndpoints() {
+        val (_, router) = newRouter()
+        val resp = router.handle(req("GET", "/.well-known/oauth-authorization-server"))
+        assertEquals(200, resp.status)
+        val obj = json(resp)
+        assertEquals("http://127.0.0.1:8765", obj.getString("issuer"))
+        assertEquals("http://127.0.0.1:8765/oauth/token", obj.getString("token_endpoint"))
+        assertFalse(obj.getJSONArray("scopes_supported").toString().contains("phone:control"))
+        assertFalse(obj.getJSONArray("token_endpoint_auth_methods_supported").toString().contains("none"))
+        val pr = router.handle(req("GET", "/.well-known/oauth-protected-resource"))
+        assertEquals("http://127.0.0.1:8765/mcp", json(pr).getString("resource"))
+    }
+
+    @Test fun registerScopeRefusalAndBadRedirect() {
+        val (_, router) = newRouter()
+        val badScope = router.handle(
+            req("POST", "/oauth/register", JSONObject().put("redirect_uris", org.json.JSONArray().put(redirect)).put("scope", "phone:control").toString())
+        )
+        assertEquals(400, badScope.status)
+        assertEquals("invalid_scope", json(badScope).getString("error"))
+
+        val badRedirect = router.handle(
+            req("POST", "/oauth/register", JSONObject().put("redirect_uris", org.json.JSONArray().put("http://127.0.0.1:9999/cb#x")).toString())
+        )
+        assertEquals(400, badRedirect.status)
+        assertEquals("invalid_redirect_uri", json(badRedirect).getString("error"))
+    }
+
+    @Test fun authorizeValidationNeverRedirectsToUntrustedUri() {
+        val (backend, router) = newRouter()
+        val (clientId, _) = register(router)
+
+        // Unknown client: error page, no Location.
+        val unknown = router.handle(req("GET", authorizeQuery("no-such-client")))
+        assertEquals(400, unknown.status)
+        assertTrue(unknown.headers.entries.none { it.key.equals("Location", true) })
+
+        // Unregistered redirect_uri: error page, no Location.
+        val evil = router.handle(
+            req(
+                "GET",
+                "/oauth/authorize?" + form(
+                    mapOf(
+                        "client_id" to clientId,
+                        "redirect_uri" to "http://127.0.0.1:9999/evil",
+                        "response_type" to "code",
+                        "code_challenge" to challengeFor(verifier),
+                        "code_challenge_method" to "S256"
+                    )
+                )
+            )
+        )
+        assertEquals(400, evil.status)
+        assertTrue(evil.headers.entries.none { it.key.equals("Location", true) })
+
+        // Trusted redirect but phone:control scope: redirect with invalid_scope + state.
+        val control = router.handle(req("GET", authorizeQuery(clientId, scope = "phone:control")))
+        assertEquals(302, control.status)
+        val loc = control.headers.entries.first { it.key.equals("Location", true) }.value
+        val params = HttpCore.parseParameters(loc.substringAfter('?', ""))
+        assertEquals("invalid_scope", params["error"])
+        assertEquals("state-1", params["state"])
+
+        // Missing PKCE method: redirect invalid_request.
+        val noPkce = router.handle(
+            req(
+                "GET",
+                "/oauth/authorize?" + form(
+                    mapOf(
+                        "client_id" to clientId,
+                        "redirect_uri" to redirect,
+                        "response_type" to "code",
+                        "state" to "s2"
+                    )
+                )
+            )
+        )
+        assertEquals(302, noPkce.status)
+        val pkceParams = HttpCore.parseParameters(
+            noPkce.headers.entries.first { it.key.equals("Location", true) }.value.substringAfter('?', "")
+        )
+        assertEquals("invalid_request", pkceParams["error"])
+
+        assertEquals(1, backend.clientCount())
+    }
+
+    @Test fun consentPageEscapesClientNameAndShowsScope() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router, name = "<script>alert(1)</script>")
+        val resp = router.handle(req("GET", authorizeQuery(clientId)))
+        assertEquals(200, resp.status)
+        val page = text(resp)
+        assertTrue(page.contains("phone:read"))
+        assertTrue(page.contains("pairing_code"))
+        assertFalse(page.contains("<script>alert(1)</script>"))
+        assertTrue(page.contains("&lt;script&gt;"))
+    }
+
+    @Test fun consentWrongPairingThenCorrectIssuesCode() {
+        val (backend, router) = newRouter()
+        val (clientId, _) = register(router)
+        val base = mutableMapOf(
+            "client_id" to clientId,
+            "redirect_uri" to redirect,
+            "response_type" to "code",
+            "scope" to "phone:read",
+            "state" to "state-1",
+            "code_challenge" to challengeFor(verifier),
+            "code_challenge_method" to "S256",
+            "action" to "approve"
+        )
+        val wrong = router.handle(req("POST", "/oauth/authorize", form(base + ("pairing_code" to "000000"))))
+        assertEquals(403, wrong.status)
+        assertTrue(text(wrong).contains("غير صحيح"))
+        assertFalse(text(wrong).contains("000000"))
+
+        val ok = router.handle(req("POST", "/oauth/authorize", form(base + ("pairing_code" to "424242"))))
+        assertEquals(302, ok.status)
+        assertEquals(1, backend.clientCount())
+    }
+
+    @Test fun tokenExchangeWrongVerifierFails() {
+        val (_, router) = newRouter()
+        val (clientId, secret) = register(router)
+        val code = authorizeCode(router, clientId)
+        val resp = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(
+                    mapOf(
+                        "grant_type" to "authorization_code",
+                        "code" to code,
+                        "redirect_uri" to redirect,
+                        "code_verifier" to "wrongwrongwrongwrongwrongwrongwrongwrong12",
+                        "client_id" to clientId,
+                        "client_secret" to secret
+                    )
+                )
+            )
+        )
+        assertEquals(400, resp.status)
+        assertEquals("invalid_grant", json(resp).getString("error"))
+    }
+
+    @Test fun mcpRequiresBearerAndServesInitializeToolsAndCall() {
+        val (backend, router) = newRouter()
+        val (clientId, secret) = register(router)
+        val (access, _) = tokenPair(router, clientId, secret)
+
+        // No bearer -> 401 with WWW-Authenticate.
+        val unauth = mcpCall(router, null, """{"jsonrpc":"2.0","id":1,"method":"tools/list"}""")
+        assertEquals(401, unauth.status)
+        assertTrue(unauth.headers.entries.any { it.key.equals("WWW-Authenticate", true) })
+        assertEquals(-32001, json(unauth).getJSONObject("error").getInt("code"))
+
+        // initialize negotiates a supported protocol version.
+        val init = mcpCall(
+            router, access,
+            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"t","version":"1"}}}"""
+        )
+        assertEquals(200, init.status)
+        val initResult = json(init).getJSONObject("result")
+        assertEquals("2025-03-26", initResult.getString("protocolVersion"))
+        assertEquals("nabdphone", initResult.getJSONObject("serverInfo").getString("name"))
+
+        // Unknown requested version falls back to latest supported.
+        val init2 = mcpCall(router, access, """{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}""")
+        assertEquals("2025-03-26", json(init2).getJSONObject("result").getString("protocolVersion"))
+
+        // Notification -> 202 empty.
+        val notif = mcpCall(router, access, """{"jsonrpc":"2.0","method":"notifications/initialized"}""")
+        assertEquals(202, notif.status)
+        assertEquals(0, notif.body.size)
+
+        // tools/list -> exactly the four read tools.
+        val list = mcpCall(router, access, """{"jsonrpc":"2.0","id":3,"method":"tools/list"}""")
+        val tools = json(list).getJSONObject("result").getJSONArray("tools")
+        val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
+        assertEquals(setOf("phone_status", "phone_get_tree", "phone_screenshot", "phone_list_apps"), names)
+
+        // tools/call phone_status wraps backend text as MCP text content.
+        val call = mcpCall(
+            router, access,
+            """{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"phone_status","arguments":{}}}"""
+        )
+        val result = json(call).getJSONObject("result")
+        assertFalse(result.getBoolean("isError"))
+        assertEquals("{\"paused\":false}", result.getJSONArray("content").getJSONObject(0).getString("text"))
+
+        // Refusal surfaces as isError tool result, and is logged.
+        val refused = mcpCall(
+            router, access,
+            """{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"phone_screenshot","arguments":{"maxWidth":800}}}"""
+        )
+        assertTrue(json(refused).getJSONObject("result").getBoolean("isError"))
+        assertTrue(backend.logs.any { it.first == "phone_screenshot" && it.third == "refused:sensitive_app" && it.second == clientId })
+
+        // Unknown tool -> JSON-RPC invalid params.
+        val unknownTool = mcpCall(
+            router, access,
+            """{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"phone_tap","arguments":{}}}"""
+        )
+        assertEquals(-32602, json(unknownTool).getJSONObject("error").getInt("code"))
+
+        // Unknown method -> method not found; malformed JSON -> parse error with id null.
+        val unknownMethod = mcpCall(router, access, """{"jsonrpc":"2.0","id":7,"method":"resources/list"}""")
+        assertEquals(-32601, json(unknownMethod).getJSONObject("error").getInt("code"))
+        val malformed = mcpCall(router, access, "{not json")
+        assertEquals(400, malformed.status)
+        assertEquals(-32700, json(malformed).getJSONObject("error").getInt("code"))
+        assertTrue(json(malformed).isNull("id"))
+
+        // GET /mcp -> 405 (stateless server offers no SSE stream).
+        assertEquals(405, router.handle(req("GET", "/mcp", headers = mapOf("Authorization" to "Bearer $access"))).status)
+    }
+
+    @Test fun refreshRotationViaTokenEndpointAndReuseDetection() {
+        val (_, router) = newRouter()
+        val (clientId, secret) = register(router)
+        val (access1, refresh1) = tokenPair(router, clientId, secret)
+
+        val rotatedResp = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(mapOf("grant_type" to "refresh_token", "refresh_token" to refresh1, "client_id" to clientId, "client_secret" to secret))
+            )
+        )
+        assertEquals(200, rotatedResp.status)
+        val access2 = json(rotatedResp).getString("access_token")
+        assertNotEquals(access1, access2)
+        assertEquals(200, mcpCall(router, access2, """{"jsonrpc":"2.0","id":1,"method":"ping"}""").status)
+
+        // Reusing the rotated-away refresh token revokes the family.
+        val reuse = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(mapOf("grant_type" to "refresh_token", "refresh_token" to refresh1, "client_id" to clientId, "client_secret" to secret))
+            )
+        )
+        assertEquals(400, reuse.status)
+        assertEquals("invalid_grant", json(reuse).getString("error"))
+        assertEquals(401, mcpCall(router, access2, """{"jsonrpc":"2.0","id":2,"method":"ping"}""").status)
+    }
+
+    @Test fun expiredTokenAndRevokeAllFailClosed() {
+        val (backend, router) = newRouter()
+        val (clientId, secret) = register(router)
+        val (access, _) = tokenPair(router, clientId, secret)
+        assertEquals(200, mcpCall(router, access, """{"jsonrpc":"2.0","id":1,"method":"ping"}""").status)
+
+        now += TokenExpiry.ACCESS_TTL_MS + 1
+        assertEquals(401, mcpCall(router, access, """{"jsonrpc":"2.0","id":2,"method":"ping"}""").status)
+
+        // Fresh token at the advanced clock, then Revoke All kills client+token.
+        val (access2, _) = tokenPair(router, clientId, secret)
+        assertEquals(200, mcpCall(router, access2, """{"jsonrpc":"2.0","id":3,"method":"ping"}""").status)
+        backend.revokeAll()
+        assertEquals(0, backend.clientCount())
+        assertEquals(401, mcpCall(router, access2, """{"jsonrpc":"2.0","id":4,"method":"ping"}""").status)
+    }
+
+    @Test fun revokeEndpointRevokesAccessToken() {
+        val (_, router) = newRouter()
+        val (clientId, secret) = register(router)
+        val (access, _) = tokenPair(router, clientId, secret)
+        assertEquals(200, mcpCall(router, access, """{"jsonrpc":"2.0","id":1,"method":"ping"}""").status)
+        val revoked = router.handle(
+            req(
+                "POST", "/oauth/revoke",
+                form(mapOf("token" to access, "client_id" to clientId, "client_secret" to secret))
+            )
+        )
+        assertEquals(200, revoked.status)
+        assertEquals(401, mcpCall(router, access, """{"jsonrpc":"2.0","id":2,"method":"ping"}""").status)
+    }
+
+    @Test fun rejectsNonLoopbackHostHeader() {
+        val (_, router) = newRouter()
+        val ok = router.handle(
+            req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Host" to "127.0.0.1:8765"))
+        )
+        assertEquals(200, ok.status)
+
+        val evil = router.handle(
+            req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Host" to "evil.example"))
+        )
+        assertEquals(400, evil.status)
+        assertEquals("invalid_host", json(evil).getString("error"))
+
+        // A lookalike name must not pass the loopback check.
+        val lookalike = router.handle(
+            req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Host" to "127.0.0.1.evil.example:8765"))
+        )
+        assertEquals(400, lookalike.status)
+    }
+
+    @Test fun tokenEndpointRequiresIssuedClientSecret() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val code = authorizeCode(router, clientId)
+        val resp = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(
+                    mapOf(
+                        "grant_type" to "authorization_code",
+                        "code" to code,
+                        "redirect_uri" to redirect,
+                        "code_verifier" to verifier,
+                        "client_id" to clientId
+                    )
+                )
+            )
+        )
+        assertEquals(401, resp.status)
+        assertEquals("invalid_client", json(resp).getString("error"))
+    }
+}

@@ -1,0 +1,539 @@
+package com.amnabd.nabdphone
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.Base64
+
+/**
+ * HTTP routing for the loopback bridge: OAuth 2.1 subset (discovery, dynamic
+ * client registration, authorization-code + PKCE consent page, token issue /
+ * refresh rotation, revocation) and the MCP endpoint POST /mcp.
+ *
+ * Pure apart from [BridgeBackend], so the full register -> authorize -> token ->
+ * MCP flow is unit-testable on the JVM with a fake backend. All state changes go
+ * through the backend; this class owns HTTP semantics only.
+ *
+ * Phase 2 binds loopback only, so the issuer is the fixed loopback URL.
+ */
+class HttpRouter(
+    private val backend: BridgeBackend,
+    private val clock: () -> Long = { System.currentTimeMillis() }
+) {
+
+    companion object {
+        const val BASE_URL = "http://127.0.0.1:8765"
+        const val MCP_URL = "$BASE_URL/mcp"
+    }
+
+    fun handle(req: HttpRequest): HttpResponse {
+        if (!isAllowedHost(req.header("Host"))) {
+            return HttpResponse.json(
+                400,
+                JSONObject().put("error", "invalid_host").put("error_description", "unexpected Host header")
+            )
+        }
+        return try {
+            dispatch(req)
+        } catch (e: Exception) {
+            HttpResponse.json(
+                500,
+                JSONObject().put("error", "internal_error").put("error_description", "internal error")
+            )
+        }
+    }
+
+    /** DNS-rebinding guard: a browser always sends Host, so non-loopback names are rejected. */
+    private fun isAllowedHost(host: String?): Boolean {
+        if (host.isNullOrBlank()) return true // non-browser local clients may omit Host
+        val value = host.trim().lowercase()
+        val name = if (value.startsWith("[")) {
+            val end = value.indexOf(']')
+            if (end < 0) return false
+            value.substring(0, end + 1)
+        } else {
+            value.substringBefore(':')
+        }
+        return name == "127.0.0.1" || name == "localhost" || name == "[::1]"
+    }
+
+    private fun dispatch(req: HttpRequest): HttpResponse {
+        if (req.bodyTooLarge) {
+            return HttpResponse.json(
+                413,
+                JSONObject().put("error", "invalid_request").put("error_description", "request body too large")
+            )
+        }
+        return when (req.path) {
+            "/.well-known/oauth-authorization-server" ->
+                if (req.method == "GET") discovery() else methodNotAllowed("GET")
+
+            "/.well-known/oauth-protected-resource" ->
+                if (req.method == "GET") protectedResource() else methodNotAllowed("GET")
+
+            "/oauth/register" ->
+                if (req.method == "POST") register(req) else methodNotAllowed("POST")
+
+            "/oauth/authorize" -> when (req.method) {
+                "GET" -> authorizeGet(req.query)
+                "POST" -> authorizePost(HttpCore.parseForm(req.bodyText()))
+                else -> methodNotAllowed("GET, POST")
+            }
+
+            "/oauth/token" ->
+                if (req.method == "POST") token(req) else methodNotAllowed("POST")
+
+            "/oauth/revoke" ->
+                if (req.method == "POST") revoke(req) else methodNotAllowed("POST")
+
+            "/mcp" -> when (req.method) {
+                "POST" -> mcp(req)
+                else -> methodNotAllowed("POST")
+            }
+
+            else -> HttpResponse.json(
+                404,
+                JSONObject().put("error", "not_found").put("error_description", "unknown path")
+            )
+        }
+    }
+
+    // ---------- discovery / registration ----------
+
+    private fun discovery(): HttpResponse {
+        val body = JSONObject()
+            .put("issuer", BASE_URL)
+            .put("authorization_endpoint", "$BASE_URL/oauth/authorize")
+            .put("token_endpoint", "$BASE_URL/oauth/token")
+            .put("registration_endpoint", "$BASE_URL/oauth/register")
+            .put("revocation_endpoint", "$BASE_URL/oauth/revoke")
+            .put("response_types_supported", jsonArray(listOf("code")))
+            .put("grant_types_supported", jsonArray(listOf("authorization_code", "refresh_token")))
+            .put("scopes_supported", jsonArray(listOf(Scope.READ)))
+            .put("code_challenge_methods_supported", jsonArray(listOf("S256")))
+            .put(
+                "token_endpoint_auth_methods_supported",
+                jsonArray(listOf("client_secret_basic", "client_secret_post"))
+            )
+            .put(
+                "revocation_endpoint_auth_methods_supported",
+                jsonArray(listOf("client_secret_basic", "client_secret_post"))
+            )
+        return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
+    }
+
+    private fun protectedResource(): HttpResponse {
+        val body = JSONObject()
+            .put("resource", MCP_URL)
+            .put("authorization_servers", jsonArray(listOf(BASE_URL)))
+            .put("scopes_supported", jsonArray(listOf(Scope.READ)))
+            .put("bearer_methods_supported", jsonArray(listOf("header")))
+        return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
+    }
+
+    private fun register(req: HttpRequest): HttpResponse {
+        val json = try {
+            JSONObject(req.bodyText())
+        } catch (e: Exception) {
+            return oauthError(400, "invalid_client_metadata", "request body must be a JSON object")
+        }
+        val redirectArr = json.optJSONArray("redirect_uris")
+            ?: return oauthError(400, "invalid_redirect_uri", "redirect_uris is required")
+        val redirectUris = mutableListOf<String>()
+        for (i in 0 until redirectArr.length()) redirectUris.add(redirectArr.optString(i))
+        val name = json.optString("client_name", "").ifBlank { "MCP client" }
+        val scope = json.optString("scope", "").ifBlank { null }
+
+        return when (val outcome = backend.registerClient(name, redirectUris, scope, clock())) {
+            is RegisterOutcome.Success -> {
+                val body = JSONObject()
+                    .put("client_id", outcome.client.clientId)
+                    .put("client_secret", outcome.clientSecret)
+                    .put("client_name", outcome.client.name)
+                    .put("redirect_uris", jsonArray(outcome.client.redirectUris))
+                    .put("grant_types", jsonArray(listOf("authorization_code", "refresh_token")))
+                    .put("response_types", jsonArray(listOf("code")))
+                    .put("scope", outcome.client.scope)
+                    .put("token_endpoint_auth_method", "client_secret_post")
+                HttpResponse.json(201, body, mapOf("Cache-Control" to "no-store"))
+            }
+            is RegisterOutcome.Failure -> oauthError(400, outcome.error, outcome.description)
+        }
+    }
+
+    // ---------- authorize (consent page) ----------
+
+    private sealed interface AuthorizeCheck {
+        data class Ok(
+            val client: ClientRecord,
+            val redirectUri: String,
+            val scope: String,
+            val state: String?,
+            val codeChallenge: String
+        ) : AuthorizeCheck
+
+        /** Client/redirect not trusted: never redirect, show an error page. */
+        data class PageError(val status: Int, val description: String) : AuthorizeCheck
+
+        /** Redirect target is trusted: report the OAuth error by redirect. */
+        data class RedirectError(
+            val redirectUri: String,
+            val error: String,
+            val description: String,
+            val state: String?
+        ) : AuthorizeCheck
+    }
+
+    private fun validateAuthorize(params: Map<String, String>): AuthorizeCheck {
+        val clientId = params["client_id"].orEmpty()
+        val redirectUri = params["redirect_uri"].orEmpty()
+        val state = params["state"]?.takeIf { it.isNotEmpty() }
+        if (clientId.isBlank() || redirectUri.isBlank()) {
+            return AuthorizeCheck.PageError(400, "client_id and redirect_uri are required")
+        }
+        val client = backend.listClients().firstOrNull { it.clientId == clientId }
+            ?: return AuthorizeCheck.PageError(400, "unknown client")
+        if (redirectUri !in client.redirectUris) {
+            // Never redirect to an unregistered URI (open-redirector protection).
+            return AuthorizeCheck.PageError(400, "redirect_uri is not registered for this client")
+        }
+        if (params["response_type"].orEmpty() != "code") {
+            return AuthorizeCheck.RedirectError(redirectUri, "unsupported_response_type", "only response_type=code is supported", state)
+        }
+        val requestedScopes = Scope.parse(params["scope"].orEmpty())
+        val effectiveScopes = if (requestedScopes.isEmpty()) listOf(Scope.READ) else requestedScopes
+        Scope.validate(effectiveScopes)?.let {
+            return AuthorizeCheck.RedirectError(redirectUri, it, "only phone:read scope is supported in this phase", state)
+        }
+        if (params["code_challenge_method"].orEmpty() != "S256") {
+            return AuthorizeCheck.RedirectError(redirectUri, "invalid_request", "code_challenge_method must be S256", state)
+        }
+        val challenge = params["code_challenge"].orEmpty()
+        if (!OAuthStore.isValidCodeChallenge(challenge)) {
+            return AuthorizeCheck.RedirectError(redirectUri, "invalid_request", "code_challenge must be S256 (43-128 base64url chars)", state)
+        }
+        return AuthorizeCheck.Ok(client, redirectUri, effectiveScopes.joinToString(" "), state, challenge)
+    }
+
+    private fun authorizeGet(params: Map<String, String>): HttpResponse =
+        when (val check = validateAuthorize(params)) {
+            is AuthorizeCheck.PageError -> htmlError(check.status, check.description)
+            is AuthorizeCheck.RedirectError -> redirectError(check)
+            is AuthorizeCheck.Ok -> htmlPage(200, consentPage(check, errorMessage = null))
+        }
+
+    private fun authorizePost(form: Map<String, String>): HttpResponse {
+        val check = validateAuthorize(form)
+        if (check is AuthorizeCheck.PageError) return htmlError(check.status, check.description)
+        if (check is AuthorizeCheck.RedirectError) return redirectError(check)
+        val ok = check as AuthorizeCheck.Ok
+
+        if (form["action"] == "deny") {
+            return redirectError(
+                AuthorizeCheck.RedirectError(ok.redirectUri, "access_denied", "user denied the request", ok.state)
+            )
+        }
+
+        return when (val pairing = backend.checkPairingCode(form["pairing_code"].orEmpty(), clock())) {
+            is PairingCheck.Locked -> {
+                val retrySeconds = ((pairing.retryAfterMs + 999) / 1000).coerceAtLeast(1)
+                htmlPage(
+                    429,
+                    errorPage("تم إيقاف محاولات الاقتران مؤقتًا", "عدد كبير من المحاولات الفاشلة. حاول بعد قليل."),
+                    mapOf("Retry-After" to retrySeconds.toString())
+                )
+            }
+            is PairingCheck.Invalid -> htmlPage(
+                403,
+                consentPage(ok, errorMessage = "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
+            )
+            is PairingCheck.Ok -> {
+                when (val created = backend.createAuthorizationCode(
+                    ok.client.clientId, ok.redirectUri, ok.scope, ok.codeChallenge, clock()
+                )) {
+                    is CreateCodeOutcome.Success -> {
+                        val params = LinkedHashMap<String, String?>()
+                        params["code"] = created.code
+                        params["state"] = ok.state
+                        redirectResponse(ok.redirectUri, params)
+                    }
+                    is CreateCodeOutcome.Failure -> redirectError(
+                        AuthorizeCheck.RedirectError(ok.redirectUri, created.error, created.description, ok.state)
+                    )
+                }
+            }
+        }
+    }
+
+    private fun consentPage(check: AuthorizeCheck.Ok, errorMessage: String?): String {
+        val html = StringBuilder()
+        html.append("<!DOCTYPE html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\">")
+        html.append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+        html.append("<title>NabdPhone — موافقة الاقتران</title></head>")
+        html.append("<body style=\"font-family:sans-serif;margin:24px;color:#17251d;background:#f3ede0;\">")
+        html.append("<h1>ربط عميل MCP بهذا الهاتف</h1>")
+        html.append("<p>يطلب العميل التالي الوصول للقراءة فقط من هذا الهاتف:</p>")
+        html.append("<p><strong>").append(escapeHtml(check.client.name)).append("</strong> ")
+        html.append("(").append(escapeHtml(check.client.clientId)).append(")</p>")
+        html.append("<p>النطاق المطلوب: <code>").append(escapeHtml(check.scope)).append("</code>")
+        html.append(" — قراءة حالة الهاتف وشجرة الشاشة ولقطات الشاشة وقائمة التطبيقات فقط. ");
+        html.append("لا تحكم عن بُعد في هذه المرحلة.</p>")
+        html.append("<p>إعادة التوجيه إلى: <code>").append(escapeHtml(check.redirectUri)).append("</code></p>")
+        if (errorMessage != null) {
+            html.append("<p style=\"color:#9b2226;font-weight:bold;\">").append(escapeHtml(errorMessage)).append("</p>")
+        }
+        html.append("<form method=\"post\" action=\"/oauth/authorize\">")
+        appendHidden(html, "client_id", check.client.clientId)
+        appendHidden(html, "redirect_uri", check.redirectUri)
+        appendHidden(html, "response_type", "code")
+        appendHidden(html, "scope", check.scope)
+        appendHidden(html, "code_challenge", check.codeChallenge)
+        appendHidden(html, "code_challenge_method", "S256")
+        check.state?.let { appendHidden(html, "state", it) }
+        html.append("<p><label for=\"pairing_code\">رمز الاقتران (من شاشة الهاتف، ٦ أرقام)</label></p>")
+        html.append(
+            "<p><input id=\"pairing_code\" name=\"pairing_code\" type=\"text\" inputmode=\"numeric\" " +
+                "autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" required " +
+                "style=\"font-size:24px;letter-spacing:4px;direction:ltr;text-align:center;padding:10px;\" dir=\"ltr\"></p>"
+        )
+        html.append("<p><button type=\"submit\" name=\"action\" value=\"approve\" ")
+        html.append("style=\"font-size:18px;padding:12px 20px;\">موافقة وربط</button> ")
+        html.append("<button type=\"submit\" name=\"action\" value=\"deny\" formnovalidate ")
+        html.append("style=\"font-size:18px;padding:12px 20px;\">رفض</button></p>")
+        html.append("</form>")
+        html.append("<p>لا تشارك رمز الاقتران أو الرموز في المحادثات. أدخله هنا على صفحة هذا الهاتف فقط.</p>")
+        html.append("</body></html>")
+        return html.toString()
+    }
+
+    private fun appendHidden(html: StringBuilder, name: String, value: String) {
+        html.append("<input type=\"hidden\" name=\"").append(escapeHtml(name))
+            .append("\" value=\"").append(escapeHtml(value)).append("\">")
+    }
+
+    private fun errorPage(title: String, description: String): String =
+        "<!DOCTYPE html><html lang=\"ar\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>" +
+            escapeHtml(title) + "</title></head><body style=\"font-family:sans-serif;margin:24px;color:#17251d;background:#f3ede0;\">" +
+            "<h1>" + escapeHtml(title) + "</h1><p>" + escapeHtml(description) + "</p></body></html>"
+
+    private fun htmlError(status: Int, description: String): HttpResponse =
+        htmlPage(status, errorPage("خطأ في الاقتران", description))
+
+    /** Consent/error pages are never frameable (clickjacking defense) and load nothing external. */
+    private fun htmlPage(status: Int, html: String, headers: Map<String, String> = emptyMap()): HttpResponse =
+        HttpResponse.html(
+            status,
+            html,
+            mapOf(
+                "X-Frame-Options" to "DENY",
+                "Content-Security-Policy" to
+                    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'"
+            ) + headers
+        )
+
+    // ---------- token / revoke ----------
+
+    private fun token(req: HttpRequest): HttpResponse {
+        val form = HttpCore.parseForm(req.bodyText())
+        val (clientId, clientSecret) = clientAuth(req, form)
+        val noStore = mapOf("Cache-Control" to "no-store", "Pragma" to "no-cache")
+
+        return when (form["grant_type"].orEmpty()) {
+            "authorization_code" -> {
+                val outcome = backend.exchangeAuthorizationCode(
+                    code = form["code"].orEmpty(),
+                    clientId = clientId,
+                    redirectUri = form["redirect_uri"],
+                    codeVerifier = form["code_verifier"],
+                    clientSecret = clientSecret,
+                    nowMs = clock()
+                )
+                tokenResponse(outcome, noStore)
+            }
+            "refresh_token" -> {
+                val outcome = backend.rotateRefreshToken(
+                    refreshToken = form["refresh_token"].orEmpty(),
+                    clientId = clientId,
+                    clientSecret = clientSecret,
+                    nowMs = clock()
+                )
+                tokenResponse(outcome, noStore)
+            }
+            "" -> oauthError(400, "invalid_request", "grant_type is required", noStore)
+            else -> oauthError(400, "unsupported_grant_type", "unsupported grant_type", noStore)
+        }
+    }
+
+    private fun tokenResponse(outcome: TokenOutcome, headers: Map<String, String>): HttpResponse =
+        when (outcome) {
+            is TokenOutcome.Success -> {
+                val body = JSONObject()
+                    .put("access_token", outcome.accessToken)
+                    .put("token_type", "Bearer")
+                    .put("expires_in", outcome.expiresInSeconds)
+                    .put("refresh_token", outcome.refreshToken)
+                    .put("scope", outcome.scope)
+                HttpResponse.json(200, body, headers)
+            }
+            is TokenOutcome.Failure -> {
+                val status = if (outcome.error == "invalid_client") 401 else 400
+                val extra = if (status == 401) headers + ("WWW-Authenticate" to "Basic realm=\"nabdphone\"") else headers
+                oauthError(status, outcome.error, outcome.description, extra)
+            }
+        }
+
+    private fun revoke(req: HttpRequest): HttpResponse {
+        val form = HttpCore.parseForm(req.bodyText())
+        val (clientId, clientSecret) = clientAuth(req, form)
+        backend.revokeToken(form["token"].orEmpty(), clientId, clientSecret)
+        // RFC 7009: 200 even for unknown tokens.
+        return HttpResponse.empty(200, mapOf("Cache-Control" to "no-store", "Pragma" to "no-cache"))
+    }
+
+    /** HTTP Basic client auth if present, else form client_id/client_secret. */
+    private fun clientAuth(req: HttpRequest, form: Map<String, String>): Pair<String?, String?> {
+        val header = req.header("Authorization").orEmpty()
+        if (header.startsWith("Basic ", ignoreCase = true)) {
+            val encoded = header.substring(6).trim()
+            try {
+                var padded = encoded
+                while (padded.length % 4 != 0) padded += "="
+                val decoded = String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
+                val idx = decoded.indexOf(':')
+                if (idx >= 0) {
+                    return HttpCore.decodeParameter(decoded.substring(0, idx)) to
+                        HttpCore.decodeParameter(decoded.substring(idx + 1))
+                }
+            } catch (e: Exception) {
+                return null to null
+            }
+        }
+        return form["client_id"] to form["client_secret"]
+    }
+
+    // ---------- MCP endpoint ----------
+
+    private fun mcp(req: HttpRequest): HttpResponse {
+        val token = bearerToken(req)
+        val valid = token?.let { backend.validateAccessToken(it, clock()) }
+        if (token.isNullOrBlank() || valid !is AccessOutcome.Valid) {
+            val id = extractJsonRpcId(req.bodyText())
+            val reason = if (valid is AccessOutcome.Invalid) valid.reason else "missing_token"
+            val www = "Bearer realm=\"nabdphone\", error=\"invalid_token\", error_description=\"$reason\""
+            return HttpResponse.json(
+                401,
+                JsonRpc.error(id, -32001, "unauthorized: $reason"),
+                mapOf("WWW-Authenticate" to www)
+            )
+        }
+        val clientId = valid.clientId
+        val text = req.bodyText().trim()
+        if (text.isEmpty()) {
+            return HttpResponse.json(400, JsonRpc.error(null, JsonRpc.PARSE_ERROR, "Parse error"))
+        }
+        if (text.startsWith("[")) {
+            val arr = try {
+                JSONArray(text)
+            } catch (e: Exception) {
+                return HttpResponse.json(400, JsonRpc.error(null, JsonRpc.PARSE_ERROR, "Parse error"))
+            }
+            if (arr.length() == 0) {
+                return HttpResponse.json(400, JsonRpc.error(null, JsonRpc.INVALID_REQUEST, "Invalid Request"))
+            }
+            val responses = JSONArray()
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i)
+                val outcome = if (item == null) {
+                    McpProtocol.Outcome(400, JsonRpc.error(null, JsonRpc.INVALID_REQUEST, "Invalid Request"))
+                } else {
+                    McpProtocol.handleObject(item, clientId, backend)
+                }
+                outcome.json?.let { responses.put(it) }
+            }
+            if (responses.length() == 0) return HttpResponse.empty(202)
+            return HttpResponse(200, responses.toString(), "application/json")
+        }
+        val outcome = McpProtocol.handleText(text, clientId, backend)
+        val json = outcome.json ?: return HttpResponse.empty(202)
+        return HttpResponse.json(outcome.httpStatus, json)
+    }
+
+    private fun bearerToken(req: HttpRequest): String? {
+        val header = req.header("Authorization")?.trim().orEmpty()
+        if (header.isBlank()) return null
+        val parts = header.split(Regex("\\s+"), limit = 2)
+        if (parts.size != 2) return null
+        if (!parts[0].equals("Bearer", ignoreCase = true)) return null
+        return parts[1].trim().takeIf { it.isNotEmpty() }
+    }
+
+    private fun extractJsonRpcId(body: String): Any? {
+        return try {
+            val obj = JSONObject(body)
+            if (obj.has("id") && !obj.isNull("id")) obj.opt("id") else null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    // ---------- helpers ----------
+
+    private fun redirectError(error: AuthorizeCheck.RedirectError): HttpResponse {
+        val params = LinkedHashMap<String, String?>()
+        params["error"] = error.error
+        if (error.description.isNotBlank()) params["error_description"] = error.description
+        params["state"] = error.state
+        return redirectResponse(error.redirectUri, params)
+    }
+
+    private fun redirectResponse(base: String, params: Map<String, String?>): HttpResponse {
+        val separator = if (base.contains('?')) "&" else "?"
+        val query = params.entries
+            .filter { it.value != null }
+            .joinToString("&") { (k, v) -> "${HttpCore.encodeParameter(k)}=${HttpCore.encodeParameter(v.orEmpty())}" }
+        val location = if (query.isEmpty()) base else base + separator + query
+        val extraHeaders = mapOf(
+            "Location" to location,
+            "Cache-Control" to "no-store",
+            "Content-Security-Policy" to "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'"
+        )
+        return HttpResponse.empty(302, extraHeaders)
+    }
+
+    private fun oauthError(
+        status: Int,
+        error: String,
+        description: String,
+        headers: Map<String, String> = emptyMap()
+    ): HttpResponse = HttpResponse.json(
+        status,
+        JSONObject().put("error", error).put("error_description", description),
+        headers
+    )
+
+    private fun methodNotAllowed(allow: String): HttpResponse = HttpResponse.json(
+        405,
+        JSONObject().put("error", "invalid_request").put("error_description", "method not allowed"),
+        mapOf("Allow" to allow)
+    )
+
+    private fun jsonArray(items: List<String>): JSONArray {
+        val arr = JSONArray()
+        for (item in items) arr.put(item)
+        return arr
+    }
+}
+
+private fun escapeHtml(value: String): String {
+    val out = StringBuilder()
+    for (c in value) {
+        when (c) {
+            '&' -> out.append("&amp;")
+            '<' -> out.append("&lt;")
+            '>' -> out.append("&gt;")
+            '"' -> out.append("&quot;")
+            '\'' -> out.append("&#39;")
+            else -> out.append(c)
+        }
+    }
+    return out.toString()
+}

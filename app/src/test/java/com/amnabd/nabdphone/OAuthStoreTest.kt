@@ -1,0 +1,197 @@
+package com.amnabd.nabdphone
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.security.MessageDigest
+import java.util.Base64
+
+class OAuthStoreTest {
+    private val verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
+    private val challenge = "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+    private val redirect = "http://127.0.0.1:9999/callback"
+    private var now = 1_000_000L
+
+    private fun challengeFor(v: String): String {
+        val d = MessageDigest.getInstance("SHA-256").digest(v.toByteArray(Charsets.US_ASCII))
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(d)
+    }
+
+    private fun registered(store: OAuthStore): Pair<ClientRecord, String> {
+        val out = store.registerClient("Test", listOf(redirect), "phone:read", now)
+        assertTrue(out is RegisterOutcome.Success)
+        out as RegisterOutcome.Success
+        return out.client to out.clientSecret
+    }
+
+    private fun codeFor(store: OAuthStore, clientId: String): String {
+        val out = store.createAuthorizationCode(clientId, redirect, "phone:read", challenge, now)
+        assertTrue(out is CreateCodeOutcome.Success)
+        return (out as CreateCodeOutcome.Success).code
+    }
+
+    private fun exchanged(store: OAuthStore, clientId: String, secret: String?): TokenOutcome.Success {
+        val code = codeFor(store, clientId)
+        val out = store.exchangeAuthorizationCode(code, clientId, redirect, verifier, secret, now)
+        assertTrue("$out", out is TokenOutcome.Success)
+        return out as TokenOutcome.Success
+    }
+
+    @Test fun registerReturnsSecretOnceAndStoresOnlyHash() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        assertEquals(1, store.clientCount())
+        assertEquals(TokenHash.sha256Hex(secret), client.secretHash)
+        val serialized = store.serialize()
+        assertFalse(serialized.contains(secret))
+        assertTrue(serialized.contains(TokenHash.sha256Hex(secret)))
+    }
+
+    @Test fun registerRefusesControlScopeAndBadRedirects() {
+        val store = OAuthStore()
+        val control = store.registerClient("x", listOf(redirect), "phone:control", now)
+        assertTrue(control is RegisterOutcome.Failure)
+        assertEquals("invalid_scope", (control as RegisterOutcome.Failure).error)
+
+        val mixed = store.registerClient("x", listOf(redirect), "phone:read phone:control", now)
+        assertEquals("invalid_scope", (mixed as RegisterOutcome.Failure).error)
+
+        assertTrue(store.registerClient("x", emptyList(), null, now) is RegisterOutcome.Failure)
+        assertTrue(
+            store.registerClient("x", listOf("http://127.0.0.1:9999/cb#frag"), null, now) is RegisterOutcome.Failure
+        )
+        assertTrue(
+            store.registerClient("x", listOf("http://*.example.com/cb"), null, now) is RegisterOutcome.Failure
+        )
+        assertTrue(store.registerClient("x", listOf("/relative/cb"), null, now) is RegisterOutcome.Failure)
+        assertTrue(
+            store.registerClient("x", listOf("javascript:alert(1)"), null, now) is RegisterOutcome.Failure
+        )
+        assertTrue(
+            store.registerClient("x", listOf("http://evil.example/cb"), null, now) is RegisterOutcome.Failure
+        )
+        assertEquals(0, store.clientCount())
+    }
+
+    @Test fun exchangeHappyPathIssuesTokensAndValidates() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
+        assertEquals(600L, pair.expiresInSeconds)
+        assertEquals("phone:read", pair.scope)
+        val valid = store.validateAccessToken(pair.accessToken, now)
+        assertTrue(valid is AccessOutcome.Valid)
+        valid as AccessOutcome.Valid
+        assertEquals(client.clientId, valid.clientId)
+        // Refresh token is not an access token.
+        assertTrue(store.validateAccessToken(pair.refreshToken, now) is AccessOutcome.Invalid)
+        assertTrue(store.validateAccessToken("garbage", now) is AccessOutcome.Invalid)
+        // Plaintexts never persisted.
+        val serialized = store.serialize()
+        assertFalse(serialized.contains(pair.accessToken))
+        assertFalse(serialized.contains(pair.refreshToken))
+    }
+
+    @Test fun exchangeWrongVerifierConsumesCode() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val code = codeFor(store, client.clientId)
+        val wrong = "wrongwrongwrongwrongwrongwrongwrongwrong12"
+        val first = store.exchangeAuthorizationCode(code, client.clientId, redirect, wrong, secret, now)
+        assertTrue(first is TokenOutcome.Failure)
+        assertEquals("invalid_grant", (first as TokenOutcome.Failure).error)
+        // Even the correct verifier cannot reuse the consumed code.
+        val second = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, secret, now)
+        assertTrue(second is TokenOutcome.Failure)
+        assertEquals("invalid_grant", (second as TokenOutcome.Failure).error)
+    }
+
+    @Test fun exchangeChecksRedirectClientSecretAndExpiry() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val other = store.registerClient("Other", listOf("http://127.0.0.1:9998/cb"), null, now) as RegisterOutcome.Success
+        val otherId = other.client.clientId
+        val otherSecret = other.clientSecret
+
+        var code = codeFor(store, client.clientId)
+        var out = store.exchangeAuthorizationCode(code, client.clientId, "http://127.0.0.1:9999/other", verifier, secret, now)
+        assertEquals("invalid_grant", (out as TokenOutcome.Failure).error)
+
+        code = codeFor(store, client.clientId)
+        out = store.exchangeAuthorizationCode(code, otherId, redirect, verifier, otherSecret, now)
+        assertEquals("invalid_grant", (out as TokenOutcome.Failure).error)
+
+        code = codeFor(store, client.clientId)
+        out = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, "wrong-secret", now)
+        assertEquals("invalid_client", (out as TokenOutcome.Failure).error)
+
+        // A client that was issued a secret must present it.
+        code = codeFor(store, client.clientId)
+        out = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, null, now)
+        assertEquals("invalid_client", (out as TokenOutcome.Failure).error)
+
+        code = codeFor(store, client.clientId)
+        out = store.exchangeAuthorizationCode(code, client.clientId, redirect, verifier, secret, now + OAuthStore.CODE_TTL_MS + 1)
+        assertTrue(out is TokenOutcome.Failure)
+        assertEquals("invalid_grant", (out as TokenOutcome.Failure).error)
+    }
+
+    @Test fun refreshRotationAndReuseRevokesFamily() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val first = exchanged(store, client.clientId, secret)
+        val rotated = store.rotateRefreshToken(first.refreshToken, client.clientId, secret, now + 1000)
+        assertTrue(rotated is TokenOutcome.Success)
+        rotated as TokenOutcome.Success
+        assertNotEquals(first.accessToken, rotated.accessToken)
+        assertTrue(store.validateAccessToken(rotated.accessToken, now + 1000) is AccessOutcome.Valid)
+        // Old refresh token no longer validates as access (it never did) and rotation moves on.
+        val again = store.rotateRefreshToken(rotated.refreshToken, client.clientId, secret, now + 2000)
+        assertTrue(again is TokenOutcome.Success)
+        // Reuse of the first (rotated-away) refresh token kills the whole family.
+        val reuse = store.rotateRefreshToken(first.refreshToken, client.clientId, secret, now + 3000)
+        assertTrue(reuse is TokenOutcome.Failure)
+        assertTrue(store.validateAccessToken(rotated.accessToken, now + 3000) is AccessOutcome.Invalid)
+        assertTrue(store.validateAccessToken((again as TokenOutcome.Success).accessToken, now + 3000) is AccessOutcome.Invalid)
+    }
+
+    @Test fun accessTokenExpiry() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
+        assertTrue(store.validateAccessToken(pair.accessToken, now + TokenExpiry.ACCESS_TTL_MS - 1) is AccessOutcome.Valid)
+        assertTrue(store.validateAccessToken(pair.accessToken, now + TokenExpiry.ACCESS_TTL_MS) is AccessOutcome.Invalid)
+    }
+
+    @Test fun revokeAllPurgesClientsTokensAndCodes() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
+        val pendingCode = codeFor(store, client.clientId)
+        store.revokeAll()
+        assertEquals(0, store.clientCount())
+        assertTrue(store.listClients().isEmpty())
+        assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Invalid)
+        val out = store.exchangeAuthorizationCode(pendingCode, client.clientId, redirect, verifier, null, now)
+        assertTrue(out is TokenOutcome.Failure)
+        assertEquals("invalid_grant", (out as TokenOutcome.Failure).error)
+    }
+
+    @Test fun serializationRoundTripPreservesValidation() {
+        val store = OAuthStore()
+        val (client, secret) = registered(store)
+        val pair = exchanged(store, client.clientId, secret)
+        val restored = OAuthStore.deserialize(store.serialize())
+        assertEquals(1, restored.clientCount())
+        assertEquals(client.clientId, restored.listClients()[0].clientId)
+        assertTrue(restored.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
+        val rotated = restored.rotateRefreshToken(pair.refreshToken, client.clientId, secret, now + 5)
+        assertTrue(rotated is TokenOutcome.Success)
+        // Corrupt / oversized input fails closed to an empty store.
+        assertEquals(0, OAuthStore.deserialize("{not json").clientCount())
+        assertEquals(0, OAuthStore.deserialize(null).clientCount())
+    }
+
+    @Test fun pkceChallengeHelperMatchesRfcVector() {
+        assertEquals(challenge, challengeFor(verifier))
+    }
+}

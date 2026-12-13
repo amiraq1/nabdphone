@@ -1,9 +1,39 @@
-# Verification — Phase 1 improved
+# Verification — Phase 2 (local MCP)
 
-Date: 2026-12-13. Built with JDK 17, Gradle 8.9 and Android SDK 36.
+Date: 2026-12-13. Branch `phase2/local-mcp`, reconciled onto `main` (`d128037`, published Phase 1).
 
-- `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: **passed**. 20 JVM tests, 0 failures or errors. Lint: 0 errors, 5 warnings (API 30 screenshot attribute on API 28–29, newer dependencies available, and a legacy backup-rule advisory). Kotlin reports deprecated `AccessibilityNodeInfo.recycle` calls, retained for older Android releases.
-- The merged debug manifest has no `android.permission.INTERNET`; backup is disabled and Android 12+ extraction rules exclude app data from cloud backup and device transfer. AndroidX adds an app-specific signature-protected dynamic-receiver permission.
-- The debug APK's signature was verified; it is a development build, not a release build signed with the owner's key.
-- **Not performed:** running on an Android device/emulator, accessibility-service and screenshot integration tests, visual/accessibility testing, adversarial security review, and verification on OEM-specific Android versions. The sensitive-app list is incomplete; screenshots may include sensitive content. Read the limitations in README before testing.
-- No remote push or publishing was performed.
+## Local gate
+
+`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` — **passed** (JDK 17, Gradle 8.9, Android SDK 36).
+
+- 76 JVM tests across 14 suites, 0 failures/errors.
+- Lint: 0 errors, 11 warnings (dependency updates, API-30 screenshot attribute on minSdk 28, backup-rule advisory, package-visibility hint for `queryIntentActivities`, two hardcoded strings, two `SetTextI18n`, one unused string).
+- `assembleDebug` produces `app/build/outputs/apk/debug/app-debug.apk` — a debug build, not a signed release.
+- Phase 2 v1 did not compile. Fixes recorded in branch history: nested Kotlin KDoc comments in LocalServer/McpProtocol, `ByteArrayOutputStream.size()`, Keystore `BLOCK_MODE_GCM` + `ENCRYPTION_PADDING_NONE`, and `getString()` for button labels.
+
+## Implemented (logic covered by JVM tests)
+
+- Loopback-only `ServerSocket` on 127.0.0.1:8765; bounded parser (64 KB headers, 1 MB body), one request per connection.
+- MCP JSON-RPC over `POST /mcp`: initialize/ping/tools list/tools call; notifications return 202. Bearer auth is required; the four read-only tools go through ReadPolicy (pause/guard/unknown foreground fail closed).
+- OAuth subset: discovery, dynamic client registration, consent page + pairing code, authorization code + PKCE S256, token/refresh rotation with reuse detection, revocation, revoke-all. Scope is `phone:read` only.
+- Security hardening in this delivery:
+  - client secrets are enforced when the client was issued one (only clients registered without a secret are public);
+  - redirect URIs are restricted to https or http on loopback (`127.0.0.1`, `localhost`, `::1`);
+  - `Host` allowlist (DNS-rebinding guard);
+  - consent/error pages send `X-Frame-Options: DENY` and CSP `frame-ancestors 'none'`;
+  - the hashed OAuth store is pruned before writes (expired records, revoked access tokens, used codes), capped at 64 clients and 4 MB, and is never overwritten with an oversized blob;
+  - the foreground service uses the SPECIAL_USE type only on API 34+, with the untyped overload below;
+  - `POST_NOTIFICATIONS` is requested on API 33+.
+- Pairing: 6-digit SecureRandom code, AES-GCM wrapped by Android Keystore, constant-time comparison, 5 failures / 5-minute lockout persisted across restarts; `FLAG_SECURE` on the activity; operation log capped at 200 entries with no screen content.
+
+## Not verified
+
+- Running on a device/emulator; accessibility-service and screenshot integration; real MCP client interoperability; visual/accessibility testing; OEM-specific behavior; independent adversarial review.
+- The Keystore pairing path is implemented but has never executed on hardware.
+- Tailscale Funnel (Phase 3) and the control indicator (Phase 4) are out of scope.
+- CI is the GitHub Actions workflow on push: a compile/lint/test gate, not a device test.
+
+## Phase 1 (published on `main`)
+
+- 20 JVM tests, 0 failures; lint 0 errors / 5 warnings; debug APK built. Sensitive-app guard defaults ON, pause OFF; password text redacted; read policy fails closed; no INTERNET permission at that time.
+- Not performed then (and still not): device/emulator runs, accessibility/screenshot integration tests, visual/accessibility testing, adversarial review.

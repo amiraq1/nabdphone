@@ -192,7 +192,7 @@ object HttpParser {
             if (b == '\n'.code) break
             if (b != '\r'.code) {
                 out.write(b)
-                if (out.size > 16384) break
+                if (out.size() > 16384) break
             }
         }
         return String(out.toByteArray(), Charsets.UTF_8)

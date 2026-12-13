@@ -8,7 +8,7 @@ import org.json.JSONObject
  * assigns no Mcp-Session-Id and requires none; bearer auth is enforced by the
  * router before this code runs). Pure JVM so it is unit-testable with a fake backend.
  *
- * Supported methods: initialize, notifications/* (202, no body), ping,
+ * Supported methods: initialize, notifications/ (202, no body), ping,
  * tools/list, tools/call. Tool execution goes through BridgeBackend.callTool,
  * which enforces pause/ReadPolicy on the Android side.
  */

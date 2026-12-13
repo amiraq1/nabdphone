@@ -175,8 +175,8 @@ class MainActivity : AppCompatActivity() {
     private fun refreshBridgeUi() {
         val running = LocalServer.running
         bridgeState.text = if (running) "${getString(R.string.bridge_running)} (127.0.0.1:${LocalServer.PORT})" else getString(R.string.bridge_stopped)
-        toggleBridge.text = if (running) R.string.stop_bridge else R.string.start_bridge
-        togglePause.text = if (Prefs.pauseOn(this)) R.string.resume_action else R.string.pause_action
+        toggleBridge.text = getString(if (running) R.string.stop_bridge else R.string.start_bridge)
+        togglePause.text = getString(if (Prefs.pauseOn(this)) R.string.resume_action else R.string.pause_action)
         val wrapped = Prefs.prefs(this).getString(Prefs.KEY_PAIRING_WRAPPED, null)
         val code = wrapped?.let { PairingStore.unwrap(this, it) }
         pairingCodeView.text = code ?: "••••••"

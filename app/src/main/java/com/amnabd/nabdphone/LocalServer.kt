@@ -17,7 +17,7 @@ import kotlin.concurrent.thread
  * permission is required by Android for any socket server, even loopback, and is
  * not used for external calls in this phase (see AndroidManifest).
  *
- * Endpoints: POST /mcp (MCP JSON-RPC, bearer auth), /.well-known/* discovery,
+ * Endpoints: POST /mcp (MCP JSON-RPC, bearer auth), /.well-known discovery,
  * /oauth/register, /oauth/authorize (consent page), /oauth/token, /oauth/revoke.
  */
 object LocalServer {

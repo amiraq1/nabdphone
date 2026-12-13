@@ -4,7 +4,7 @@ Root cause: the consent page was served with `Content-Security-Policy: ... form-
 
 Ruled out: a blocked server. `LocalServer` starts one thread per connection; `LocalServerConnectionTest` runs the production accept loop with idle pre-connections and a half-sent request open, and the POST is still answered with the 302. Markup is correct (`type="submit"`, `method="post"`, `action="/oauth/authorize"`).
 
-- Browser repro (Edge 150-class Chromium, headless, CDP, `nabdphone-audit/repro/consent-csp-edge.mjs`, mock server with the same headers and markup): with `form-action 'self'` the server receives the POST, the callback receives nothing, console: `Sending form data ... violates ... "form-action 'self'". The request has been blocked.` With the origin added, the callback receives the request.
+- Browser repro (Microsoft Edge 159.0.4402.55 (Chromium), headless, CDP, `nabdphone-audit/repro/consent-csp-edge.mjs`, mock server with the same headers and markup): with `form-action 'self'` the server receives the POST, the callback receives nothing, console: `Sending form data ... violates ... "form-action 'self'". The request has been blocked.` With the origin added, the callback receives the request.
 - Regression tests: 6 in `HttpRouterTest`, 3 in `LocalServerConnectionTest`. With the fix disabled, 4 of them fail.
 - Gate `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: BUILD SUCCESSFUL, 104 JVM tests, 0 failures, lint 0 errors / 10 warnings (same as main).
 - Not verified: Chrome on a real Android device.

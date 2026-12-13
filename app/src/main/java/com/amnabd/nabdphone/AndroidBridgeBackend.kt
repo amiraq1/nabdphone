@@ -25,6 +25,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private val oauth = PersistentOAuthStore(appCtx)
     private val pairingLock = Any()
     private val window = PairingWindowController(PrefsWindowStore(appCtx))
+    private val pairingCodes = AndroidPairingCodes.get(appCtx)
 
     // ---- OAuthPort delegation ----
 
@@ -75,10 +76,15 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             if (limiter.isLocked(nowMs)) {
                 return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
             }
-            val wrapped = prefs.getString(Prefs.KEY_PAIRING_WRAPPED, null) ?: return PairingCheck.Expired
-            val expected = PairingStore.unwrap(appCtx, wrapped) ?: return PairingCheck.Expired
+            // One code source (PairingCodes, shared with the UI). Digit scripts and invisible direction
+            // marks are normalized; the 10-minute life and single use are enforced by PairingSession.
+            val expected = pairingCodes.current()
+            if (expected == null) {
+                // A stored but unreadable code is not a wrong guess; no stored code means used/expired/revoked.
+                return if (prefs.contains(Prefs.KEY_PAIRING_WRAPPED)) PairingCheck.Unavailable else PairingCheck.Expired
+            }
             val session = PairingSession(expected, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L))
-            return when (session.check(code.trim(), nowMs)) {
+            return when (session.check(PairingDigits.normalize(code), nowMs)) {
                 PairingSession.Result.OK -> {
                     // Single use: burn the code before anything else can happen.
                     clearPairing()
@@ -99,34 +105,28 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     override fun isPairingWindowOpen(nowMs: Long): Boolean = window.isOpen(nowMs, isPaused())
 
-    /** Opens the 10-minute pairing window with a freshly generated code; returns the deadline. */
-    fun openPairingWindow(code: String, nowMs: Long): Long {
-        issuePairingCode(code, nowMs)
-        return window.open(nowMs)
+    /**
+     * Opens the 10-minute pairing window with a freshly rotated code (through the shared PairingCodes,
+     * so the UI and the verifier see the same value). Returns the code, or null if it could not be stored.
+     */
+    @SuppressLint("ApplySharedPref") // commit(): the issue time must be durable before the UI shows the code
+    fun openPairingWindow(nowMs: Long): String? {
+        synchronized(pairingLock) {
+            val code = pairingCodes.rotate() ?: return null
+            Prefs.prefs(appCtx).edit().putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs).commit()
+            window.open(nowMs)
+            return code
+        }
     }
 
     fun closePairingWindow() = window.close()
 
-    /** Stores a freshly generated code (Keystore-wrapped) with its issue time. */
-    @SuppressLint("ApplySharedPref") // commit(): the new code must be durable before the UI shows it
-    fun issuePairingCode(code: String, nowMs: Long) {
-        synchronized(pairingLock) {
-            Prefs.prefs(appCtx).edit()
-                .putString(Prefs.KEY_PAIRING_WRAPPED, PairingStore.wrap(appCtx, code))
-                .putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs)
-                .commit()
-        }
-    }
-
     /** Deletes the active code. commit() so a process kill cannot resurrect a burned code. */
     @SuppressLint("ApplySharedPref")
     private fun clearPairing() {
-        Prefs.prefs(appCtx).edit()
-            .remove(Prefs.KEY_PAIRING_WRAPPED)
-            .remove(Prefs.KEY_PAIRING_ISSUED_AT)
-            .commit()
+        pairingCodes.invalidate()
+        Prefs.prefs(appCtx).edit().remove(Prefs.KEY_PAIRING_ISSUED_AT).commit()
     }
-
     private fun persistLimiter(limiter: PairingRateLimiter) {
         Prefs.prefs(appCtx).edit()
             .putInt(Prefs.KEY_PAIRING_FAILURES, limiter.failuresSnapshot())

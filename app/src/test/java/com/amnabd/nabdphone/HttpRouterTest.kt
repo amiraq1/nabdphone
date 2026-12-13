@@ -14,6 +14,7 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
     /** Existing tests assume an open window; window tests switch this off and drive [window] with the clock. */
     var windowForcedOpen = true
     val window = PairingWindowController(MemoryWindowStore())
+    var pairingUnavailable = false
     val limiter = PairingRateLimiter()
     val logs = mutableListOf<Triple<String, String, String>>()
 
@@ -42,8 +43,10 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
 
     override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
         if (pairingExpired) return PairingCheck.Expired
+        if (pairingUnavailable) return PairingCheck.Unavailable
         if (limiter.isLocked(nowMs)) return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
-        return if (code == pairingCode) {
+        // Same normalization the real backend applies (PairingCodes.matches).
+        return if (PairingDigits.normalize(code) == PairingDigits.normalize(pairingCode)) {
             limiter.recordSuccess()
             window.close() // one pairing per window
             PairingCheck.Ok
@@ -622,7 +625,11 @@ class HttpRouterTest {
         return backend to HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
     }
 
-    private fun authorizePostBody(clientId: String, pairing: String) = form(
+    private fun authorizePostBody(clientId: String, pairing: String): String = consentPost(clientId, pairing)
+
+    // ---------- pairing code transport and normalization ----------
+
+    private fun consentPost(clientId: String, pairing: String): String = form(
         mapOf(
             "client_id" to clientId, "redirect_uri" to redirect, "response_type" to "code",
             "scope" to "phone:read", "code_challenge" to challengeFor(verifier),
@@ -825,5 +832,33 @@ class HttpRouterTest {
         val access = json(tok).getString("access_token")
         val ping = router.handle(viaProxy("POST", "/mcp", """{"jsonrpc":"2.0","id":1,"method":"ping"}""", mapOf("Authorization" to "Bearer $access")))
         assertEquals(200, ping.status)
+    }
+
+    @Test fun consentPageAcceptsTheCodeInAnyDigitScriptAndWithPastedMarks() {
+        for (typed in listOf("424242", "٤٢٤٢٤٢", "۴۲۴۲۴۲", " ٤٢٤ ٢٤٢ ", "\u200F٤٢٤٢٤٢\u200F", "424242\n")) {
+            val (_, router) = newRouter()
+            val (clientId, _) = register(router)
+            // form() percent-encodes as UTF-8, exactly what a browser submits for this input.
+            val resp = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, typed)))
+            assertEquals("typed=${typed.map { it.code }}", 302, resp.status)
+        }
+    }
+
+    @Test fun consentPageStillRejectsAWrongCodeInArabicDigits() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, "٤٢٤٢٤٣")))
+        assertEquals(403, resp.status)
+        assertTrue(resp.headers.entries.none { it.key.equals("Location", true) })
+    }
+
+    @Test fun noReadableCodeGivesAHelpfulPageAndNoRedirect() {
+        val (backend, router) = newRouter()
+        val (clientId, _) = register(router)
+        backend.pairingUnavailable = true
+        val resp = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, "424242")))
+        assertEquals(403, resp.status)
+        assertTrue(resp.headers.entries.none { it.key.equals("Location", true) })
+        assertTrue(text(resp).contains("pairing_code")) // the form is shown again
     }
 }

@@ -132,10 +132,14 @@ class MainActivity : AppCompatActivity() {
             refreshBridgeUi()
         }
         findViewById<MaterialButton>(R.id.rotateCode).setOnClickListener {
-            val code = PairingStore.generateCode()
             // Opening the window is the only way to make registration and the consent page reachable.
-            AndroidBridgeBackend(this).openPairingWindow(code, System.currentTimeMillis())
-            cachedCode = code
+            // The code comes from the shared PairingCodes source: this screen and the verifier read one value.
+            val code = AndroidBridgeBackend(this).openPairingWindow(System.currentTimeMillis())
+            if (code == null) {
+                Toast.makeText(this, R.string.pairing_unavailable, Toast.LENGTH_LONG).show()
+            } else {
+                cachedCode = code
+            }
             refreshPairingUi()
         }
         findViewById<MaterialButton>(R.id.closePairingWindow).setOnClickListener {
@@ -144,7 +148,8 @@ class MainActivity : AppCompatActivity() {
         }
         setupRemoteAccess()
         findViewById<MaterialButton>(R.id.copyPairingCode).setOnClickListener {
-            val code = cachedCode
+            // Copy what the verifier will accept, not whatever text the view happens to hold.
+            val code = AndroidPairingCodes.get(this).current()
             if (code != null && currentPairingSession().state(System.currentTimeMillis()) == PairingSession.State.VALID) {
                 copyToClipboard(getString(R.string.pairing_code_label), code, sensitive = true)
             } else {
@@ -321,8 +326,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadPairingCode() {
-        val wrapped = Prefs.prefs(this).getString(Prefs.KEY_PAIRING_WRAPPED, null)
-        cachedCode = wrapped?.let { PairingStore.unwrap(this, it) }
+        cachedCode = AndroidPairingCodes.get(this).current()
     }
 
     private fun currentPairingSession(): PairingSession {

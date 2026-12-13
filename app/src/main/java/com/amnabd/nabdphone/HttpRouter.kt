@@ -361,6 +361,7 @@ class HttpRouter(
                     mapOf("Retry-After" to retrySeconds.toString())
                 )
             }
+            is PairingCheck.Unavailable -> consentResponse(403, ok, "لا يوجد رمز اقتران صالح أو تعذّرت قراءته. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.")
             is PairingCheck.Expired -> consentResponse(403, ok, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.")
             is PairingCheck.Invalid -> consentResponse(403, ok, "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
             is PairingCheck.Ok -> {

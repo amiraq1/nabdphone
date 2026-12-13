@@ -81,6 +81,8 @@ sealed interface PairingCheck {
 
     /** No active code: it expired, was already used, or was invalidated by Revoke All. */
     object Expired : PairingCheck
+    /** There is no readable pairing code (never generated, or it could not be decrypted). */
+    object Unavailable : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 

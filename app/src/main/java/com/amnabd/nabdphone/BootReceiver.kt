@@ -9,7 +9,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         // Restart only if user enabled "start on boot" (default OFF)
-        if (!Prefs.prefs(context).getBoolean("start_on_boot", false)) return
+        if (!Prefs.startOnBoot(context)) return
         ContextCompat.startForegroundService(context, Intent(context, BridgeService::class.java))
     }
 }

@@ -8,10 +8,17 @@ object Prefs {
     const val KEY_GUARD = "sensitive_guard_on"
     const val KEY_PAUSE = "pause_on"
     const val KEY_EXTRA_SENSITIVE = "extra_sensitive_packages"
+    const val KEY_START_ON_BOOT = "start_on_boot"
+    const val KEY_CONTROL_INDICATOR = "control_indicator_on"
+    const val KEY_PAIRING_WRAPPED = "pairing_wrapped"
+    const val KEY_PAIRING_FAILURES = "pairing_failures"
+    const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
 
     fun prefs(ctx: Context): SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     fun guardOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_GUARD, ReadPolicy.DEFAULT_GUARD)
     fun pauseOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_PAUSE, ReadPolicy.DEFAULT_PAUSE)
     fun extraSensitive(ctx: Context): List<String> =
         PackageList.parse(prefs(ctx).getString(KEY_EXTRA_SENSITIVE, "").orEmpty())
+    fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
+    fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
 }

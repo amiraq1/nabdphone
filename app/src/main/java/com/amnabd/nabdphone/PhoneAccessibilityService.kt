@@ -14,13 +14,22 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** Local read-only service. No networking or control actions are exposed. */
 class PhoneAccessibilityService : AccessibilityService() {
+    companion object {
+        /** Live instance for the on-device bridge backend; null while the service is off (fail closed). */
+        @Volatile
+        var instance: PhoneAccessibilityService? = null
+            private set
+    }
+
     private val windowRevision = AtomicLong(0)
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> windowRevision.incrementAndGet() }
     override fun onServiceConnected() {
         super.onServiceConnected()
+        instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
     }
     override fun onDestroy() {
+        if (instance === this) instance = null
         windowRevision.incrementAndGet()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onDestroy()

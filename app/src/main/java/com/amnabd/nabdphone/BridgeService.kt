@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.Handler
@@ -15,6 +16,18 @@ import androidx.core.app.NotificationCompat
 import kotlin.concurrent.thread
 
 class BridgeService : Service() {
+    private val main = Handler(Looper.getMainLooper())
+    private var failed = false
+
+    private val tunnelListener = TunnelSupervisor.Listener { main.post { refreshNotification() } }
+
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        if (key == Prefs.KEY_PAUSE || key == Prefs.KEY_NET_MODE || key == Prefs.KEY_TS_HOSTNAME) {
+            thread(name = "nabd-reconcile") { reconcileTunnel() }
+            main.post { refreshNotification() }
+        }
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
@@ -26,35 +39,79 @@ class BridgeService : Service() {
         } else {
             startForeground(NOTIF_ID, notif)
         }
+        TunnelSupervisor.addListener(tunnelListener)
+        Prefs.prefs(this).registerOnSharedPreferenceChangeListener(prefsListener)
         // Bind off the main thread. The foreground notification above is only the "starting"
         // state: if bind() fails it is replaced by an error and the service stops, so the
-        // notification never claims a server that is not listening.
+        // notification never claims a server that is not listening. The tunnel starts only after
+        // the local server is up (it forwards to it) and never while paused or in LOCAL_ONLY.
         val appContext = applicationContext
         thread(name = "nabd-start") {
             val result = LocalServer.start(appContext)
             if (result is LocalServer.StartResult.Failed) {
-                Handler(Looper.getMainLooper()).post { showBindFailureAndStop() }
+                main.post { showBindFailureAndStop() }
+            } else {
+                reconcileTunnel()
             }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_PAUSE) {
+            // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
+            PairingWindowController(PrefsWindowStore(this)).close()
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()
+            TunnelSupervisor.stop()
             stopSelf()
             return START_NOT_STICKY
         }
         return START_STICKY
     }
 
-    override fun onDestroy() { LocalServer.stop(); super.onDestroy() }
+    override fun onDestroy() {
+        Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
+        TunnelSupervisor.removeListener(tunnelListener)
+        TunnelSupervisor.stop()
+        LocalServer.stop()
+        super.onDestroy()
+    }
+
+    /** Makes the tunnel match the settings: stopped when paused or local-only, otherwise running. */
+    private fun reconcileTunnel() {
+        if (failed || !LocalServer.running) return
+        val mode = Prefs.netMode(this)
+        if (Prefs.pauseOn(this) || !mode.external) {
+            TunnelSupervisor.stop()
+        } else {
+            TunnelSupervisor.start(this, mode, Prefs.tsHostname(this))
+        }
+    }
 
     private fun showBindFailureAndStop() {
+        failed = true
         val nm = getSystemService(NotificationManager::class.java)
         nm.notify(NOTIF_ID, buildBindFailedNotif())
         // Keep the error notification visible after the service stops.
         stopForeground(STOP_FOREGROUND_DETACH)
         stopSelf()
+    }
+
+    private fun refreshNotification() {
+        if (failed) return
+        getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotif())
+    }
+
+    private fun statusText(): String {
+        val tunnel = TunnelSupervisor.state
+        return when (BridgeStatus.of(Prefs.pauseOn(this), Prefs.netMode(this), tunnel)) {
+            BridgeStatus.LOCAL -> getString(R.string.notif_text)
+            BridgeStatus.TAILNET -> getString(R.string.notif_text_tailnet, TunnelSupervisor.readyHost().orEmpty())
+            BridgeStatus.FUNNEL -> getString(R.string.notif_text_funnel, TunnelSupervisor.readyHost().orEmpty())
+            BridgeStatus.TUNNEL_STARTING -> getString(R.string.notif_text_tunnel_starting)
+            BridgeStatus.AUTH_REQUIRED -> getString(R.string.notif_text_auth_required)
+            BridgeStatus.TUNNEL_FAILED -> getString(R.string.notif_text_tunnel_failed)
+            BridgeStatus.PAUSED -> getString(R.string.notif_text_paused)
+        }
     }
 
     private fun createChannel() {
@@ -70,7 +127,7 @@ class BridgeService : Service() {
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_online)
             .setContentTitle(getString(R.string.notif_title))
-            .setContentText(getString(R.string.notif_text))
+            .setContentText(statusText())
             .addAction(0, getString(R.string.notif_pause), pauseIntent)
             .setOngoing(true)
             .build()

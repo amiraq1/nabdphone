@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var togglePause: MaterialButton
     private var holdToConfirm: HoldToConfirmHelper? = null
     private val activeAnimators = mutableListOf<SpringAnimator>()
+    private val persistentAnimators = mutableListOf<SpringAnimator>()
     private val copyRevertRunnables = mutableMapOf<Int, Runnable>()
     private val staggeredRunnables = mutableListOf<Runnable>()
     private val originalCopyLabels = mutableMapOf<Int, CharSequence>()
@@ -77,7 +78,12 @@ class MainActivity : AppCompatActivity() {
     private var lastClientIds: List<String>? = null
 
     private fun registerAnimator(anim: SpringAnimator) {
+        activeAnimators.removeAll { !it.isRunning }
         activeAnimators.add(anim)
+    }
+
+    private fun registerPersistentAnimator(anim: SpringAnimator) {
+        persistentAnimators.add(anim)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -141,8 +147,8 @@ class MainActivity : AppCompatActivity() {
         opsLog = findViewById(R.id.opsLog)
         toggleBridge = findViewById(R.id.toggleBridge)
         togglePause = findViewById(R.id.togglePause)
-        Motion.attachPressFeedback(toggleBridge, { Motion.reducedMotion(this) }, ::registerAnimator)
-        Motion.attachPressFeedback(togglePause, { Motion.reducedMotion(this) }, ::registerAnimator)
+        Motion.attachPressFeedback(toggleBridge, { Motion.reducedMotion(this) }, ::registerPersistentAnimator)
+        Motion.attachPressFeedback(togglePause, { Motion.reducedMotion(this) }, ::registerPersistentAnimator)
 
         findViewById<MaterialSwitch>(R.id.startOnBootSwitch).apply {
             isChecked = Prefs.startOnBoot(this@MainActivity)
@@ -279,20 +285,26 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         handler.removeCallbacks(ticker)
-        for ((id, r) in copyRevertRunnables) {
-            handler.removeCallbacks(r)
-            originalCopyLabels[id]?.let { orig -> findViewById<MaterialButton>(id)?.text = orig }
-        }
-        copyRevertRunnables.clear()
         for (r in staggeredRunnables) handler.removeCallbacks(r)
         staggeredRunnables.clear()
         holdToConfirm?.cancel()
-        for (a in activeAnimators) a.cancel()
+        for (a in activeAnimators.toList()) a.cancel()
+        activeAnimators.clear()
+        for (a in persistentAnimators) a.cancel()
+        for ((id, r) in copyRevertRunnables) {
+            handler.removeCallbacks(r)
+            findViewById<MaterialButton>(id)?.let { btn ->
+                originalCopyLabels[id]?.let { orig -> btn.text = orig }
+                btn.alpha = 1f
+            }
+        }
+        copyRevertRunnables.clear()
         super.onPause()
     }
 
     override fun onDestroy() {
         activeAnimators.clear()
+        persistentAnimators.clear()
         super.onDestroy()
     }
 
@@ -414,13 +426,21 @@ class MainActivity : AppCompatActivity() {
         if (targetWidth > 0 && targetWidth != oldWidth) {
             val wSpring = SpringValue(oldWidth.toDouble(), MotionPresets.soft).apply { setTarget(targetWidth.toDouble()) }
             val lp = statusPill.layoutParams
-            val widthAnim = SpringAnimator(wSpring, onUpdate = {
-                lp.width = wSpring.value.toInt().coerceAtLeast(1)
-                statusPill.layoutParams = lp
-            }, onEnd = {
-                lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
-                statusPill.layoutParams = lp
-            })
+            val widthAnim = SpringAnimator(
+                wSpring,
+                onUpdate = {
+                    lp.width = wSpring.value.toInt().coerceAtLeast(1)
+                    statusPill.layoutParams = lp
+                },
+                onEnd = {
+                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                    statusPill.layoutParams = lp
+                },
+                onCancel = {
+                    lp.width = ViewGroup.LayoutParams.WRAP_CONTENT
+                    statusPill.layoutParams = lp
+                }
+            )
             registerAnimator(widthAnim)
             widthAnim.start()
         }

@@ -116,15 +116,18 @@ fun statusPillState(
 class SpringAnimator(
     private val springs: List<SpringValue>,
     private val onUpdate: () -> Unit,
-    private val onEnd: (() -> Unit)? = null
+    private val onEnd: (() -> Unit)? = null,
+    private val onCancel: (() -> Unit)? = null
 ) {
     constructor(
         spring: SpringValue,
         onUpdate: () -> Unit,
-        onEnd: (() -> Unit)? = null
-    ) : this(listOf(spring), onUpdate, onEnd)
+        onEnd: (() -> Unit)? = null,
+        onCancel: (() -> Unit)? = null
+    ) : this(listOf(spring), onUpdate, onEnd, onCancel)
 
     private var running = false
+    val isRunning: Boolean get() = running
     private var lastFrameNs = 0L
 
     private val frameCallback = object : Choreographer.FrameCallback {
@@ -163,12 +166,14 @@ class SpringAnimator(
     }
 
     fun cancel() {
+        val wasRunning = running
         if (running) {
             running = false
             Choreographer.getInstance().removeFrameCallback(frameCallback)
         }
         for (s in springs) s.snap()
         onUpdate()
+        if (wasRunning) onCancel?.invoke()
     }
 }
 
@@ -199,8 +204,11 @@ object Motion {
         }
         view.animate().cancel()
         val fadeOut = SpringValue(view.alpha.toDouble(), MotionPresets.fade).apply { setTarget(0.0) }
-        lateinit var outAnim: SpringAnimator
-        outAnim = SpringAnimator(
+        val snapFinal = {
+            view.text = newText
+            view.alpha = 1f
+        }
+        val outAnim = SpringAnimator(
             fadeOut,
             onUpdate = { view.alpha = fadeOut.value.toFloat().coerceIn(0f, 1f) },
             onEnd = {
@@ -208,11 +216,13 @@ object Motion {
                 val fadeIn = SpringValue(0.0, MotionPresets.fade).apply { setTarget(1.0) }
                 val inAnim = SpringAnimator(
                     fadeIn,
-                    onUpdate = { view.alpha = fadeIn.value.toFloat().coerceIn(0f, 1f) }
+                    onUpdate = { view.alpha = fadeIn.value.toFloat().coerceIn(0f, 1f) },
+                    onCancel = snapFinal
                 )
                 register(inAnim)
                 inAnim.start()
-            }
+            },
+            onCancel = snapFinal
         )
         register(outAnim)
         outAnim.start()

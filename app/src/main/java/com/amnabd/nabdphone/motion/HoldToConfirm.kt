@@ -19,6 +19,10 @@ sealed interface HoldState {
     object Cancelled : HoldState
 }
 
+/** Pure bounds check for ACTION_MOVE cancellation when the finger leaves the button. */
+fun isInsideBounds(x: Float, y: Float, width: Int, height: Int): Boolean =
+    x >= 0f && x <= width.toFloat() && y >= 0f && y <= height.toFloat()
+
 /**
  * Pure state machine for hold-to-confirm (time injected, unit-testable on JVM).
  * Completion fires at most once per hold.
@@ -160,29 +164,39 @@ class HoldToConfirmHelper(
                     Choreographer.getInstance().postFrameCallback(tickCallback)
                     true
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    if (ticking) {
-                        ticking = false
-                        Choreographer.getInstance().removeFrameCallback(tickCallback)
-                    }
-                    val current = when (val st = machine.state) {
-                        is HoldState.Holding -> st.progress
-                        is HoldState.Completed -> 1f
-                        else -> 0f
-                    }
-                    if (machine.onRelease() == HoldState.Cancelled) {
-                        if (reducedMotion()) {
-                            progressSpring.snap(0.0)
-                            renderProgress(0f)
-                        } else {
-                            progressSpring.snap(current.toDouble())
-                            progressSpring.setTarget(0.0, MotionPresets.settle)
-                            springAnim.start()
-                        }
+                MotionEvent.ACTION_MOVE -> {
+                    if (ticking && !isInsideBounds(event.x, event.y, v.width, v.height)) {
+                        cancelHold()
                     }
                     true
                 }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    cancelHold()
+                    true
+                }
                 else -> false
+            }
+        }
+    }
+
+    private fun cancelHold() {
+        if (ticking) {
+            ticking = false
+            Choreographer.getInstance().removeFrameCallback(tickCallback)
+        }
+        val current = when (val st = machine.state) {
+            is HoldState.Holding -> st.progress
+            is HoldState.Completed -> 1f
+            else -> 0f
+        }
+        if (machine.onRelease() == HoldState.Cancelled) {
+            if (reducedMotion()) {
+                progressSpring.snap(0.0)
+                renderProgress(0f)
+            } else {
+                progressSpring.snap(current.toDouble())
+                progressSpring.setTarget(0.0, MotionPresets.settle)
+                springAnim.start()
             }
         }
     }

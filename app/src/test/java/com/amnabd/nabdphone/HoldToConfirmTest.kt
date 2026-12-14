@@ -2,6 +2,7 @@ package com.amnabd.nabdphone
 
 import com.amnabd.nabdphone.motion.HoldState
 import com.amnabd.nabdphone.motion.HoldToConfirmStateMachine
+import com.amnabd.nabdphone.motion.isInsideBounds
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -48,5 +49,15 @@ class HoldToConfirmTest {
             prev = st.progress
         }
         assertEquals(HoldState.Completed, m.onTick(1100L))
+    }
+
+    @Test fun boundsCheckDetectsInsideAndOutsideEdges() {
+        assertTrue(isInsideBounds(0f, 0f, 200, 48))
+        assertTrue(isInsideBounds(100f, 24f, 200, 48))
+        assertTrue(isInsideBounds(200f, 48f, 200, 48))
+        assertFalse(isInsideBounds(-0.1f, 24f, 200, 48))
+        assertFalse(isInsideBounds(200.1f, 24f, 200, 48))
+        assertFalse(isInsideBounds(100f, -1f, 200, 48))
+        assertFalse(isInsideBounds(100f, 48.1f, 200, 48))
     }
 }

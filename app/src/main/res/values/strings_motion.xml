@@ -1,0 +1,12 @@
+<resources>
+    <string name="pill_accessibility_off">إمكانية الوصول متوقفة</string>
+    <string name="pill_bridge_stopped">الجسر متوقف</string>
+    <string name="pill_bridge_running">متصل الآن</string>
+    <string name="pill_paused">متوقف مؤقتاً</string>
+    <string name="pill_approval_pending">بانتظار موافقتك</string>
+    <string name="copied_inline">تم النسخ ✓</string>
+    <string name="revoke_hold_hint">اضغط مطولاً للتأكيد (1 ثانية)</string>
+    <string name="revoke_all_a11y_action">إلغاء جميع الأجهزة عبر مربع التأكيد</string>
+    <string name="pairing_code_a11y">رمز الاقتران: %1$s</string>
+    <string name="pairing_code_hidden_a11y">لا يوجد رمز اقتران نشط</string>
+</resources>

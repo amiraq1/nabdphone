@@ -9,8 +9,11 @@ sealed interface TunnelState {
     data class AuthRequired(val url: String) : TunnelState
     data class Ready(val fqdn: String, val mode: NetMode) : TunnelState
 
-    /** [fatal] errors (bad configuration, rejected login) are not retried automatically. */
-    data class Failed(val code: String, val fatal: Boolean) : TunnelState
+    /**
+     * [fatal] errors (bad configuration, rejected login) are not retried automatically.
+     * [detail] is a redacted, bounded diagnostic from the helper for the UI and log.
+     */
+    data class Failed(val code: String, val fatal: Boolean, val detail: String = "") : TunnelState
 }
 
 /**
@@ -49,10 +52,10 @@ class TunnelStateMachine(private val expectedMode: NetMode) {
         return next
     }
 
-    /** The process ended without saying `stopped`; keep a fatal failure, otherwise report a retryable exit. */
+    /** The process ended without saying `stopped`; keep the last failure (with its detail) if there was one. */
     fun onProcessExit(): TunnelState {
         val current = state
-        val next = if (current is TunnelState.Failed && current.fatal) current else TunnelState.Failed("exited", false)
+        val next = if (current is TunnelState.Failed) current else TunnelState.Failed("exited", false)
         state = next
         return next
     }
@@ -82,9 +85,12 @@ class TunnelStateMachine(private val expectedMode: NetMode) {
             }
             "error" -> {
                 val code = obj.optString("code")
-                if (code in FATAL_CODES) TunnelState.Failed(code, true)
-                else if (code in RETRYABLE_CODES) TunnelState.Failed(code, false)
-                else TunnelState.Failed("internal", false)
+                val detail = sanitizeDetail(obj.optString("detail"))
+                when {
+                    code in FATAL_CODES -> TunnelState.Failed(code, true, detail)
+                    code in RETRYABLE_CODES -> TunnelState.Failed(code, false, detail)
+                    else -> TunnelState.Failed("internal", false, detail)
+                }
             }
             else -> null
         }
@@ -92,8 +98,32 @@ class TunnelStateMachine(private val expectedMode: NetMode) {
 
     companion object {
         private const val MAX_LINE = 4096
-        val FATAL_CODES = setOf("bad_config", "auth_failed", "binary_missing", "mode_mismatch")
-        val RETRYABLE_CODES = setOf("network", "listen_failed", "internal", "exited")
+        private const val MAX_DETAIL = 300
+        val FATAL_CODES = setOf(
+            "bad_config", "auth_failed", "binary_missing", "mode_mismatch",
+            "state_dir_unwritable", "authkey_unreadable"
+        )
+        val RETRYABLE_CODES = setOf(
+            "network", "network_setup", "listen_failed", "funnel_disabled", "https_disabled",
+            "internal", "exited"
+        )
+
+        private val tsKeyPattern = Regex("(?i)tskey-[a-z0-9_-]+")
+        private val bearerPattern = Regex("(?i)\\b(bearer|authorization:)\\s+[^\\s,;]+")
+        private val secretPattern = Regex("(?i)\\b(auth[_ -]?key|authkey|token|secret|password|passwd|client_secret)=[^\\s&,;]+")
+        private val whitespacePattern = Regex("\\s+")
+
+        /** Defense in depth on top of the helper's redaction: one short line, no key material. */
+        fun sanitizeDetail(raw: String): String {
+            if (raw.isEmpty()) return ""
+            var s = tsKeyPattern.replace(raw, "[redacted]")
+            s = bearerPattern.replace(s) { m -> m.groupValues[1] + " [redacted]" }
+            s = secretPattern.replace(s) { m -> m.groupValues[1] + "=[redacted]" }
+            s = s.map { c -> if (c.code < 0x20 || c.code == 0x7f) ' ' else c }.joinToString("")
+            s = whitespacePattern.replace(s.trim(), " ")
+            if (s.length > MAX_DETAIL) s = s.take(MAX_DETAIL - 3) + "..."
+            return s
+        }
 
         private val fqdnPattern = Regex("[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*\\.ts\\.net")
 

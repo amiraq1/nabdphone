@@ -15,7 +15,7 @@ import (
 
 // run starts tsnet, waits until the node is up, then serves the proxy until ctx ends.
 // It reports progress through em and returns an error code ("" for a clean stop).
-// Error text from tsnet is never forwarded: it could contain keys or URLs.
+// Error details are passed through safeDetail to redact auth keys and proxy secrets before emission.
 func run(ctx context.Context, cfg config, em *emitter) string {
 	em.starting()
 
@@ -29,12 +29,12 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 	defer srv.Close()
 
 	if err := srv.Start(); err != nil {
-		em.failure(classify(err, cfg.AuthKey != ""))
+		em.failure(classify(err, cfg.AuthKey != ""), safeDetail(err, cfg.AuthKey, cfg.Secret))
 		return codeInternal
 	}
 	lc, err := srv.LocalClient()
 	if err != nil {
-		em.failure(codeInternal)
+		em.failure(codeInternal, safeDetail(err, cfg.AuthKey, cfg.Secret))
 		return codeInternal
 	}
 
@@ -65,32 +65,25 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 		if ctx.Err() != nil {
 			return "" // asked to stop while logging in
 		}
-		em.failure(classify(err, cfg.AuthKey != ""))
+		em.failure(classify(err, cfg.AuthKey != ""), safeDetail(err, cfg.AuthKey, cfg.Secret))
 		return codeNetwork
 	}
 	stopWatch()
 	if st == nil || st.Self == nil || st.Self.DNSName == "" {
-		em.failure(codeInternal)
+		em.failure(codeInternal, "tailscale status has no node name")
 		return codeInternal
 	}
 	fqdn := strings.TrimSuffix(strings.ToLower(st.Self.DNSName), ".")
 
-	var ln net.Listener
-	switch cfg.Mode {
-	case "funnel":
-		ln, err = srv.ListenFunnel("tcp", ":443")
-	default:
-		ln, err = srv.ListenTLS("tcp", ":443")
-	}
-	if err != nil {
-		em.failure(codeListenFailed)
-		return codeListenFailed
+	ln, ok := listenWithRetry(ctx, cfg, srv, em)
+	if !ok {
+		return ""
 	}
 	defer ln.Close()
 
 	upstream, err := url.Parse("http://" + cfg.Upstream)
 	if err != nil {
-		em.failure(codeBadConfig)
+		em.failure(codeBadConfig, safeDetail(err, cfg.AuthKey, cfg.Secret))
 		return codeBadConfig
 	}
 	httpSrv := &http.Server{
@@ -115,17 +108,43 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 		if errors.Is(err, http.ErrServerClosed) {
 			return ""
 		}
-		em.failure(codeNetwork)
+		em.failure(codeNetwork, safeDetail(err, cfg.AuthKey, cfg.Secret))
 		return codeNetwork
 	}
 }
 
-// classify maps a tsnet error to a coarse code without exposing its text.
-func classify(err error, hadAuthKey bool) string {
-	msg := strings.ToLower(err.Error())
-	if hadAuthKey && (strings.Contains(msg, "auth key") || strings.Contains(msg, "authkey") ||
-		strings.Contains(msg, "unauthorized") || strings.Contains(msg, "invalid key")) {
-		return codeAuthFailed
+// listenWithRetry keeps the tsnet node up while Funnel/HTTPS is not enabled in the
+// admin console (or while the cert is being provisioned), so fixing the setting does
+// not require tearing down and re-registering the node every few seconds.
+func listenWithRetry(ctx context.Context, cfg config, srv *tsnet.Server, em *emitter) (net.Listener, bool) {
+	var policy listenRetryPolicy
+	for {
+		var ln net.Listener
+		var err error
+		if cfg.Mode == "funnel" {
+			ln, err = srv.ListenFunnel("tcp", ":443")
+		} else {
+			ln, err = srv.ListenTLS("tcp", ":443")
+		}
+		if err == nil {
+			policy.onSuccess()
+			return ln, true
+		}
+		if ctx.Err() != nil {
+			return nil, false
+		}
+		code := classifyListen(err)
+		detail := safeDetail(err, cfg.AuthKey, cfg.Secret)
+		emit, delay := policy.onFailure(code, detail)
+		if emit {
+			em.failure(code, detail)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return nil, false
+		case <-timer.C:
+		}
 	}
-	return codeNetwork
 }

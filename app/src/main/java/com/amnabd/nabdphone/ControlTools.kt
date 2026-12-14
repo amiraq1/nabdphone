@@ -11,7 +11,8 @@ class ControlEnv(
     /** Asks the person holding the phone. Returns null when approved, otherwise the refusal reason. */
     val approve: (tool: String, targetApp: String, summary: String) -> String?,
     val approveEveryAction: () -> Boolean,
-    val allowHttp: Boolean = false
+    val allowHttp: Boolean = false,
+    val policyDetail: (() -> WindowPolicy.Refusal?)? = null
 )
 
 /**
@@ -34,15 +35,20 @@ object ControlTools {
 
     fun needsApproval(tool: String, approveEvery: Boolean): Boolean = tool in ALWAYS_APPROVED || approveEvery
 
-    fun refuse(reason: String): ToolOutcome =
-        ToolOutcome(true, ToolsDispatcher.refusalText(reason), "refused:$reason")
+    fun refuse(reason: String, detail: String? = null): ToolOutcome {
+        val log = if (!detail.isNullOrBlank()) "refused:$reason($detail)" else "refused:$reason"
+        return ToolOutcome(true, ToolsDispatcher.refusalText(reason, detail), log)
+    }
+
+    private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
+        env.policyDetail?.invoke() ?: env.policy()?.let { WindowPolicy.Refusal(it) }
 
     private fun ok(tool: String, extra: JSONObject = JSONObject()): ToolOutcome =
         ToolOutcome(false, extra.put("ok", true).put("tool", tool).toString(), "ok")
 
     fun run(tool: String, args: JSONObject?, env: ControlEnv): ToolOutcome {
         val a = args ?: JSONObject()
-        env.policy()?.let { return refuse(it) }
+        checkPolicy(env)?.let { return refuse(it.reason, it.detail) }
         return try {
             when (tool) {
                 "phone_click" -> click(a, env)
@@ -62,10 +68,10 @@ object ControlTools {
     }
 
     /** Asks for approval when required, then re-checks the policy because the screen may have changed meanwhile. */
-    private fun gate(tool: String, env: ControlEnv, app: String, summary: String): String? {
+    private fun gate(tool: String, env: ControlEnv, app: String, summary: String): WindowPolicy.Refusal? {
         if (!needsApproval(tool, env.approveEveryAction())) return null
-        env.approve(tool, app, summary)?.let { return it }
-        return env.policy()
+        env.approve(tool, app, summary)?.let { return WindowPolicy.Refusal(it) }
+        return checkPolicy(env)
     }
 
     private fun str(a: JSONObject, key: String): String? =
@@ -107,7 +113,7 @@ object ControlTools {
         if (a.has("x") || a.has("y") || a.has("layout_direction")) return refuse("invalid_arguments")
         val m = NodeMatcher.find(snap, sel, climb = true) { it.clickable }
         val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
-        gate("phone_click", env, appOf(snap), "click ${describe(node)}")?.let { return refuse(it) }
+        gate("phone_click", env, appOf(snap), "click ${describe(node)}")?.let { return refuse(it.reason, it.detail) }
         // The approval can take a minute: act only if the same node is still there.
         val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
         if (again.byRef(node.ref)?.hash != node.hash) return refuse("window_changed")
@@ -124,7 +130,7 @@ object ControlTools {
         if (dir != "rtl" && dir != "ltr") return refuse("invalid_arguments")
         if ((dir == "rtl") != snap.rtl) return refuse("layout_direction_mismatch")
         if (snap.widthPx <= 0 || snap.heightPx <= 0) return refuse("unknown_foreground")
-        gate("phone_click", env, appOf(snap), "tap at (${"%.2f".format(java.util.Locale.ROOT, x)}, ${"%.2f".format(java.util.Locale.ROOT, y)})")?.let { return refuse(it) }
+        gate("phone_click", env, appOf(snap), "tap at (${"%.2f".format(java.util.Locale.ROOT, x)}, ${"%.2f".format(java.util.Locale.ROOT, y)})")?.let { return refuse(it.reason, it.detail) }
         val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
         if (again.packageName != snap.packageName || again.rtl != snap.rtl) return refuse("window_changed")
         env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt())?.let { return refuse(it) }
@@ -144,7 +150,7 @@ object ControlTools {
         val m = NodeMatcher.find(snap, sel, climb = false) { it.editable }
         val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
         if (node.password || node.sensitive) return refuse("password_field_refused")
-        gate("phone_type", env, appOf(snap), "type ${value.length} characters into ${describe(node)}")?.let { return refuse(it) }
+        gate("phone_type", env, appOf(snap), "type ${value.length} characters into ${describe(node)}")?.let { return refuse(it.reason, it.detail) }
         val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
         val target = again.byRef(node.ref)
         if (target == null || target.hash != node.hash) return refuse("window_changed")
@@ -166,7 +172,7 @@ object ControlTools {
             node = snap.nodes.filter { it.visible && it.enabled && it.scrollable }
                 .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
         }
-        gate("phone_scroll", env, appOf(snap), "scroll ${dir.name.lowercase()}")?.let { return refuse(it) }
+        gate("phone_scroll", env, appOf(snap), "scroll ${dir.name.lowercase()}")?.let { return refuse(it.reason, it.detail) }
         env.driver.scroll(node, dir)?.let { return refuse(it) }
         return ok("phone_scroll", JSONObject().put("direction", dir.name.lowercase()))
     }
@@ -175,7 +181,7 @@ object ControlTools {
         val action = str(a, "action")?.lowercase()
         // lock_screen, power_dialog and notifications are deliberately not on the list.
         if (action == null || action !in ALLOWED_GLOBAL_ACTIONS) return refuse("action_not_allowed")
-        gate("phone_global_action", env, "-", action)?.let { return refuse(it) }
+        gate("phone_global_action", env, "-", action)?.let { return refuse(it.reason, it.detail) }
         env.driver.globalAction(action)?.let { return refuse(it) }
         return ok("phone_global_action", JSONObject().put("action", action))
     }
@@ -183,7 +189,7 @@ object ControlTools {
     private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
         val pkg = str(a, "package_name") ?: str(a, "package")
         ControlPolicy.launchRefusal(pkg, env.extraSensitive)?.let { return refuse(it) }
-        gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it) }
+        gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
         env.driver.launchApp(pkg)?.let { return refuse(it) }
         return ok("phone_open_app", JSONObject().put("package", pkg))
     }
@@ -194,7 +200,7 @@ object ControlTools {
             is SafeUrlPolicy.Result.Allowed -> r.url
         }
         // Always asks the person, with the full URL on the card.
-        gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it) }
+        gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it.reason, it.detail) }
         env.driver.openUrl(url)?.let { return refuse(it) }
         return ok("phone_open_url")
     }
@@ -202,7 +208,7 @@ object ControlTools {
     private fun wait(a: JSONObject, env: ControlEnv): ToolOutcome {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
-        gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it) }
+        gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it.reason, it.detail) }
         env.driver.sleep(ms.toLong())
         return ok("phone_wait", JSONObject().put("ms", ms))
     }

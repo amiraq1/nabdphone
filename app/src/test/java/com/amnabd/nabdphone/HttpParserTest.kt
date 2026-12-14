@@ -60,18 +60,18 @@ class HttpParserTest {
 
     @Test fun rejectsDuplicateHeadersCaseInsensitively() {
         val cases = listOf(
-            "Authorization: Bearer a\r\nauthorization: Bearer b",
-            "Content-Length: 5\r\ncontent-length: 10",
-            "Content-Type: application/json\r\nCONTENT-TYPE: text/plain",
-            "Host: 127.0.0.1:8765\r\nhost: evil.example",
-            "MCP-Protocol-Version: 2025-06-18\r\nmcp-protocol-version: 2024-11-05",
-            "Mcp-Session-Id: s1\r\nmcp-session-id: s2",
-            "X-Benign-Header: one\r\nx-benign-header: two"
+            "Host: 127.0.0.1:8765\r\nContent-Type: application/json\r\nAuthorization: Bearer a\r\nauthorization: Bearer b",
+            "Host: 127.0.0.1:8765\r\nContent-Type: application/json\r\nContent-Length: 5\r\ncontent-length: 10",
+            "Host: 127.0.0.1:8765\r\nContent-Type: application/json\r\nCONTENT-TYPE: text/plain",
+            "Content-Type: application/json\r\nHost: 127.0.0.1:8765\r\nhost: evil.example",
+            "Host: 127.0.0.1:8765\r\nContent-Type: application/json\r\nMCP-Protocol-Version: 2025-06-18\r\nmcp-protocol-version: 2024-11-05",
+            "Host: 127.0.0.1:8765\r\nContent-Type: application/json\r\nMcp-Session-Id: s1\r\nmcp-session-id: s2",
+            "Host: 127.0.0.1:8765\r\nContent-Type: application/json\r\nX-Benign-Header: one\r\nx-benign-header: two"
         )
-        for (pair in cases) {
-            val req = parse("POST /mcp HTTP/1.1\r\n$pair\r\n\r\n")
-            assertNotNull(pair, req)
-            assertTrue("expected malformed for: $pair", req!!.malformed)
+        for (headers in cases) {
+            val req = parse("POST /mcp HTTP/1.1\r\n$headers\r\n\r\n")
+            assertNotNull(headers, req)
+            assertTrue("expected malformed for: $headers", req!!.malformed)
             val resp = HttpRouter(FakeOAuthBackend()).handle(req)
             assertEquals(400, resp.status)
         }

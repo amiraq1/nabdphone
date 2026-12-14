@@ -71,7 +71,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     /** Live ControlPolicy check for [scopes]; the control tools and every command step call this. */
     fun controlRefusal(scopes: Set<String>): String? = ControlPolicy.refusal(
         Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
-        Prefs.extraSensitive(this), windowModels(), allowOwnIndicator = Prefs.controlIndicatorOn(this)
+        Prefs.extraSensitive(this), windowModels(), allowOwnIndicator = Prefs.controlIndicatorOn(this),
+        approvalPending = ApprovalGate.queue.hasPending()
     )
 
     private val indicator by lazy { ControlIndicator(this) }

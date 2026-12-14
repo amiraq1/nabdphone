@@ -119,6 +119,8 @@ internal class ControlIndicator(private val service: AccessibilityService) {
         view = null
         try {
             (service.getSystemService(AccessibilityService.WINDOW_SERVICE) as WindowManager).removeView(v)
-        } catch (_: Exception) {}
+        } catch (e: Exception) {
+            android.util.Log.w("ControlIndicator", "removeView failed: ${e.javaClass.simpleName}")
+        }
     }
 }

@@ -102,6 +102,7 @@ object ControlTools {
         val (sel, err) = selector(a)
         if (err != null) return refuse(err)
         val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        if (snap.packageName == WindowPolicy.SYSTEM_UI_PACKAGE) return refuse("system_ui_active")
         if (sel == null) return clickRelative(a, snap, env)
         if (a.has("x") || a.has("y") || a.has("layout_direction")) return refuse("invalid_arguments")
         val m = NodeMatcher.find(snap, sel, climb = true) { it.clickable }
@@ -139,6 +140,7 @@ object ControlTools {
             return refuse("invalid_value")
         }
         val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        if (snap.packageName == WindowPolicy.SYSTEM_UI_PACKAGE) return refuse("system_ui_active")
         val m = NodeMatcher.find(snap, sel, climb = false) { it.editable }
         val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
         if (node.password || node.sensitive) return refuse("password_field_refused")
@@ -154,6 +156,7 @@ object ControlTools {
     private fun scroll(a: JSONObject, env: ControlEnv): ToolOutcome {
         val dir = ScrollDirection.parse(str(a, "direction")) ?: return refuse("invalid_arguments")
         val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        if (snap.packageName == WindowPolicy.SYSTEM_UI_PACKAGE) return refuse("system_ui_active")
         var node: UiNode? = null
         if (a.has("node_id") && !a.isNull("node_id")) {
             val m = NodeMatcher.find(snap, Selector.ById(str(a, "node_id").orEmpty()), climb = false) { it.scrollable }

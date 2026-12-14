@@ -412,6 +412,19 @@ class OAuthStore private constructor(
         pruneExpired(nowMs)
         tokens.entries.removeAll { (_, t) -> t.revoked && t.kind == "access" }
         codes.entries.removeAll { (_, c) -> c.used }
+        while (consumed.size > MAX_CONSUMED) consumed.remove(consumed.keys.first())
+        // Cap revoked refresh tokens and total tokens so the serialized blob never approaches 4 MB.
+        val revokedRefreshIt = tokens.entries.iterator()
+        var revokedRefreshCount = tokens.values.count { it.revoked && it.kind == "refresh" }
+        while (revokedRefreshCount > MAX_REVOKED_REFRESH && revokedRefreshIt.hasNext()) {
+            val e = revokedRefreshIt.next()
+            if (e.value.revoked && e.value.kind == "refresh") {
+                revokedRefreshIt.remove()
+                revokedRefreshCount--
+            }
+        }
+        while (tokens.size > MAX_TOKENS) tokens.remove(tokens.keys.first())
+        while (codes.size > MAX_CODES) codes.remove(codes.keys.first())
     }
 
     @Synchronized
@@ -470,6 +483,9 @@ class OAuthStore private constructor(
         /** A redeemed code stays recognisable as long as the refresh token of its family can live. */
         const val CONSUMED_CODE_TTL_MS = REFRESH_TTL_MS
         const val MAX_CONSUMED = 1024
+        const val MAX_REVOKED_REFRESH = 256
+        const val MAX_TOKENS = 512
+        const val MAX_CODES = 256
         const val MAX_CLIENTS = 64
         const val UNACTIVATED_CLIENT_TTL_MS = 15 * 60 * 1000L
         const val MAX_SERIALIZED = 4_000_000

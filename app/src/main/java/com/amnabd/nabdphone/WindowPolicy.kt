@@ -69,11 +69,11 @@ object WindowPolicy {
                     overlayWindows.add(w)
                 }
                 TYPE_SPLIT_SCREEN_DIVIDER -> reasons.add("multi_window")
-                TYPE_SYSTEM -> when {
-                    // Status/navigation bars belong to SystemUI; the open shade holds focus.
-                    pkg == SYSTEM_UI_PACKAGE -> if (w.isActive || w.isFocused) reasons.add("system_ui_active")
-                    // Any other system-level window (for example TYPE_APPLICATION_OVERLAY) can draw over apps.
-                    else -> {
+                TYPE_SYSTEM -> if (w.isActive || w.isFocused) {
+                    // Status/navigation bars and permanent launcher windows sit inactive/unfocused;
+                    // only an active or focused SystemUI or system overlay can cover or intercept the foreground.
+                    if (pkg == SYSTEM_UI_PACKAGE) reasons.add("system_ui_active")
+                    else {
                         reasons.add("overlay_present")
                         overlayWindows.add(w)
                     }

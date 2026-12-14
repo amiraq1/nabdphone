@@ -1,4 +1,16 @@
-# Verification - six hardening items on top of main e7e6922 (phase3/tailscale-funnel)
+# Verification - phase 4 (phase4/control-and-commands, from phase3/tailscale-funnel 0a1f629)
+
+Design and tables: `docs/PHASE4-SPEC.md`. Nothing was pushed.
+
+Gate `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: BUILD SUCCESSFUL, 364 JVM tests, 0 failures (116 new), lint 0 errors / 10 warnings. `app-debug.apk` contains `assets/maps/android_settings.json` and `libnabdfunnel.so`. No new dependencies.
+
+Covered by JVM tests: ControlPolicy order and refusals (paused, disabled, scope, self app even with guard off, sensitive, overlays, own indicator only), SafeUrlPolicy, ApprovalQueue (60 s timeout, approve/deny, flood, cancel on pause/revoke), the seven control tools on a fake driver (ambiguous_match, layout direction, password/OTP refusal, global action allow-list, wait bounds, approval and re-check), map parser (version mismatch, ACT approval cannot be disabled), executor (ambiguity, coordinate fallback only with matching direction, stop on expected_screen, policy before each step, bundled Settings map on a fake tree), notification filter and redaction, and the phone:read / phone:control split on the consent page and at tool call.
+
+Changes outside the new files that you may want to review: `phone:control` is now an accepted scope (registration, authorize, token); a client can only get scopes it registered for; `scopes_supported` lists it; `tools/list` hides control tools from read-only tokens; `phone_get_tree` nodes carry `node_id`; the server's hard connection cap went from 60 s to 150 s so a 60 s approval wait is not cut off; `WindowPolicy.refusal` has two optional flags (`allowOwnIndicator`, `allowIme`) used only by control.
+
+Not verified on a device (JVM only): gesture and `ACTION_CLICK` actions, the indicator overlay (and whether the overlay root exposes this app's package; if not, control is refused while the indicator is on), approval notification buttons and the dialog, `RemoteInput` replies, the notification listener, `getLaunchIntentForPackage` and `<queries>`, and `android_settings.json` (anchors, aliases and version codes are from general knowledge of AOSP Settings, not checked). Notification and OTP redaction is heuristic.
+
+---# Verification - six hardening items on top of main e7e6922 (phase3/tailscale-funnel)
 
 Branch merged with `main` e7e6922 (PR #5). Conflicts: `HttpRouter.kt` (kept the branch's `PairingCheck.Expired` and the already equivalent CSP `form-action` origin code), `LocalServer.kt` (kept the branch's bounded thread pool; main's thread-per-connection loop is superseded), `HttpRouterTest.kt`, `VERIFICATION.md`. `LocalServerConnectionTest` from PR #5 was adapted to `LocalServer.startWith`. The three `.kotlin/errors/*.log` files PR #5 added were untracked again (`.kotlin/` is in `.gitignore`; `git ls-files .kotlin` is empty). Nothing was pushed.
 

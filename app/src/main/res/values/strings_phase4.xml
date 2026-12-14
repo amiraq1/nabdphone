@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="control_section_title">التحكم بالهاتف</string>
+    <string name="control_enabled_title">السماح بالتحكم</string>
+    <string name="control_enabled_detail">معطّل افتراضياً. عند تفعيله يستطيع عميل يملك نطاق phone:control النقر والكتابة والتمرير وفتح التطبيقات. التطبيقات الحساسة وهذا التطبيق محظورة دائماً.</string>
+    <string name="approve_each_title">طلب موافقة لكل فعل تحكم</string>
+    <string name="approve_each_detail">الأفعال عالية الخطورة (فتح رابط، الرد على إشعار، الأوامر من نوع ACT) تطلب موافقتك دائماً. فعّل هذا الخيار لتُطلب الموافقة على كل فعل.</string>
+    <string name="notification_access_title">جسر الإشعارات (اختياري)</string>
+    <string name="notification_access_detail">معطّل حتى تمنحه في إعدادات النظام. يقرأ إشعارات التطبيقات غير الحساسة مع حجب رموز التحقق، ويتيح الرد بعد موافقتك.</string>
+    <string name="notification_access_button">فتح إعدادات الوصول إلى الإشعارات</string>
+    <string name="control_indicator_running">نبض فون ينفّذ: %1$s</string>
+    <string name="control_indicator_pause">إيقاف</string>
+    <string name="approval_channel">طلبات الموافقة</string>
+    <string name="approval_title">طلب موافقة على فعل في الهاتف</string>
+    <string name="approval_text">العميل «%1$s» يطلب: %2$s</string>
+    <string name="approval_approve">موافقة</string>
+    <string name="approval_deny">رفض</string>
+    <string name="approval_dialog_title">طلب موافقة (ينتهي خلال 60 ثانية)</string>
+</resources>

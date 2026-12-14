@@ -31,12 +31,17 @@ object WindowPolicy {
         "system_ui_active", "multi_window", "unknown_foreground"
     )
 
-    fun refusal(windows: List<WindowModel>, guard: Boolean, extras: List<String>): String? {
+    /**
+     * [allowOwnIndicator] lets the control indicator through: only a TYPE_ACCESSIBILITY_OVERLAY window of this
+     * app itself is skipped. Any other overlay, and any other window of this app, is still refused.
+     */
+    fun refusal(windows: List<WindowModel>, guard: Boolean, extras: List<String>, allowOwnIndicator: Boolean = false, allowIme: Boolean = false): String? {
         if (windows.isEmpty()) return "unknown_foreground"
         val reasons = HashSet<String>()
         var appWindows = 0
         for (w in windows) {
             val pkg = w.packageName
+            if (allowOwnIndicator && w.type == TYPE_ACCESSIBILITY_OVERLAY && pkg == ReadPolicy.SELF_PACKAGE) continue
             if (ReadPolicy.isSelf(pkg)) reasons.add("self_app")
             when (w.type) {
                 TYPE_APPLICATION -> {
@@ -44,7 +49,8 @@ object WindowPolicy {
                     if (pkg.isNullOrBlank()) reasons.add("unknown_foreground")
                     else if (guard && SensitiveApps.isSensitive(pkg, extras)) reasons.add("sensitive_window")
                 }
-                TYPE_INPUT_METHOD -> reasons.add("ime_visible")
+                // A visible keyboard is normal while acting (reads still refuse it: the screenshot would show typed text).
+                TYPE_INPUT_METHOD -> if (!allowIme) reasons.add("ime_visible")
                 TYPE_ACCESSIBILITY_OVERLAY, TYPE_MAGNIFICATION_OVERLAY -> reasons.add("overlay_present")
                 TYPE_SPLIT_SCREEN_DIVIDER -> reasons.add("multi_window")
                 TYPE_SYSTEM -> when {

@@ -39,6 +39,22 @@ object SensitiveTextRedactor {
         return ARABIC_PHRASES.any { arabic.contains(it) }
     }
 
+    private val DIGIT_RUN = Regex("\\p{Nd}{4,8}")
+
+    /**
+     * For free text such as a notification body: true when it mentions a secret-type word (OTP, PIN, verification
+     * code, رمز التحقق ...) or pairs the word "code"/"رمز"/"كود" with a 4 to 8 digit number. The whole text is then withheld.
+     */
+    fun looksLikeSecretMessage(text: String?): Boolean {
+        if (text.isNullOrBlank()) return false
+        val s = if (text.length > 2000) text.substring(0, 2000) else text
+        if (isSensitiveHint(s)) return true
+        if (!DIGIT_RUN.containsMatchIn(s)) return false
+        if (tokenize(s).any { it == "code" || it == "codes" }) return true
+        val arabic = normalizeArabic(s)
+        return arabic.contains("رمز") || arabic.contains("كود")
+    }
+
     /** Splits ids and phrases into lowercase tokens: `com.bank:id/pin_input`, `etCvv`, `OTP code`. */
     private fun tokenize(s: String): List<String> {
         val spaced = StringBuilder(s.length + 8)

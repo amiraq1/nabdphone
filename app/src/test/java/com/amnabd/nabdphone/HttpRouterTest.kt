@@ -188,7 +188,7 @@ class HttpRouterTest {
         val obj = json(resp)
         assertEquals("http://127.0.0.1:8765", obj.getString("issuer"))
         assertEquals("http://127.0.0.1:8765/oauth/token", obj.getString("token_endpoint"))
-        assertFalse(obj.getJSONArray("scopes_supported").toString().contains("phone:control"))
+        assertTrue(obj.getJSONArray("scopes_supported").toString().contains("phone:control"))
         assertFalse(obj.getJSONArray("token_endpoint_auth_methods_supported").toString().contains("none"))
         val pr = router.handle(req("GET", "/.well-known/oauth-protected-resource"))
         assertEquals("http://127.0.0.1:8765/mcp", json(pr).getString("resource"))
@@ -197,7 +197,7 @@ class HttpRouterTest {
     @Test fun registerScopeRefusalAndBadRedirect() {
         val (_, router) = newRouter()
         val badScope = router.handle(
-            req("POST", "/oauth/register", JSONObject().put("redirect_uris", org.json.JSONArray().put(redirect)).put("scope", "phone:control").toString())
+            req("POST", "/oauth/register", JSONObject().put("redirect_uris", org.json.JSONArray().put(redirect)).put("scope", "phone:root").toString())
         )
         assertEquals(400, badScope.status)
         assertEquals("invalid_scope", json(badScope).getString("error"))
@@ -236,7 +236,7 @@ class HttpRouterTest {
         assertEquals(400, evil.status)
         assertTrue(evil.headers.entries.none { it.key.equals("Location", true) })
 
-        // Trusted redirect but phone:control scope: redirect with invalid_scope + state.
+        // Trusted redirect but a client registered for read only asks for phone:control: invalid_scope + state.
         val control = router.handle(req("GET", authorizeQuery(clientId, scope = "phone:control")))
         assertEquals(302, control.status)
         val loc = control.headers.entries.first { it.key.equals("Location", true) }.value
@@ -355,11 +355,11 @@ class HttpRouterTest {
         assertEquals(202, notif.status)
         assertEquals(0, notif.body.size)
 
-        // tools/list -> exactly the four read tools.
+        // tools/list -> exactly the read tools (the token has phone:read only).
         val list = mcpCall(router, access, """{"jsonrpc":"2.0","id":3,"method":"tools/list"}""")
         val tools = json(list).getJSONObject("result").getJSONArray("tools")
         val names = (0 until tools.length()).map { tools.getJSONObject(it).getString("name") }.toSet()
-        assertEquals(setOf("phone_status", "phone_get_tree", "phone_screenshot", "phone_list_apps"), names)
+        assertEquals(ToolsDispatcher.READ_TOOLS.toSet(), names)
 
         // tools/call phone_status wraps backend text as MCP text content.
         val call = mcpCall(

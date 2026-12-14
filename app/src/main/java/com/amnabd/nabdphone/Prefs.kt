@@ -10,6 +10,10 @@ object Prefs {
     const val KEY_EXTRA_SENSITIVE = "extra_sensitive_packages"
     const val KEY_START_ON_BOOT = "start_on_boot"
     const val KEY_CONTROL_INDICATOR = "control_indicator_on"
+    /** Master switch for every phone:control tool. Off until the person turns it on. */
+    const val KEY_CONTROL_ENABLED = "control_enabled"
+    /** Ask for approval on every control action, not just the high-risk ones. */
+    const val KEY_APPROVE_EACH = "approve_each_control"
     const val KEY_PAIRING_WRAPPED = "pairing_wrapped"
     const val KEY_PAIRING_ISSUED_AT = "pairing_issued_at"
     const val KEY_PAIRING_WINDOW_UNTIL = "pairing_window_until"
@@ -33,5 +37,7 @@ object Prefs {
     fun netMode(ctx: Context): NetMode = NetMode.parse(prefs(ctx).getString(KEY_NET_MODE, null))
     fun tsHostname(ctx: Context): String = prefs(ctx).getString(KEY_TS_HOSTNAME, null)?.takeIf { NetMode.isValidHostname(it) } ?: "nabdphone"
     fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
+    fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
+    fun approveEachControl(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_APPROVE_EACH, false)
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
 }

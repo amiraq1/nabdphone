@@ -42,6 +42,7 @@ class MainActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             refreshBridgeUi()
+            showPendingApproval()
             handler.postDelayed(this, 1000)
         }
     }
@@ -110,6 +111,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        findViewById<MaterialSwitch>(R.id.controlEnabledSwitch).apply {
+            isChecked = Prefs.controlEnabled(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.prefs(this@MainActivity).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, checked).apply()
+                if (!checked) ApprovalGate.queue.cancelAll()
+            }
+        }
+        findViewById<MaterialSwitch>(R.id.approveEachSwitch).apply {
+            isChecked = Prefs.approveEachControl(this@MainActivity)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.prefs(this@MainActivity).edit().putBoolean(Prefs.KEY_APPROVE_EACH, checked).apply()
+            }
+        }
+        findViewById<MaterialButton>(R.id.openNotificationAccess).setOnClickListener {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            catch (_: android.content.ActivityNotFoundException) { Toast.makeText(this, R.string.settings_unavailable, Toast.LENGTH_LONG).show() }
+        }
+
         toggleBridge.setOnClickListener {
             if (LocalServer.running) {
                 stopService(Intent(this, BridgeService::class.java))
@@ -126,6 +145,7 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
             } else {
                 // Pause: pause reads and stop the bridge (foreground service Pause action).
+                ApprovalGate.queue.cancelAll()
                 val pauseIntent = Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_PAUSE)
                 ContextCompat.startForegroundService(this, pauseIntent)
             }
@@ -215,6 +235,28 @@ class MainActivity : AppCompatActivity() {
     override fun onPause() {
         handler.removeCallbacks(ticker)
         super.onPause()
+    }
+
+    private var approvalDialog: AlertDialog? = null
+    private var approvalDialogId: String? = null
+
+    /** Shows the oldest pending approval request as a dialog (the notification buttons do the same). */
+    private fun showPendingApproval() {
+        val req = ApprovalGate.queue.pending().firstOrNull()
+        if (req == null) {
+            approvalDialog?.dismiss(); approvalDialog = null; approvalDialogId = null
+            return
+        }
+        if (approvalDialogId == req.requestId) return
+        approvalDialog?.dismiss()
+        approvalDialogId = req.requestId
+        approvalDialog = AlertDialog.Builder(this)
+            .setTitle(R.string.approval_dialog_title)
+            .setMessage(getString(R.string.approval_text, req.clientName, req.summary))
+            .setCancelable(false)
+            .setPositiveButton(R.string.approval_approve) { _, _ -> ApprovalGate.queue.decide(req.requestId, true) }
+            .setNegativeButton(R.string.approval_deny) { _, _ -> ApprovalGate.queue.decide(req.requestId, false) }
+            .show()
     }
 
     private fun refreshBridgeUi() {

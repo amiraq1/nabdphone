@@ -3,6 +3,18 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+fun releaseEnv(name: String): String? =
+    System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+
+val releaseKeystoreFile = releaseEnv("RELEASE_KEYSTORE_PATH")?.let { file(it) }?.takeIf { it.isFile }
+val releaseStorePassword = releaseEnv("RELEASE_STORE_PASSWORD")
+val releaseKeyAlias = releaseEnv("RELEASE_KEY_ALIAS")
+val releaseKeyPassword = releaseEnv("RELEASE_KEY_PASSWORD")
+val hasReleaseSigning = releaseKeystoreFile != null &&
+    releaseStorePassword != null &&
+    releaseKeyAlias != null &&
+    releaseKeyPassword != null
+
 android {
     namespace = "com.amnabd.nabdphone"
     compileSdk = 36
@@ -16,11 +28,25 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = releaseKeystoreFile
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
     compileOptions {

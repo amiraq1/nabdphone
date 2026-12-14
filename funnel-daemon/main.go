@@ -21,11 +21,12 @@ func main() {
 	em := newEmitter(os.Stdout)
 	cfg, err := loadConfig(os.Getenv)
 	if err != nil {
-		em.failure(codeBadConfig)
+		em.failure(codeBadConfig, "invalid helper configuration")
 		os.Exit(2)
 	}
 
 	configureDNS(os.Getenv)
+	configurePlatform()
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

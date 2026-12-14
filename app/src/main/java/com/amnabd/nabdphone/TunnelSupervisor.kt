@@ -1,6 +1,7 @@
 package com.amnabd.nabdphone
 
 import android.content.Context
+import android.util.Log
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.TimeUnit
@@ -17,6 +18,7 @@ import kotlin.concurrent.thread
  */
 object TunnelSupervisor {
     private const val LIB_NAME = "libnabdfunnel.so"
+    private const val TAG = "NabdTunnel"
 
     fun interface Listener {
         fun onTunnelState(state: TunnelState)
@@ -41,12 +43,21 @@ object TunnelSupervisor {
 
     private fun publish(next: TunnelState) {
         state = next
+        Log.i(TAG, describe(next))
         for (l in listeners) {
             try {
                 l.onTunnelState(next)
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun describe(s: TunnelState): String = when (s) {
+        TunnelState.Stopped -> "stopped"
+        TunnelState.Starting -> "starting"
+        is TunnelState.AuthRequired -> "auth_required"
+        is TunnelState.Ready -> "ready fqdn=${s.fqdn} mode=${s.mode.key}"
+        is TunnelState.Failed -> "failed code=${s.code} fatal=${s.fatal} detail=${s.detail}"
     }
 
     /** Starts (or restarts, if mode or hostname changed) the helper. No-op for LOCAL_ONLY. */
@@ -115,7 +126,18 @@ object TunnelSupervisor {
             machine.reset(TunnelState.Failed("binary_missing", true))
             return
         }
-        val stateDir = File(ctx.filesDir, "tsnet-state").apply { mkdirs() }
+        val stateDir = File(ctx.filesDir, "tsnet-state")
+        if ((!stateDir.exists() && !stateDir.mkdirs()) || !stateDir.isDirectory || !stateDir.canWrite()) {
+            machine.reset(TunnelState.Failed("state_dir_unwritable", true, "files/tsnet-state is not writable"))
+            return
+        }
+        val keyState = TunnelSecretStore.inspect(ctx)
+        if (keyState.unreadable) {
+            machine.reset(TunnelState.Failed("authkey_unreadable", true, "stored Tailscale auth key could not be decrypted"))
+            return
+        }
+        val snapshot = AndroidNetwork.forEnvironment(ctx)
+        Log.i(TAG, "launch mode=${mode.key} hostname=$hostname authKey=${if (keyState.key != null) "set" else "interactive"} net=${if (snapshot.isNotEmpty()) "snapshot" else "none"}")
         val pb = ProcessBuilder(binary.absolutePath)
         pb.environment().apply {
             clear() // nothing inherited: the helper gets only what it needs
@@ -125,8 +147,10 @@ object TunnelSupervisor {
             put("NABD_UPSTREAM", "127.0.0.1:${LocalServer.PORT}")
             put("NABD_PROXY_SECRET", ProxySecret.generate())
             put("HOME", ctx.filesDir.absolutePath)
+            put("TMPDIR", ctx.cacheDir.absolutePath)
             put("NABD_DNS_SERVERS", DnsServers.forEnvironment(ctx))
-            TunnelSecretStore.read(ctx)?.let { put("NABD_TS_AUTHKEY", it) }
+            if (snapshot.isNotEmpty()) put("NABD_ANDROID_NETWORK", snapshot)
+            keyState.key?.let { put("NABD_TS_AUTHKEY", it) }
         }
         val p = try {
             pb.start()

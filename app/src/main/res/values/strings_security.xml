@@ -34,9 +34,15 @@
     <string name="tunnel_state_auth">بانتظار تسجيل الدخول إلى Tailscale</string>
     <string name="tunnel_state_ready">النفق جاهز</string>
     <string name="tunnel_state_failed">تعذّر تشغيل النفق: %1$s</string>
+    <string name="tunnel_state_failed_detail">%1$s\n%2$s</string>
     <string name="tunnel_error_binary_missing">ملف النفق غير مضمّن في هذا الإصدار؛ يعمل الوضع المحلي فقط</string>
     <string name="tunnel_error_auth_failed">رُفض تسجيل الدخول إلى Tailscale</string>
     <string name="tunnel_error_bad_config">إعداد غير صالح</string>
+    <string name="tunnel_error_state_dir">تعذّر إنشاء مجلد حالة النفق أو الكتابة فيه</string>
+    <string name="tunnel_error_authkey_unreadable">تعذّر قراءة مفتاح Tailscale المحفوظ؛ أعد حفظ المفتاح</string>
+    <string name="tunnel_error_network_setup">تعذّر تهيئة واجهات شبكة Tailscale</string>
+    <string name="tunnel_error_funnel_disabled">Tailscale Funnel غير مفعّل لهذا الجهاز (فعّل HTTPS ووسم funnel في لوحة التحكم)</string>
+    <string name="tunnel_error_https_disabled">HTTPS أو MagicDNS غير مفعّل في لوحة تحكم Tailscale</string>
     <string name="tunnel_error_other">خطأ في الشبكة، ستُعاد المحاولة تلقائياً</string>
     <string name="tunnel_copy_url">نسخ عنوان MCP</string>
     <string name="tunnel_login">تسجيل الدخول إلى Tailscale</string>

@@ -317,6 +317,13 @@ class MainActivity : AppCompatActivity() {
             TunnelSecretStore.save(this, keyField.text.toString())
             keyField.setText("")
             Toast.makeText(this, R.string.ts_authkey_saved, Toast.LENGTH_SHORT).show()
+            // A running helper already has its environment; restart it so a new/removed key takes effect.
+            if (LocalServer.running && Prefs.netMode(this).external) {
+                ContextCompat.startForegroundService(
+                    this,
+                    Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_RESTART_TUNNEL)
+                )
+            }
         }
         copyTunnelUrl.setOnClickListener {
             // The address contains no secret, so it is copied without the sensitive flag.
@@ -359,9 +366,16 @@ class MainActivity : AppCompatActivity() {
                     "binary_missing" -> R.string.tunnel_error_binary_missing
                     "auth_failed" -> R.string.tunnel_error_auth_failed
                     "bad_config", "mode_mismatch" -> R.string.tunnel_error_bad_config
+                    "state_dir_unwritable" -> R.string.tunnel_error_state_dir
+                    "authkey_unreadable" -> R.string.tunnel_error_authkey_unreadable
+                    "network_setup" -> R.string.tunnel_error_network_setup
+                    "funnel_disabled" -> R.string.tunnel_error_funnel_disabled
+                    "https_disabled" -> R.string.tunnel_error_https_disabled
                     else -> R.string.tunnel_error_other
                 }
-                tunnelStatus.text = getString(R.string.tunnel_state_failed, getString(reason))
+                val summary = getString(R.string.tunnel_state_failed, getString(reason))
+                tunnelStatus.text = if (state.detail.isBlank()) summary
+                else getString(R.string.tunnel_state_failed_detail, summary, state.detail)
             }
             else -> tunnelStatus.setText(R.string.tunnel_state_starting)
         }

@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "map_version": "0.1.0",
+  "package": "com.android.settings",
+  "target_version_codes": [34, 35, 36],
+  "layout_direction": "ltr",
+  "screens": [
+    {
+      "id": "settings_home",
+      "anchors": [
+        { "texts": ["Search settings", "البحث في الإعدادات", "ابحث في الإعدادات"] },
+        { "texts": ["Network & internet", "الشبكة والإنترنت"] }
+      ],
+      "elements": [
+        {
+          "id": "network_item",
+          "semantic_type": "list_item",
+          "aliases": ["Network & internet", "الشبكة والإنترنت"],
+          "relative_center": [0.5, 0.32]
+        }
+      ]
+    },
+    {
+      "id": "network_internet",
+      "anchors": [
+        { "texts": ["Network & internet", "الشبكة والإنترنت"] },
+        { "texts": ["Internet", "الإنترنت"] }
+      ],
+      "elements": []
+    }
+  ],
+  "operations": [
+    {
+      "id": "open_settings",
+      "description_ar": "فتح تطبيق الإعدادات",
+      "type": "NAV",
+      "steps": [
+        { "action": "launch", "expected_screen": "settings_home", "timeout_ms": 4000 }
+      ]
+    },
+    {
+      "id": "open_network_settings",
+      "description_ar": "فتح إعدادات الشبكة والإنترنت",
+      "type": "NAV",
+      "steps": [
+        { "action": "launch", "expected_screen": "settings_home", "timeout_ms": 4000 },
+        { "action": "tap", "screen": "settings_home", "element": "network_item", "expected_screen": "network_internet" }
+      ]
+    },
+    {
+      "id": "scroll_settings_down",
+      "description_ar": "التمرير لأسفل في قائمة الإعدادات",
+      "type": "NAV",
+      "steps": [
+        { "action": "launch", "expected_screen": "settings_home", "timeout_ms": 4000 },
+        { "action": "scroll", "screen": "settings_home", "direction": "down" }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,210 @@
+package com.amnabd.nabdphone
+
+import org.json.JSONObject
+
+/** What a control tool needs from the host. Everything device specific is behind [driver]. */
+class ControlEnv(
+    val driver: ControlDriver,
+    /** Full ControlPolicy check against the live screen. Called before every action and again after an approval. */
+    val policy: () -> String?,
+    val extraSensitive: List<String>,
+    /** Asks the person holding the phone. Returns null when approved, otherwise the refusal reason. */
+    val approve: (tool: String, targetApp: String, summary: String) -> String?,
+    val approveEveryAction: () -> Boolean,
+    val allowHttp: Boolean = false
+)
+
+/**
+ * The phone_click / phone_type / phone_scroll / phone_global_action / phone_open_app / phone_open_url /
+ * phone_wait tools. Pure: all device access goes through [ControlDriver].
+ * Typed text and URLs are never put into the result or the log.
+ */
+object ControlTools {
+    val NAMES = listOf(
+        "phone_click", "phone_type", "phone_scroll", "phone_global_action",
+        "phone_open_app", "phone_open_url", "phone_wait"
+    )
+    val ALLOWED_GLOBAL_ACTIONS = setOf("back", "home", "recents")
+    const val MIN_WAIT_MS = 100
+    const val MAX_WAIT_MS = 5000
+    const val MAX_TYPE_CHARS = 500
+
+    /** Tools that always need a person's approval, whatever the settings. */
+    val ALWAYS_APPROVED = setOf("phone_open_url", "phone_reply_notification")
+
+    fun needsApproval(tool: String, approveEvery: Boolean): Boolean = tool in ALWAYS_APPROVED || approveEvery
+
+    fun refuse(reason: String): ToolOutcome =
+        ToolOutcome(true, ToolsDispatcher.refusalText(reason), "refused:$reason")
+
+    private fun ok(tool: String, extra: JSONObject = JSONObject()): ToolOutcome =
+        ToolOutcome(false, extra.put("ok", true).put("tool", tool).toString(), "ok")
+
+    fun run(tool: String, args: JSONObject?, env: ControlEnv): ToolOutcome {
+        val a = args ?: JSONObject()
+        env.policy()?.let { return refuse(it) }
+        return try {
+            when (tool) {
+                "phone_click" -> click(a, env)
+                "phone_type" -> type(a, env)
+                "phone_scroll" -> scroll(a, env)
+                "phone_global_action" -> globalAction(a, env)
+                "phone_open_app" -> openApp(a, env)
+                "phone_open_url" -> openUrl(a, env)
+                "phone_wait" -> wait(a, env)
+                else -> refuse("unknown_tool")
+            }
+        } catch (e: IllegalStateException) {
+            refuse("tree_too_large")
+        } catch (e: Exception) {
+            refuse("action_failed")
+        }
+    }
+
+    /** Asks for approval when required, then re-checks the policy because the screen may have changed meanwhile. */
+    private fun gate(tool: String, env: ControlEnv, app: String, summary: String): String? {
+        if (!needsApproval(tool, env.approveEveryAction())) return null
+        env.approve(tool, app, summary)?.let { return it }
+        return env.policy()
+    }
+
+    private fun str(a: JSONObject, key: String): String? =
+        if (a.has(key) && !a.isNull(key)) (a.opt(key) as? String ?: "\u0000bad") else null
+
+    private fun selector(a: JSONObject): Pair<Selector?, String?> {
+        val found = ArrayList<Selector>()
+        for ((key, make) in listOf<Pair<String, (String) -> Selector>>(
+            "node_id" to { v -> Selector.ById(v) },
+            "resource_id" to { v -> Selector.ByResourceId(v) },
+            "text" to { v -> Selector.ByText(v) },
+            "description" to { v -> Selector.ByDescription(v) }
+        )) {
+            val v = str(a, key) ?: continue
+            if (v.isBlank() || v.length > 200 || v.startsWith("\u0000")) return null to "invalid_arguments"
+            found.add(make(v))
+        }
+        return when (found.size) {
+            1 -> found[0] to null
+            0 -> null to null
+            else -> null to "invalid_arguments"
+        }
+    }
+
+    private fun matchFailure(m: Match): String = when (m) {
+        is Match.Ambiguous -> "ambiguous_match"
+        is Match.Stale -> "stale_node"
+        else -> "element_not_found"
+    }
+
+    private fun appOf(s: ScreenSnapshot): String = s.packageName ?: "?"
+
+    private fun click(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val (sel, err) = selector(a)
+        if (err != null) return refuse(err)
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        if (sel == null) return clickRelative(a, snap, env)
+        if (a.has("x") || a.has("y") || a.has("layout_direction")) return refuse("invalid_arguments")
+        val m = NodeMatcher.find(snap, sel, climb = true) { it.clickable }
+        val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        gate("phone_click", env, appOf(snap), "click ${describe(node)}")?.let { return refuse(it) }
+        // The approval can take a minute: act only if the same node is still there.
+        val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        if (again.byRef(node.ref)?.hash != node.hash) return refuse("window_changed")
+        env.driver.click(again.byRef(node.ref)!!)?.let { return refuse(it) }
+        return ok("phone_click", JSONObject().put("target", "node"))
+    }
+
+    private fun clickRelative(a: JSONObject, snap: ScreenSnapshot, env: ControlEnv): ToolOutcome {
+        val x = if (a.has("x")) a.optDouble("x", Double.NaN) else Double.NaN
+        val y = if (a.has("y")) a.optDouble("y", Double.NaN) else Double.NaN
+        if (x.isNaN() || y.isNaN() || x !in 0.0..1.0 || y !in 0.0..1.0) return refuse("invalid_arguments")
+        // Relative coordinates mean nothing unless the caller measured them on the same layout direction.
+        val dir = str(a, "layout_direction")?.lowercase() ?: return refuse("layout_direction_required")
+        if (dir != "rtl" && dir != "ltr") return refuse("invalid_arguments")
+        if ((dir == "rtl") != snap.rtl) return refuse("layout_direction_mismatch")
+        if (snap.widthPx <= 0 || snap.heightPx <= 0) return refuse("unknown_foreground")
+        gate("phone_click", env, appOf(snap), "tap at (${"%.2f".format(java.util.Locale.ROOT, x)}, ${"%.2f".format(java.util.Locale.ROOT, y)})")?.let { return refuse(it) }
+        val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        if (again.packageName != snap.packageName || again.rtl != snap.rtl) return refuse("window_changed")
+        env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt())?.let { return refuse(it) }
+        return ok("phone_click", JSONObject().put("target", "coordinates"))
+    }
+
+    private fun type(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val (sel, err) = selector(a)
+        if (err != null) return refuse(err)
+        if (sel == null) return refuse("invalid_arguments")
+        val value = str(a, "value") ?: return refuse("invalid_arguments")
+        if (value.startsWith("\u0000bad") || value.length > MAX_TYPE_CHARS || value.any { it.isISOControl() && it != '\n' && it != '\t' }) {
+            return refuse("invalid_value")
+        }
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        val m = NodeMatcher.find(snap, sel, climb = false) { it.editable }
+        val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        if (node.password || node.sensitive) return refuse("password_field_refused")
+        gate("phone_type", env, appOf(snap), "type ${value.length} characters into ${describe(node)}")?.let { return refuse(it) }
+        val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        val target = again.byRef(node.ref)
+        if (target == null || target.hash != node.hash) return refuse("window_changed")
+        if (target.password || target.sensitive) return refuse("password_field_refused")
+        env.driver.setText(target, value)?.let { return refuse(it) }
+        return ok("phone_type", JSONObject().put("chars", value.length))
+    }
+
+    private fun scroll(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val dir = ScrollDirection.parse(str(a, "direction")) ?: return refuse("invalid_arguments")
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
+        var node: UiNode? = null
+        if (a.has("node_id") && !a.isNull("node_id")) {
+            val m = NodeMatcher.find(snap, Selector.ById(str(a, "node_id").orEmpty()), climb = false) { it.scrollable }
+            node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        } else {
+            // Largest visible scrollable area; none means the gesture fallback.
+            node = snap.nodes.filter { it.visible && it.enabled && it.scrollable }
+                .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
+        }
+        gate("phone_scroll", env, appOf(snap), "scroll ${dir.name.lowercase()}")?.let { return refuse(it) }
+        env.driver.scroll(node, dir)?.let { return refuse(it) }
+        return ok("phone_scroll", JSONObject().put("direction", dir.name.lowercase()))
+    }
+
+    private fun globalAction(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val action = str(a, "action")?.lowercase()
+        // lock_screen, power_dialog and notifications are deliberately not on the list.
+        if (action == null || action !in ALLOWED_GLOBAL_ACTIONS) return refuse("action_not_allowed")
+        gate("phone_global_action", env, "-", action)?.let { return refuse(it) }
+        env.driver.globalAction(action)?.let { return refuse(it) }
+        return ok("phone_global_action", JSONObject().put("action", action))
+    }
+
+    private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val pkg = str(a, "package_name") ?: str(a, "package")
+        ControlPolicy.launchRefusal(pkg, env.extraSensitive)?.let { return refuse(it) }
+        gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it) }
+        env.driver.launchApp(pkg)?.let { return refuse(it) }
+        return ok("phone_open_app", JSONObject().put("package", pkg))
+    }
+
+    private fun openUrl(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val url = when (val r = SafeUrlPolicy.check(str(a, "url"), env.allowHttp)) {
+            is SafeUrlPolicy.Result.Denied -> return refuse(r.reason)
+            is SafeUrlPolicy.Result.Allowed -> r.url
+        }
+        // Always asks the person, with the full URL on the card.
+        gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it) }
+        env.driver.openUrl(url)?.let { return refuse(it) }
+        return ok("phone_open_url")
+    }
+
+    private fun wait(a: JSONObject, env: ControlEnv): ToolOutcome {
+        val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
+        if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
+        gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it) }
+        env.driver.sleep(ms.toLong())
+        return ok("phone_wait", JSONObject().put("ms", ms))
+    }
+
+    /** Short, text-free description for the approval card (class and resource id, never the node's text). */
+    private fun describe(n: UiNode): String =
+        (n.resourceId ?: n.className ?: "node") + if (!n.sensitive && !n.text.isNullOrBlank()) " \"${n.text.take(40)}\"" else ""
+}

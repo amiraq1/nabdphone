@@ -1,0 +1,198 @@
+package com.amnabd.nabdphone.commands
+
+import com.amnabd.nabdphone.ControlDriver
+import com.amnabd.nabdphone.ControlPolicy
+import com.amnabd.nabdphone.Match
+import com.amnabd.nabdphone.NodeMatcher
+import com.amnabd.nabdphone.ScreenSnapshot
+import com.amnabd.nabdphone.Selector
+import com.amnabd.nabdphone.UiNode
+
+data class CommandResult(
+    val ok: Boolean,
+    /** "completed" or the reason it stopped: a policy reason, ambiguous_match, expected_screen_not_reached, ... */
+    val status: String,
+    val stepsCompleted: Int,
+    val totalSteps: Int,
+    /** Index of the step that stopped the run, null when it completed. */
+    val stoppedAtStep: Int?,
+    val commandId: String,
+    val type: String
+) {
+    /** Text-free summary for OperationLog: no parameters, no screen text. */
+    fun logResult(): String = "cmd:$commandId:$type:steps=$stepsCompleted/$totalSteps:$status"
+}
+
+/**
+ * Runs one registered command step by step. Pure: the device is behind [ControlDriver].
+ * Rules: the policy runs before every step; an ambiguous element stops the run; the coordinate fallback
+ * needs a matching layout direction and a verified screen; after a step with expected_screen the run stops
+ * unless that screen is reached in time. It never continues blindly.
+ */
+class CommandExecutor(
+    private val driver: ControlDriver,
+    /** Full ControlPolicy check, called before every step. */
+    private val policy: () -> String?,
+    private val extraSensitive: List<String>,
+    /** Human approval; returns null when approved. Called once, before the first step, for operations that need it. */
+    private val approve: (summary: String) -> String?,
+    private val clock: () -> Long,
+    private val pollIntervalMs: Long = 250,
+    private val maxTotalMs: Long = 60_000
+) {
+    fun run(map: CommandMap, operationId: String, params: Map<String, String>): CommandResult {
+        val op = map.operation(operationId)
+            ?: return CommandResult(false, "unknown_command", 0, 0, null, operationId, "?")
+        fun stop(status: String, done: Int, at: Int?) =
+            CommandResult(false, status, done, op.steps.size, at, op.id, op.type.name)
+
+        if (map.versionMismatch(driver.installedVersionCode(map.packageName))) return stop("map_version_mismatch", 0, null)
+        if (params.keys.any { it !in op.params } || op.params.any { it !in params }) return stop("invalid_params", 0, null)
+        if (params.values.any { it.length > 200 || it.any { c -> c.isISOControl() } }) return stop("invalid_params", 0, null)
+
+        policy()?.let { return stop(it, 0, 0) }
+        if (op.requiresApproval || op.type == OpType.ACT) {
+            approve("${op.descriptionAr} (${op.id})")?.let { return stop(it, 0, 0) }
+        }
+
+        val started = clock()
+        var done = 0
+        for ((i, step) in op.steps.withIndex()) {
+            if (clock() - started > maxTotalMs) return stop("command_timeout", done, i)
+            policy()?.let { return stop(it, done, i) }
+            runStep(map, step, params)?.let { return stop(it, done, i) }
+            step.expectedScreen?.let { expected ->
+                if (!waitForScreen(map, expected, step.timeoutMs)) return stop("expected_screen_not_reached", done, i)
+            }
+            done++
+        }
+        return CommandResult(true, "completed", done, op.steps.size, null, op.id, op.type.name)
+    }
+
+    private fun waitForScreen(map: CommandMap, expected: String, timeoutMs: Int): Boolean {
+        val deadline = clock() + timeoutMs
+        while (true) {
+            val snap = driver.snapshot()
+            if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return true
+            if (clock() >= deadline) return false
+            driver.sleep(pollIntervalMs)
+        }
+    }
+
+    /** The one screen whose anchors are all present, or null when none or several match. */
+    fun identify(map: CommandMap, snap: ScreenSnapshot): String? {
+        val hits = map.screens.values.filter { screen -> screen.anchors.all { anchorPresent(it, snap) } }
+        return hits.singleOrNull()?.id
+    }
+
+    private fun anchorPresent(a: Anchor, snap: ScreenSnapshot): Boolean = snap.nodes.any { n ->
+        n.visible && ((a.resourceId != null && n.resourceId == a.resourceId) ||
+            a.texts.any { t -> NodeMatcher.norm(t) == NodeMatcher.norm(n.text) || NodeMatcher.norm(t) == NodeMatcher.norm(n.description) })
+    }
+
+    /** Returns null on success, otherwise the reason the run must stop. */
+    private fun runStep(map: CommandMap, step: Step, params: Map<String, String>): String? {
+        when (step.kind) {
+            StepKind.LAUNCH -> {
+                val pkg = step.packageName ?: map.packageName
+                ControlPolicy.launchRefusal(pkg, extraSensitive)?.let { return it }
+                return driver.launchApp(pkg)
+            }
+            StepKind.WAIT -> { driver.sleep(step.ms!!.toLong()); return null }
+            else -> {}
+        }
+        val snap = driver.snapshot() ?: return "unknown_foreground"
+        if (snap.packageName != map.packageName) return "unexpected_app"
+        val currentId = identify(map, snap) ?: return "unknown_screen"
+        if (step.screen != null && step.screen != currentId) return "unexpected_screen"
+        val screen = map.screens.getValue(currentId)
+
+        return when (step.kind) {
+            StepKind.TAP -> {
+                val el = screen.elements[step.element] ?: return "element_not_in_screen"
+                when (val r = resolve(el, snap) { it.clickable }) {
+                    is Resolved.Node -> driver.click(r.node)
+                    is Resolved.Fail -> {
+                        if (r.reason != "element_not_found") return r.reason
+                        relativeTap(map, el, snap)
+                    }
+                }
+            }
+            StepKind.TYPE -> {
+                val el = screen.elements[step.element] ?: return "element_not_in_screen"
+                val node = when (val r = resolve(el, snap) { it.editable }) {
+                    is Resolved.Node -> r.node
+                    is Resolved.Fail -> return r.reason
+                }
+                if (node.password || node.sensitive) return "password_field_refused"
+                val value = step.literal ?: params[step.param] ?: return "invalid_params"
+                driver.setText(node, value)
+            }
+            StepKind.SCROLL -> {
+                val node = if (step.element != null) {
+                    val el = screen.elements[step.element] ?: return "element_not_in_screen"
+                    when (val r = resolve(el, snap) { it.scrollable }) {
+                        is Resolved.Node -> r.node
+                        is Resolved.Fail -> return r.reason
+                    }
+                } else {
+                    // No element named: the largest visible scrollable area, or null for the swipe fallback.
+                    snap.nodes.filter { it.visible && it.enabled && it.scrollable }
+                        .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
+                }
+                driver.scroll(node, step.direction!!)
+            }
+            else -> "invalid_step"
+        }
+    }
+
+    private fun relativeTap(map: CommandMap, el: MapElement, snap: ScreenSnapshot): String? {
+        val rc = el.relativeCenter ?: return "element_not_found"
+        // Coordinates were measured on one layout direction; on the other one they point somewhere else.
+        if (map.layoutRtl != snap.rtl) return "layout_direction_mismatch"
+        if (snap.widthPx <= 0 || snap.heightPx <= 0) return "unknown_foreground"
+        return driver.clickAt((rc.first * snap.widthPx).toInt(), (rc.second * snap.heightPx).toInt())
+    }
+
+    private sealed interface Resolved {
+        data class Node(val node: UiNode) : Resolved
+        data class Fail(val reason: String) : Resolved
+    }
+
+    /** resource_id first, then semantic_type + aliases. More than one distinct target is always ambiguous_match. */
+    private fun resolve(el: MapElement, snap: ScreenSnapshot, accept: (UiNode) -> Boolean): Resolved {
+        val ok: (UiNode) -> Boolean = { n -> accept(n) && semanticOk(el.semanticType, n) }
+        if (el.resourceId != null) {
+            when (val m = NodeMatcher.find(snap, Selector.ByResourceId(el.resourceId), climb = true, accept = ok)) {
+                is Match.Found -> return Resolved.Node(m.node)
+                is Match.Ambiguous -> return Resolved.Fail("ambiguous_match")
+                else -> {}
+            }
+        }
+        val targets = LinkedHashMap<Int, UiNode>()
+        for (alias in el.aliases) {
+            for (sel in listOf(Selector.ByText(alias), Selector.ByDescription(alias))) {
+                when (val m = NodeMatcher.find(snap, sel, climb = true, accept = ok)) {
+                    is Match.Found -> targets[m.node.ref] = m.node
+                    is Match.Ambiguous -> return Resolved.Fail("ambiguous_match")
+                    else -> {}
+                }
+            }
+        }
+        return when (targets.size) {
+            0 -> Resolved.Fail("element_not_found")
+            1 -> Resolved.Node(targets.values.first())
+            else -> Resolved.Fail("ambiguous_match")
+        }
+    }
+
+    private fun semanticOk(type: String, n: UiNode): Boolean {
+        val cls = n.className.orEmpty()
+        return when (type) {
+            "switch" -> cls.contains("Switch") || cls.contains("Toggle") || cls.contains("CompoundButton")
+            "checkbox" -> cls.contains("CheckBox") || cls.contains("CompoundButton")
+            "text_field" -> n.editable || cls.contains("EditText")
+            else -> true
+        }
+    }
+}

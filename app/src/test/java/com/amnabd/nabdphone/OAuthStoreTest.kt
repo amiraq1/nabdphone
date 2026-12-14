@@ -48,12 +48,10 @@ class OAuthStoreTest {
 
     @Test fun registerRefusesControlScopeAndBadRedirects() {
         val store = OAuthStore()
-        val control = store.registerClient("x", listOf(redirect), "phone:control", now)
-        assertTrue(control is RegisterOutcome.Failure)
-        assertEquals("invalid_scope", (control as RegisterOutcome.Failure).error)
-
+        val unknown = store.registerClient("x", listOf(redirect), "phone:root", now)
+        assertEquals("invalid_scope", (unknown as RegisterOutcome.Failure).error)
         val mixed = store.registerClient("x", listOf(redirect), "phone:read phone:control", now)
-        assertEquals("invalid_scope", (mixed as RegisterOutcome.Failure).error)
+        assertEquals("phone:read phone:control", (mixed as RegisterOutcome.Success).client.scope)
 
         assertTrue(store.registerClient("x", emptyList(), null, now) is RegisterOutcome.Failure)
         assertTrue(
@@ -69,7 +67,7 @@ class OAuthStoreTest {
         assertTrue(
             store.registerClient("x", listOf("http://evil.example/cb"), null, now) is RegisterOutcome.Failure
         )
-        assertEquals(0, store.clientCount())
+        assertEquals("only the valid registration was kept", 1, store.clientCount())
     }
 
     @Test fun exchangeHappyPathIssuesTokensAndValidates() {

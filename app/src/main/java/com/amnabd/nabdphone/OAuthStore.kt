@@ -113,6 +113,9 @@ object ClientMetadataLimits {
     }
 }
 
+/** Who is calling a tool and with which scopes (needed by control tools and approval cards). */
+data class CallContext(val clientId: String, val scopes: Set<String>)
+
 /**
  * Result of one tool call. [imageJpegBase64] is set only for a successful screenshot; it is returned to
  * the client as MCP image content (image/jpeg) and never as text. Refusals and failures carry no image.
@@ -156,6 +159,9 @@ interface BridgeBackend : OAuthPort {
     fun isPairingWindowOpen(nowMs: Long): Boolean
     fun isPaused(): Boolean
     fun callTool(name: String, arguments: JSONObject?): ToolOutcome
+
+    /** Variant that knows who is calling and what the token allows. Implementations that need it override this. */
+    fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome = callTool(name, arguments)
     fun logOperation(tool: String, clientId: String, result: String)
 }
 
@@ -242,9 +248,9 @@ class OAuthStore private constructor(
             }
         }
         val requested = Scope.parse(scope)
-        val effective = if (requested.isEmpty()) listOf(Scope.READ) else requested
+        val effective = Scope.withRead(requested)
         Scope.validate(effective)?.let {
-            return RegisterOutcome.Failure(it, "only phone:read scope is supported in this phase")
+            return RegisterOutcome.Failure(it, "unsupported scope")
         }
         val secret = randomToken()
         val client = ClientRecord(
@@ -271,9 +277,14 @@ class OAuthStore private constructor(
             return CreateCodeOutcome.Failure("invalid_redirect_uri", "redirect_uri is not registered for this client")
         }
         val requested = Scope.parse(scope)
-        val effective = if (requested.isEmpty()) listOf(Scope.READ) else requested
+        val effective = Scope.withRead(requested)
         Scope.validate(effective)?.let {
-            return CreateCodeOutcome.Failure(it, "only phone:read scope is supported in this phase")
+            return CreateCodeOutcome.Failure(it, "unsupported scope")
+        }
+        // A client can only be granted what it registered for.
+        val registered = Scope.parse(client.scope)
+        if (effective.any { it !in registered }) {
+            return CreateCodeOutcome.Failure("invalid_scope", "scope exceeds the scope the client registered")
         }
         if (!isValidCodeChallenge(codeChallenge)) {
             return CreateCodeOutcome.Failure("invalid_request", "code_challenge must be S256 (43-128 base64url chars)")

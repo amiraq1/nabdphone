@@ -3,6 +3,8 @@ package com.amnabd.nabdphone
 import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
+import com.amnabd.nabdphone.commands.CommandExecutor
+import com.amnabd.nabdphone.commands.CommandStore
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
@@ -56,6 +58,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         oauth.revokeAll()
         synchronized(pairingLock) { clearPairing() }
         window.close()
+        // Pending approvals die with the access they were asked for.
+        ApprovalGate.queue.cancelAll()
     }
 
     override fun listClients(): List<ClientRecord> = oauth.listClients()
@@ -140,6 +144,116 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun logOperation(tool: String, clientId: String, result: String) {
         // OperationLog stores only tool/client/result/timestamp — never screen content.
         OperationLog.append(appCtx, tool, clientId, result)
+    }
+
+    override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome = when (name) {
+        in ControlTools.NAMES -> controlTool(name, arguments, call)
+        "phone_run_command" -> runCommand(arguments, call)
+        "phone_reply_notification" -> replyNotification(arguments, call)
+        "phone_list_commands" -> listCommands()
+        "phone_get_notifications" -> getNotifications()
+        else -> callTool(name, arguments)
+    }
+
+    private fun clientName(call: CallContext): String =
+        listClients().firstOrNull { it.clientId == call.clientId }?.name ?: "?"
+
+    private fun approver(call: CallContext): (String, String, String) -> String? = { tool, app, summary ->
+        ApprovalGate.request(appCtx, clientName(call), tool, app, summary) { isPaused() }
+    }
+
+    /** Defence in depth: McpProtocol already checked the scope; the policy checks it again against the live screen. */
+    private fun controlEnv(service: PhoneAccessibilityService, tool: String, call: CallContext) = ControlEnv(
+        driver = service.controlDriver(tool),
+        policy = { service.controlRefusal(call.scopes) },
+        extraSensitive = Prefs.extraSensitive(appCtx),
+        approve = approver(call),
+        approveEveryAction = { Prefs.approveEachControl(appCtx) }
+    )
+
+    private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
+        // Cheap refusals first so a disabled bridge never touches the screen.
+        if (isPaused()) return ControlTools.refuse("paused")
+        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
+        return ControlTools.run(name, arguments, controlEnv(service, name, call))
+    }
+
+    private fun listCommands(): ToolOutcome {
+        if (isPaused()) return refuse("paused")
+        val pm = appCtx.packageManager
+        val arr = JSONArray()
+        for (map in CommandStore.maps(appCtx)) {
+            val installed = try { pm.getPackageInfo(map.packageName, 0).longVersionCode } catch (_: Exception) { null }
+            for (op in map.operations) {
+                arr.put(
+                    JSONObject().put("package_name", map.packageName).put("id", op.id)
+                        .put("description_ar", op.descriptionAr).put("type", op.type.name)
+                        .put("requires_approval", op.requiresApproval).put("params", JSONArray(op.params))
+                        .put("compatible", !map.versionMismatch(installed))
+                )
+            }
+        }
+        return ToolOutcome(false, JSONObject().put("commands", arr).toString(), "ok")
+    }
+
+    private fun runCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
+        if (isPaused()) return ControlTools.refuse("paused")
+        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
+        val pkg = arguments?.optString("package_name", "").orEmpty()
+        val id = arguments?.optString("id", "").orEmpty()
+        val map = CommandStore.maps(appCtx).firstOrNull { it.packageName == pkg } ?: return ControlTools.refuse("unknown_command")
+        val params = HashMap<String, String>()
+        val given = arguments?.optJSONObject("params")
+        if (given != null) for (k in given.keys()) params[k] = given.opt(k) as? String ?: return ControlTools.refuse("invalid_params")
+        val env = controlEnv(service, "phone_run_command", call)
+        val approve = env.approve
+        val executor = CommandExecutor(
+            env.driver, env.policy, env.extraSensitive,
+            approve = { summary -> approve("phone_run_command", pkg, summary) },
+            clock = System::currentTimeMillis
+        )
+        val r = executor.run(map, id, params)
+        val body = JSONObject().put("ok", r.ok).put("status", r.status).put("steps_completed", r.stepsCompleted)
+            .put("total_steps", r.totalSteps).put("command", r.commandId)
+        r.stoppedAtStep?.let { body.put("stopped_at_step", it) }
+        // The log line carries the command, its type, the step count and the result, never parameters.
+        return ToolOutcome(!r.ok, body.toString(), r.logResult())
+    }
+
+    private fun getNotifications(): ToolOutcome {
+        if (isPaused()) return refuse("paused")
+        val svc = NotificationBridgeService.instance ?: return refuse("notification_bridge_disabled")
+        val views = NotificationFilter.filter(svc.models(), Prefs.extraSensitive(appCtx))
+        val arr = JSONArray()
+        for (v in views) {
+            arr.put(
+                JSONObject().put("key", v.key).put("package_name", v.packageName).put("title", v.title)
+                    .put("text", v.text).put("redacted", v.redacted).put("can_reply", v.canReply).put("posted_at", v.postTimeMs)
+            )
+        }
+        // logResult is a fixed word: notification text is never logged.
+        return ToolOutcome(false, JSONObject().put("notifications", arr).toString(), "ok")
+    }
+
+    private fun replyNotification(arguments: JSONObject?, call: CallContext): ToolOutcome {
+        if (isPaused()) return ControlTools.refuse("paused")
+        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (Scope.CONTROL !in call.scopes) return ControlTools.refuse("insufficient_scope")
+        val svc = NotificationBridgeService.instance ?: return ControlTools.refuse("notification_bridge_disabled")
+        val key = arguments?.optString("key", "").orEmpty()
+        val text = arguments?.optString("text", "")
+        if (key.isEmpty() || key.length > 256) return ControlTools.refuse("invalid_arguments")
+        val extras = Prefs.extraSensitive(appCtx)
+        val target = svc.models().firstOrNull { it.key == key } ?: return ControlTools.refuse("notification_not_found")
+        NotificationFilter.replyRefusal(target.packageName, target.canReply, text, extras)?.let { return ControlTools.refuse(it) }
+        // Always asked, whatever the settings. The card shows the app and the reply text.
+        approver(call)("phone_reply_notification", target.packageName.orEmpty(), "reply: ${text.orEmpty().take(120)}")
+            ?.let { return ControlTools.refuse(it) }
+        if (isPaused() || !Prefs.controlEnabled(appCtx)) return ControlTools.refuse("paused")
+        svc.reply(key, text.orEmpty())?.let { return ControlTools.refuse(it) }
+        return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
     }
 
     override fun callTool(name: String, arguments: JSONObject?): ToolOutcome = when (name) {

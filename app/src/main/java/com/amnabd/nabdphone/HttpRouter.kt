@@ -35,6 +35,10 @@ class HttpRouter(
         const val MCP_URL = "$BASE_URL/mcp"
 
         /** Shown next to the client name on the consent page: dynamic registration is open, so the name is self-declared. */
+        const val CONTROL_SCOPE_TITLE = "هذا العميل يطلب أيضاً صلاحية التحكم بالهاتف (phone:control)"
+        const val CONTROL_SCOPE_DETAIL = "تشمل النقر والكتابة والتمرير وفتح التطبيقات والروابط. تبقى معطّلة ما لم تفعّل «السماح بالتحكم» داخل التطبيق، وكل فعل عالي الخطورة يحتاج موافقتك على الهاتف خلال 60 ثانية. بدون تأشير الخيار أدناه يحصل العميل على القراءة فقط."
+        const val CONTROL_SCOPE_CHECKBOX = "أمنح هذا العميل صلاحية التحكم (اختياري)"
+
         const val UNVERIFIED_CLIENT_WARNING = "عميل غير موثّق — الاسم مُعلن من العميل نفسه"
     }
 
@@ -223,7 +227,7 @@ class HttpRouter(
             .put("revocation_endpoint", "${ctx.base}/oauth/revoke")
             .put("response_types_supported", jsonArray(listOf("code")))
             .put("grant_types_supported", jsonArray(listOf("authorization_code", "refresh_token")))
-            .put("scopes_supported", jsonArray(listOf(Scope.READ)))
+            .put("scopes_supported", jsonArray(listOf(Scope.READ, Scope.CONTROL)))
             .put("code_challenge_methods_supported", jsonArray(listOf("S256")))
             .put(
                 "token_endpoint_auth_methods_supported",
@@ -240,7 +244,7 @@ class HttpRouter(
         val body = JSONObject()
             .put("resource", "${ctx.base}/mcp")
             .put("authorization_servers", jsonArray(listOf(ctx.base)))
-            .put("scopes_supported", jsonArray(listOf(Scope.READ)))
+            .put("scopes_supported", jsonArray(listOf(Scope.READ, Scope.CONTROL)))
             .put("bearer_methods_supported", jsonArray(listOf("header")))
         return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
     }
@@ -326,9 +330,13 @@ class HttpRouter(
             return AuthorizeCheck.RedirectError(redirectUri, "unsupported_response_type", "only response_type=code is supported", state)
         }
         val requestedScopes = Scope.parse(params["scope"].orEmpty())
-        val effectiveScopes = if (requestedScopes.isEmpty()) listOf(Scope.READ) else requestedScopes
+        val effectiveScopes = Scope.withRead(requestedScopes)
         Scope.validate(effectiveScopes)?.let {
-            return AuthorizeCheck.RedirectError(redirectUri, it, "only phone:read scope is supported in this phase", state)
+            return AuthorizeCheck.RedirectError(redirectUri, it, "unsupported scope", state)
+        }
+        val registered = Scope.parse(client.scope)
+        if (effectiveScopes.any { it !in registered }) {
+            return AuthorizeCheck.RedirectError(redirectUri, "invalid_scope", "scope exceeds the scope the client registered", state)
         }
         if (params["code_challenge_method"].orEmpty() != "S256") {
             return AuthorizeCheck.RedirectError(redirectUri, "invalid_request", "code_challenge_method must be S256", state)
@@ -372,8 +380,11 @@ class HttpRouter(
             is PairingCheck.Expired -> consentResponse(403, ok, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.")
             is PairingCheck.Invalid -> consentResponse(403, ok, "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
             is PairingCheck.Ok -> {
+                // phone:control is granted only when it was requested AND the person ticked the separate box.
+                val wantsControl = Scope.CONTROL in Scope.parse(ok.scope) && form["grant_control"] == "1"
+                val granted = Scope.parse(ok.scope).filter { it != Scope.CONTROL || wantsControl }.joinToString(" ")
                 when (val created = backend.createAuthorizationCode(
-                    ok.client.clientId, ok.redirectUri, ok.scope, ok.codeChallenge, clock()
+                    ok.client.clientId, ok.redirectUri, granted, ok.codeChallenge, clock()
                 )) {
                     is CreateCodeOutcome.Success -> {
                         val params = LinkedHashMap<String, String?>()
@@ -408,6 +419,13 @@ class HttpRouter(
             html.append("<p style=\"color:#9b2226;font-weight:bold;\">").append(escapeHtml(errorMessage)).append("</p>")
         }
         html.append("<form method=\"post\" action=\"/oauth/authorize\">")
+        if (Scope.CONTROL in Scope.parse(check.scope)) {
+            html.append("<div style=\"border:2px solid #9b2226;border-radius:8px;padding:12px;margin:12px 0;\">")
+            html.append("<p><strong>").append(escapeHtml(CONTROL_SCOPE_TITLE)).append("</strong></p>")
+            html.append("<p>").append(escapeHtml(CONTROL_SCOPE_DETAIL)).append("</p>")
+            html.append("<p><label><input type=\"checkbox\" name=\"grant_control\" value=\"1\"> ")
+            html.append(escapeHtml(CONTROL_SCOPE_CHECKBOX)).append("</label></p></div>")
+        }
         appendHidden(html, "client_id", check.client.clientId)
         appendHidden(html, "redirect_uri", check.redirectUri)
         appendHidden(html, "response_type", "code")

@@ -1,0 +1,195 @@
+package com.amnabd.nabdphone
+
+import org.json.JSONObject
+import org.junit.Assert.*
+import org.junit.Test
+
+class ControlToolsTest {
+    private val pkg = "com.example.notes"
+    private fun screen(vararg n: UiNode, rtl: Boolean = false) = snapshot(pkg, uiNode(0), *n, rtl = rtl)
+    private fun run(tool: String, args: String, d: FakeDriver, env: ControlEnv = controlEnv(d)) =
+        ControlTools.run(tool, JSONObject(args), env)
+    private fun reason(o: ToolOutcome) = JSONObject(o.text).getString("reason")
+
+    // ---- phone_click ----
+    @Test fun clickByTextUsesTheClickableAncestor() {
+        val d = FakeDriver(screen(uiNode(1, clickable = true), uiNode(2, parent = 1, text = "Save")))
+        val o = run("phone_click", """{"text":"save"}""", d)
+        assertFalse(o.text, o.isError)
+        assertEquals(listOf("click:1"), d.actions)
+    }
+    @Test fun clickByNodeIdAndResourceId() {
+        val n = uiNode(1, rid = "id/ok", clickable = true)
+        val d = FakeDriver(screen(n))
+        assertFalse(run("phone_click", """{"node_id":"${n.id}"}""", d).isError)
+        assertFalse(run("phone_click", """{"resource_id":"id/ok"}""", d).isError)
+        assertEquals(listOf("click:1", "click:1"), d.actions)
+    }
+    @Test fun ambiguousMatchIsRefused() {
+        val d = FakeDriver(screen(uiNode(1, text = "OK", clickable = true), uiNode(2, text = "OK", clickable = true)))
+        val o = run("phone_click", """{"text":"OK"}""", d)
+        assertTrue(o.isError); assertEquals("ambiguous_match", reason(o)); assertTrue(d.actions.isEmpty())
+    }
+    @Test fun aStaleNodeIdIsRefused() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/a", clickable = true)))
+        val o = run("phone_click", """{"node_id":"1-abcdef"}""", d)
+        assertEquals("stale_node", reason(o)); assertTrue(d.actions.isEmpty())
+    }
+    @Test fun missingElementAndBadArguments() {
+        val d = FakeDriver(screen(uiNode(1, text = "A", clickable = true)))
+        assertEquals("element_not_found", reason(run("phone_click", """{"text":"zzz"}""", d)))
+        assertEquals("invalid_arguments", reason(run("phone_click", """{}""", d)))
+        assertEquals("invalid_arguments", reason(run("phone_click", """{"text":"A","resource_id":"x"}""", d)))
+        assertEquals("invalid_arguments", reason(run("phone_click", """{"text":5}""", d)))
+    }
+    @Test fun coordinatesNeedAMatchingLayoutDirection() {
+        val ltr = FakeDriver(screen(rtl = false))
+        assertEquals("layout_direction_required", reason(run("phone_click", """{"x":0.5,"y":0.5}""", ltr)))
+        assertEquals("layout_direction_mismatch", reason(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"rtl"}""", ltr)))
+        assertTrue(ltr.actions.isEmpty())
+        assertFalse(run("phone_click", """{"x":0.5,"y":0.25,"layout_direction":"ltr"}""", ltr).isError)
+        assertEquals(listOf("clickAt:500,500"), ltr.actions)
+        val rtl = FakeDriver(screen(rtl = true))
+        assertEquals("layout_direction_mismatch", reason(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", rtl)))
+        assertFalse(run("phone_click", """{"x":0.1,"y":0.1,"layout_direction":"rtl"}""", rtl).isError)
+    }
+    @Test fun coordinatesOutOfRangeAreRefused() {
+        val d = FakeDriver(screen())
+        assertEquals("invalid_arguments", reason(run("phone_click", """{"x":1.5,"y":0.5,"layout_direction":"ltr"}""", d)))
+        assertEquals("invalid_arguments", reason(run("phone_click", """{"x":0.5,"layout_direction":"ltr"}""", d)))
+    }
+
+    // ---- phone_type ----
+    @Test fun typeIntoAnEditableField() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/note", editable = true)))
+        val o = run("phone_type", """{"resource_id":"id/note","value":"hello"}""", d)
+        assertFalse(o.isError); assertEquals(listOf("type:1:hello"), d.actions)
+        assertFalse("typed text must not be echoed", o.text.contains("hello"))
+    }
+    @Test fun passwordAndOtpFieldsAreRefused() {
+        val d = FakeDriver(screen(
+            uiNode(1, rid = "id/pw", editable = true, password = true),
+            uiNode(2, rid = "id/otp", editable = true, sensitive = true)
+        ))
+        assertEquals("password_field_refused", reason(run("phone_type", """{"resource_id":"id/pw","value":"x"}""", d)))
+        assertEquals("password_field_refused", reason(run("phone_type", """{"resource_id":"id/otp","value":"1"}""", d)))
+        assertTrue(d.actions.isEmpty())
+    }
+    @Test fun typeNeedsAnEditableTargetAndAValidValue() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/b", clickable = true)))
+        assertEquals("element_not_found", reason(run("phone_type", """{"resource_id":"id/b","value":"x"}""", d)))
+        assertEquals("invalid_arguments", reason(run("phone_type", """{"resource_id":"id/b"}""", d)))
+        assertEquals("invalid_value", reason(run("phone_type", """{"resource_id":"id/b","value":"a\u0000b"}""", d)))
+        assertEquals("invalid_value", reason(run("phone_type", """{"resource_id":"id/b","value":"${"x".repeat(501)}"}""", d)))
+    }
+
+    // ---- scroll / global / wait / app / url ----
+    @Test fun scrollUsesTheLargestScrollableNodeOrFallsBack() {
+        val d = FakeDriver(screen(
+            uiNode(1, scrollable = true, bounds = listOf(0, 0, 100, 100)),
+            uiNode(2, scrollable = true, bounds = listOf(0, 0, 1000, 1500))
+        ))
+        assertFalse(run("phone_scroll", """{"direction":"down"}""", d).isError)
+        assertEquals("scroll:2:down", d.actions.last())
+        val none = FakeDriver(screen())
+        run("phone_scroll", """{"direction":"UP"}""", none)
+        assertEquals("scroll:null:up", none.actions.single())
+        assertEquals("invalid_arguments", reason(run("phone_scroll", """{"direction":"sideways"}""", none)))
+    }
+    @Test fun onlyBackHomeRecentsAreAllowedAsGlobalActions() {
+        val d = FakeDriver(screen())
+        for (a in listOf("back", "home", "recents")) assertFalse(run("phone_global_action", """{"action":"$a"}""", d).isError)
+        for (a in listOf("lock_screen", "power_dialog", "notifications", "quick_settings", "take_screenshot", "")) {
+            assertEquals(a, "action_not_allowed", reason(run("phone_global_action", """{"action":"$a"}""", d)))
+        }
+        assertEquals(listOf("global:back", "global:home", "global:recents"), d.actions)
+    }
+    @Test fun waitIsBounded() {
+        val d = FakeDriver(screen())
+        assertFalse(run("phone_wait", """{"ms":100}""", d).isError)
+        assertFalse(run("phone_wait", """{"ms":5000}""", d).isError)
+        assertEquals(5100L, d.now)
+        for (ms in listOf(0, 99, 5001, 600000)) assertEquals("invalid_ms", reason(run("phone_wait", """{"ms":$ms}""", d)))
+        assertEquals("invalid_ms", reason(run("phone_wait", """{}""", d)))
+    }
+    @Test fun openAppRefusesSelfSensitiveAndInvalid() {
+        val d = FakeDriver(screen())
+        assertFalse(run("phone_open_app", """{"package_name":"com.example.maps"}""", d).isError)
+        assertEquals("self_app", reason(run("phone_open_app", """{"package_name":"com.amnabd.nabdphone"}""", d)))
+        assertEquals("sensitive_app", reason(run("phone_open_app", """{"package_name":"com.x8bit.bitwarden"}""", d)))
+        assertEquals("invalid_package", reason(run("phone_open_app", """{"package_name":"x y"}""", d)))
+        assertEquals(listOf("launch:com.example.maps"), d.actions)
+    }
+    @Test fun openUrlChecksTheUrlAndAlwaysAsksTheUser() {
+        val d = FakeDriver(screen())
+        val asked = mutableListOf<Triple<String, String, String>>()
+        val env = controlEnv(d, approve = { t, a, s -> asked.add(Triple(t, a, s)); null })
+        assertFalse(run("phone_open_url", """{"url":"https://example.com/x"}""", d, env).isError)
+        assertEquals(1, asked.size)
+        assertTrue(asked[0].third.contains("https://example.com/x"))
+        assertEquals(listOf("url:https://example.com/x"), d.actions)
+        assertEquals("local_address_not_allowed", reason(run("phone_open_url", """{"url":"https://127.0.0.1:8765/mcp"}""", d, env)))
+        assertEquals("scheme_not_allowed", reason(run("phone_open_url", """{"url":"http://127.0.0.1:8765/mcp"}""", d, env)))
+        assertEquals("scheme_not_allowed", reason(run("phone_open_url", """{"url":"javascript:alert(1)"}""", d, env)))
+        assertEquals(1, asked.size)
+    }
+    @Test fun openUrlIsRefusedWhenThePersonDeniesOrDoesNotAnswer() {
+        for (r in listOf("approval_denied", "approval_timeout", "approval_cancelled", "approval_flood")) {
+            val d = FakeDriver(screen())
+            val o = run("phone_open_url", """{"url":"https://example.com"}""", d, controlEnv(d, approve = { _, _, _ -> r }))
+            assertEquals(r, reason(o)); assertTrue(d.actions.isEmpty())
+        }
+    }
+
+    // ---- policy and approvals ----
+    @Test fun thePolicyRunsFirstForEveryTool() {
+        for (tool in ControlTools.NAMES) {
+            val d = FakeDriver(screen())
+            val o = ControlTools.run(tool, JSONObject("""{"url":"https://example.com","ms":100,"action":"back","package_name":"com.example.a","direction":"up","text":"a"}"""), controlEnv(d, policy = { "control_disabled" }))
+            assertEquals(tool, "control_disabled", reason(o))
+            assertTrue(tool, d.actions.isEmpty())
+            assertEquals(0, d.snapshotCalls)
+        }
+    }
+    @Test fun thePolicyIsCheckedAgainAfterApproval() {
+        val d = FakeDriver(screen())
+        var calls = 0
+        val env = controlEnv(d, policy = { if (++calls >= 2) "sensitive_app" else null })
+        val o = run("phone_open_url", """{"url":"https://example.com"}""", d, env)
+        assertEquals("sensitive_app", reason(o)); assertTrue(d.actions.isEmpty())
+    }
+    @Test fun approveEveryActionAsksForOrdinaryActionsToo() {
+        val d = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
+        var asked = 0
+        val on = controlEnv(d, approve = { _, _, _ -> asked++; null }, approveEvery = true)
+        run("phone_click", """{"text":"Go"}""", d, on)
+        run("phone_global_action", """{"action":"back"}""", d, on)
+        assertEquals(2, asked)
+        asked = 0
+        val off = controlEnv(d, approve = { _, _, _ -> asked++; null })
+        run("phone_click", """{"text":"Go"}""", d, off)
+        assertEquals(0, asked)
+    }
+    @Test fun aClickIsRefusedIfTheScreenChangedWhileWaitingForApproval() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/a", clickable = true)))
+        val env = controlEnv(d, approve = { _, _, _ -> d.screen = screen(uiNode(1, rid = "id/OTHER", clickable = true)); null }, approveEvery = true)
+        assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/a"}""", d, env)))
+        assertTrue(d.actions.isEmpty())
+    }
+    @Test fun noToolTakesAnAutoApproveArgument() {
+        val d = FakeDriver(screen())
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
+        val o = run("phone_open_url", """{"url":"https://example.com","approved":true,"auto_approve":true,"approval":"granted"}""", d, env)
+        assertEquals("approval_denied", reason(o)); assertEquals(1, asked)
+    }
+    @Test fun anUnreadableScreenIsRefused() {
+        val d = FakeDriver(null)
+        assertEquals("unknown_foreground", reason(run("phone_click", """{"text":"a"}""", d)))
+    }
+    @Test fun resultsNeverContainTheUrlOrTypedText() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/f", editable = true)))
+        val o = run("phone_open_url", """{"url":"https://example.com/secret-path"}""", d)
+        assertFalse(o.text.contains("secret-path")); assertFalse(o.logResult.contains("secret-path"))
+    }
+}

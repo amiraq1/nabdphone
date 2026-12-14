@@ -29,6 +29,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     override fun onDestroy() {
         if (instance === this) instance = null
+        ApprovalGate.queue.cancelAll()
         windowRevision.bump()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onDestroy()
@@ -50,8 +51,8 @@ class PhoneAccessibilityService : AccessibilityService() {
      * takeScreenshot captures every visible window, so the whole window list is checked
      * (keyboard, overlays, shade, split screen, sensitive or own-app windows), not just the active one.
      */
-    private fun windowsRefusal(): String? {
-        val models = try {
+    private fun windowModels(): List<WindowModel>? {
+        return try {
             windows.map { w ->
                 val pkg = try {
                     val r = w.root
@@ -59,8 +60,40 @@ class PhoneAccessibilityService : AccessibilityService() {
                 } catch (_: Exception) { null }
                 WindowModel(w.type, pkg, w.isFocused, w.isActive)
             }
-        } catch (_: Exception) { return "unknown_foreground" }
+        } catch (_: Exception) { null }
+    }
+
+    private fun windowsRefusal(): String? {
+        val models = windowModels() ?: return "unknown_foreground"
         return WindowPolicy.refusal(models, Prefs.guardOn(this), Prefs.extraSensitive(this))
+    }
+
+    /** Live ControlPolicy check for [scopes]; the control tools and every command step call this. */
+    fun controlRefusal(scopes: Set<String>): String? = ControlPolicy.refusal(
+        Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
+        Prefs.extraSensitive(this), windowModels(), allowOwnIndicator = Prefs.controlIndicatorOn(this)
+    )
+
+    private val indicator by lazy { ControlIndicator(this) }
+
+    /** Driver for the control tools; shows the live indicator while an action runs. */
+    fun controlDriver(toolLabel: String): ControlDriver {
+        if (Prefs.controlIndicatorOn(this)) indicator.show(toolLabel)
+        return AndroidControlDriver(this)
+    }
+
+    internal fun rootNode(): AccessibilityNodeInfo? = try { rootInActiveWindow } catch (_: Exception) { null }
+    internal fun foregroundPackage(): String? = currentForegroundPackage()
+    internal fun dispatch(gesture: android.accessibilityservice.GestureDescription): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var done = false
+        val ok = dispatchGesture(gesture, object : GestureResultCallback() {
+            override fun onCompleted(g: android.accessibilityservice.GestureDescription?) { done = true; latch.countDown() }
+            override fun onCancelled(g: android.accessibilityservice.GestureDescription?) { latch.countDown() }
+        }, null)
+        if (!ok) return false
+        latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
+        return done
     }
 
     private fun denied(pkg: String?): String? = ReadPolicy.refusal(
@@ -131,30 +164,6 @@ class PhoneAccessibilityService : AccessibilityService() {
                 override fun onFailure(errorCode: Int) { onResult(refusal("capture_failed")) }
             })
         } catch (_: Exception) { onResult(refusal("capture_failed")) }
-    }
-
-    /** Adapts a live node to [NodeSource]; the builder releases (recycles) the children it fetched. */
-    private class InfoSource(private val info: AccessibilityNodeInfo) : NodeSource {
-        override val className get() = info.className?.toString()
-        override val viewId get() = info.viewIdResourceName
-        override val text get() = info.text?.toString()
-        override val contentDescription get() = info.contentDescription?.toString()
-        override val hint: String?
-            get() = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) info.hintText?.toString() else null
-        override val labelText: String?
-            get() = try {
-                info.labeledBy?.let { l -> try { l.text?.toString() } finally { l.recycle() } }
-            } catch (_: Exception) { null }
-        override val bounds: String
-            get() = Rect().also { info.getBoundsInScreen(it) }.let { "${it.left},${it.top},${it.right},${it.bottom}" }
-        override val visibleToUser get() = info.isVisibleToUser
-        override val clickable get() = info.isClickable
-        override val editable get() = info.isEditable
-        override val focused get() = info.isFocused
-        override val password get() = info.isPassword
-        override val childCount get() = info.childCount
-        override fun child(index: Int): NodeSource? = info.getChild(index)?.let { InfoSource(it) }
-        override fun release() { info.recycle() }
     }
 
     private fun buildNode(info: AccessibilityNodeInfo): ScreenNode? = ScreenTreeBuilder.build(InfoSource(info))

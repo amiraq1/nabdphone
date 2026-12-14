@@ -45,7 +45,7 @@ object LocalServer {
         /** Total time allowed to receive one complete request. */
         val requestDeadlineMs: Long = 10_000,
         /** Longest a connection may live, including producing and writing the response. */
-        val connectionMaxMs: Long = 60_000
+        val connectionMaxMs: Long = 150_000
     )
 
     sealed interface StartResult {

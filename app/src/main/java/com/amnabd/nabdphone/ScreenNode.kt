@@ -11,7 +11,9 @@ data class ScreenNode(
     val password: Boolean,
     val children: List<ScreenNode> = emptyList(),
     /** True when text/contentDescription were withheld because the field looks like an OTP/PIN/CVV field. */
-    val redacted: Boolean = false
+    val redacted: Boolean = false,
+    /** Id accepted by phone_click / phone_type / phone_scroll (see NodeRef); null when not built from a live tree. */
+    val nodeId: String? = null
 )
 
 /** What the tree builder needs from a node. The Android service adapts AccessibilityNodeInfo to this. */
@@ -31,6 +33,12 @@ interface NodeSource {
     val password: Boolean
     val childCount: Int
     fun child(index: Int): NodeSource?
+    val scrollable: Boolean get() = false
+    val enabled: Boolean get() = true
+    /** Actions used by the control tools. The pure default refuses; the Android adapter performs them. */
+    fun performClick(): Boolean = false
+    fun performSetText(text: String): Boolean = false
+    fun performScroll(forward: Boolean): Boolean = false
     /** Called after the node (and its subtree) was read; Android recycles the node here. */
     fun release() {}
 }
@@ -49,7 +57,8 @@ object ScreenTreeBuilder {
         src: NodeSource, depth: Int = 0, count: IntArray = intArrayOf(0),
         neighborText: String? = null, inheritedSensitive: Boolean = false
     ): ScreenNode? {
-        check(depth <= MAX_DEPTH && ++count[0] <= MAX_NODES)
+        check(depth <= MAX_DEPTH && count[0] < MAX_NODES)
+        val ref = count[0]++
         val password = src.password
         // A sensitive container (e.g. "otp_container" holding one box per digit) covers its descendants.
         val redacted = !password && (inheritedSensitive || SensitiveTextRedactor.isSensitiveContext(
@@ -73,7 +82,8 @@ object ScreenTreeBuilder {
             src.className,
             if (withhold) null else src.text,
             if (withhold) null else src.contentDescription,
-            src.bounds, src.clickable, src.editable, src.focused, password, children, redacted
+            src.bounds, src.clickable, src.editable, src.focused, password, children, redacted,
+            NodeRef.id(ref, src.className, src.viewId, src.bounds)
         )
     }
 }
@@ -93,6 +103,7 @@ object ScreenTreeSerializer {
         sb.append(",\"editable\":").append(node.editable)
         sb.append(",\"focused\":").append(node.focused)
         sb.append(",\"password\":").append(node.password)
+        node.nodeId?.let { sb.append(",\"node_id\":").append(jsonString(it)) }
         if (node.redacted) sb.append(",\"redacted\":true")
         sb.append(",\"children\":[")
         node.children.forEachIndexed { i, c ->

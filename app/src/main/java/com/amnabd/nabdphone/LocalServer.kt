@@ -58,6 +58,7 @@ object LocalServer {
 
     private var executor: ThreadPoolExecutor? = null
     private var watchdog: ScheduledExecutorService? = null
+    private var acceptThread: Thread? = null
 
     @Volatile
     var lastError: String? = null
@@ -84,6 +85,7 @@ object LocalServer {
         lastError = null
         val socket = ServerSocket()
         try {
+            socket.reuseAddress = true
             socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50)
         } catch (e: Exception) {
             try {
@@ -105,22 +107,32 @@ object LocalServer {
         executor = pool
         watchdog = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nabd-watchdog").apply { isDaemon = true } }
         serverSocket = socket
-        thread(name = "nabd-accept") { acceptLoop(socket, router, pool, config) }
+        acceptThread = thread(name = "nabd-accept") { acceptLoop(socket, router, pool, config) }
         return StartResult.Started
     }
 
-    @Synchronized
     fun stop() {
-        val socket = serverSocket
-        serverSocket = null
-        try {
-            socket?.close()
-        } catch (_: Exception) {
+        val threadToJoin: Thread?
+        synchronized(this) {
+            val socket = serverSocket
+            serverSocket = null
+            threadToJoin = acceptThread
+            acceptThread = null
+            try {
+                socket?.close()
+            } catch (_: Exception) {
+            }
+            executor?.shutdownNow()
+            executor = null
+            watchdog?.shutdownNow()
+            watchdog = null
         }
-        executor?.shutdownNow()
-        executor = null
-        watchdog?.shutdownNow()
-        watchdog = null
+        // Wait outside the lock so acceptLoop's finally block cannot deadlock on `this`.
+        try {
+            threadToJoin?.join(1_000)
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
     }
 
     private fun acceptLoop(socket: ServerSocket, router: HttpRouter, pool: ThreadPoolExecutor, config: Config) {

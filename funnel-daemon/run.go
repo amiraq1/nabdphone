@@ -15,7 +15,7 @@ import (
 
 // run starts tsnet, waits until the node is up, then serves the proxy until ctx ends.
 // It reports progress through em and returns an error code ("" for a clean stop).
-// Error text from tsnet is never forwarded: it could contain keys or URLs.
+// Error details are passed through safeDetail to redact auth keys and proxy secrets before emission.
 func run(ctx context.Context, cfg config, em *emitter) string {
 	em.starting()
 
@@ -117,6 +117,7 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 // admin console (or while the cert is being provisioned), so fixing the setting does
 // not require tearing down and re-registering the node every few seconds.
 func listenWithRetry(ctx context.Context, cfg config, srv *tsnet.Server, em *emitter) (net.Listener, bool) {
+	var policy listenRetryPolicy
 	for {
 		var ln net.Listener
 		var err error
@@ -126,13 +127,19 @@ func listenWithRetry(ctx context.Context, cfg config, srv *tsnet.Server, em *emi
 			ln, err = srv.ListenTLS("tcp", ":443")
 		}
 		if err == nil {
+			policy.onSuccess()
 			return ln, true
 		}
 		if ctx.Err() != nil {
 			return nil, false
 		}
-		em.failure(classifyListen(err), safeDetail(err, cfg.AuthKey, cfg.Secret))
-		timer := time.NewTimer(5 * time.Second)
+		code := classifyListen(err)
+		detail := safeDetail(err, cfg.AuthKey, cfg.Secret)
+		emit, delay := policy.onFailure(code, detail)
+		if emit {
+			em.failure(code, detail)
+		}
+		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
 			timer.Stop()

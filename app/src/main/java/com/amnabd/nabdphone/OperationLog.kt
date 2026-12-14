@@ -45,6 +45,20 @@ object OperationLogFormat {
     fun parse(serialized: String?): JSONArray =
         try { JSONArray(serialized ?: "[]") } catch (e: Exception) { JSONArray() }
 
+    /** One line per entry: "time tool client result", each line ending in a newline. */
+    fun render(entries: JSONArray, formatTime: (Long) -> String): String {
+        val sb = StringBuilder()
+        for (i in 0 until entries.length()) {
+            val o = entries.getJSONObject(i)
+            sb.append(formatTime(o.optLong("ts", 0)))
+                .append(' ').append(o.optString("tool", ""))
+                .append(' ').append(o.optString("client", ""))
+                .append(' ').append(o.optString("result", ""))
+                .append('\n')
+        }
+        return sb.toString()
+    }
+
     /** Appends one cleaned entry to [existing], then applies the entry cap and the byte budget. */
     fun append(existing: JSONArray, tool: String?, clientId: String?, result: String?, ts: Long): JSONArray {
         existing.put(entry(tool, clientId, result, ts))

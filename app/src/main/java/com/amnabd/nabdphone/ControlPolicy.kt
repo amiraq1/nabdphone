@@ -17,16 +17,29 @@ object ControlPolicy {
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
         approvalPending: Boolean = false
-    ): String? {
-        if (paused) return "paused"
-        if (!controlEnabled) return "control_disabled"
-        if (Scope.CONTROL !in scopes) return "insufficient_scope"
-        if (approvalPending) return "approval_pending"
-        if (foregroundPackage == WindowPolicy.SYSTEM_UI_PACKAGE) return "system_ui_active"
-        ReadPolicy.refusal(false, true, foregroundPackage, extras)?.let { return it }
+    ): String? = refusalWithDetail(
+        paused, controlEnabled, scopes, foregroundPackage, extras, windows, allowOwnIndicator, approvalPending
+    )?.reason
+
+    fun refusalWithDetail(
+        paused: Boolean,
+        controlEnabled: Boolean,
+        scopes: Collection<String>,
+        foregroundPackage: String?,
+        extras: List<String>,
+        windows: List<WindowModel>?,
+        allowOwnIndicator: Boolean = false,
+        approvalPending: Boolean = false
+    ): WindowPolicy.Refusal? {
+        if (paused) return WindowPolicy.Refusal("paused")
+        if (!controlEnabled) return WindowPolicy.Refusal("control_disabled")
+        if (Scope.CONTROL !in scopes) return WindowPolicy.Refusal("insufficient_scope")
+        if (approvalPending) return WindowPolicy.Refusal("approval_pending")
+        if (foregroundPackage == WindowPolicy.SYSTEM_UI_PACKAGE) return WindowPolicy.Refusal("system_ui_active")
+        ReadPolicy.refusal(false, true, foregroundPackage, extras)?.let { return WindowPolicy.Refusal(it) }
         // No window list means the screen could not be inspected: fail closed.
-        if (windows == null) return "unknown_foreground"
-        return WindowPolicy.refusal(windows, true, extras, allowOwnIndicator, allowIme = true)
+        if (windows == null) return WindowPolicy.Refusal("unknown_foreground")
+        return WindowPolicy.refusalWithDetail(windows, true, extras, allowOwnIndicator, allowIme = true)
     }
 
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")

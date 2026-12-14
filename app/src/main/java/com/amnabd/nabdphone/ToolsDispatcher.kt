@@ -32,8 +32,10 @@ object ToolsDispatcher {
         if (requiredScope(tool) in grantedScopes) null else "insufficient_scope"
 
     /** Structured refusal text, the same shape the Android backend produces. */
-    fun refusalText(reason: String): String =
-        JSONObject().put("refused", true).put("reason", reason).toString()
+    fun refusalText(reason: String, detail: String? = null): String =
+        JSONObject().put("refused", true).put("reason", reason).apply {
+            if (!detail.isNullOrBlank()) put("detail", detail)
+        }.toString()
 
     /**
      * Turns the screenshot JSON produced by the accessibility service into a tool outcome.
@@ -43,7 +45,9 @@ object ToolsDispatcher {
         val obj = try { JSONObject(serviceJson) } catch (e: Exception) { return ToolOutcome(true, refusalText("read_failed"), "refused:read_failed") }
         if (obj.optBoolean("refused", false)) {
             val reason = obj.optString("reason", "refused").ifBlank { "refused" }
-            return ToolOutcome(true, refusalText(reason), "refused:$reason")
+            val detail = obj.optString("detail", "").ifBlank { null }
+            val log = if (detail != null) "refused:$reason($detail)" else "refused:$reason"
+            return ToolOutcome(true, refusalText(reason, detail), log)
         }
         val jpeg = obj.optString("jpegBase64", "")
         if (jpeg.isEmpty()) return ToolOutcome(true, refusalText("capture_failed"), "refused:capture_failed")

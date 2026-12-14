@@ -168,7 +168,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         policy = { service.controlRefusal(call.scopes) },
         extraSensitive = Prefs.extraSensitive(appCtx),
         approve = approver(call),
-        approveEveryAction = { Prefs.approveEachControl(appCtx) }
+        approveEveryAction = { Prefs.approveEachControl(appCtx) },
+        policyDetail = { service.controlRefusalWithDetail(call.scopes) }
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
@@ -343,7 +344,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             val obj = JSONObject(text)
             if (obj.optBoolean("refused", false)) {
                 val reason = obj.optString("reason", "refused").ifBlank { "refused" }
-                ToolOutcome(true, text, "refused:$reason")
+                val detail = obj.optString("detail", "").ifBlank { null }
+                val log = if (detail != null) "refused:$reason($detail)" else "refused:$reason"
+                ToolOutcome(true, text, log)
             } else {
                 ToolOutcome(false, text, "ok")
             }

@@ -77,4 +77,30 @@ class WindowPolicyTest {
         val own = app("com.amnabd.nabdphone", active = false)
         assertEquals("self_app", refusal(listOf(bank, own, ime)))
     }
+
+    @Test fun overlayPresentIncludesBoundedTypeAndPackageDetail() {
+        val sysOverlay = WindowModel(TYPE_SYSTEM, "com.example.hud", false, false)
+        val a11yOverlay = WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, "com.evil.a11y", false, false)
+        val r = WindowPolicy.refusalWithDetail(listOf(app("com.example.app"), sysOverlay, a11yOverlay), true, emptyList())
+        assertEquals("overlay_present", r?.reason)
+        assertEquals("TYPE_SYSTEM:com.example.hud, TYPE_ACCESSIBILITY_OVERLAY:com.evil.a11y", r?.detail)
+
+        val many = (1..10).map { WindowModel(TYPE_SYSTEM, "com.example.very.long.overlay.package.name.$it", false, false) }
+        val bounded = WindowPolicy.refusalWithDetail(listOf(app("com.example.app")) + many, true, emptyList())
+        assertEquals("overlay_present", bounded?.reason)
+        assertTrue((bounded?.detail?.length ?: 0) <= WindowPolicy.MAX_OVERLAY_DETAIL)
+        assertTrue(bounded?.detail?.endsWith("...") == true)
+    }
+
+    @Test fun nonOverlayRefusalsCarryNoWindowList() {
+        val sysOverlay = WindowModel(TYPE_SYSTEM, "com.example.hud", false, false)
+        val ime = WindowModel(TYPE_INPUT_METHOD, "ime", false, false)
+        val imeRefusal = WindowPolicy.refusalWithDetail(listOf(app("com.example.app"), ime, sysOverlay), true, emptyList())
+        assertEquals("ime_visible", imeRefusal?.reason)
+        assertNull(imeRefusal?.detail)
+
+        val selfRefusal = WindowPolicy.refusalWithDetail(listOf(app("com.amnabd.nabdphone"), sysOverlay), true, emptyList())
+        assertEquals("self_app", selfRefusal?.reason)
+        assertNull(selfRefusal?.detail)
+    }
 }

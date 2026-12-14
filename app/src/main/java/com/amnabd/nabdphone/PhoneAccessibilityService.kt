@@ -63,13 +63,15 @@ class PhoneAccessibilityService : AccessibilityService() {
         } catch (_: Exception) { null }
     }
 
-    private fun windowsRefusal(): String? {
-        val models = windowModels() ?: return "unknown_foreground"
-        return WindowPolicy.refusal(models, Prefs.guardOn(this), Prefs.extraSensitive(this))
+    private fun windowsRefusal(): WindowPolicy.Refusal? {
+        val models = windowModels() ?: return WindowPolicy.Refusal("unknown_foreground")
+        return WindowPolicy.refusalWithDetail(models, Prefs.guardOn(this), Prefs.extraSensitive(this))
     }
 
     /** Live ControlPolicy check for [scopes]; the control tools and every command step call this. */
-    fun controlRefusal(scopes: Set<String>): String? = ControlPolicy.refusal(
+    fun controlRefusal(scopes: Set<String>): String? = controlRefusalWithDetail(scopes)?.reason
+
+    fun controlRefusalWithDetail(scopes: Set<String>): WindowPolicy.Refusal? = ControlPolicy.refusalWithDetail(
         Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
         Prefs.extraSensitive(this), windowModels(), allowOwnIndicator = Prefs.controlIndicatorOn(this),
         approvalPending = ApprovalGate.queue.hasPending()
@@ -124,7 +126,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(refusal("unsupported")); return }
         val pkg = currentForegroundPackage()
         denied(pkg)?.let { onResult(refusal(it)); return }
-        windowsRefusal()?.let { onResult(refusal(it)); return }
+        windowsRefusal()?.let { onResult(refusal(it.reason, it.detail)); return }
         val revision = windowRevision.get()
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
@@ -134,9 +136,9 @@ class PhoneAccessibilityService : AccessibilityService() {
                     var scaled: Bitmap? = null
                     val result = try {
                         val laterPkg = currentForegroundPackage()
-                        val reason = denied(laterPkg) ?: windowsRefusal()
+                        val reason = denied(laterPkg)?.let { WindowPolicy.Refusal(it) } ?: windowsRefusal()
                         when {
-                            reason != null -> refusal(reason)
+                            reason != null -> refusal(reason.reason, reason.detail)
                             pkg != laterPkg || revision != windowRevision.get() -> refusal("window_changed")
                             else -> {
                                 hardware = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
@@ -169,5 +171,6 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun buildNode(info: AccessibilityNodeInfo): ScreenNode? = ScreenTreeBuilder.build(InfoSource(info))
 
-    private fun refusal(reason: String): String = "{\"refused\":true,\"reason\":\"$reason\"}"
+    private fun refusal(reason: String, detail: String? = null): String =
+        ToolsDispatcher.refusalText(reason, detail)
 }

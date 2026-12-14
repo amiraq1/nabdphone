@@ -21,6 +21,14 @@ jobs:
         with:
           go-version-file: funnel-daemon/go.mod
           cache-dependency-path: funnel-daemon/go.sum
+      - uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle.kts', 'gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
       - name: Install Android SDK 36 and NDK 27.2
         run: |
           TOOLS_BIN="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin"
@@ -39,16 +47,18 @@ jobs:
           CGO_ENABLED: 0
         working-directory: funnel-daemon
         run: go test ./...
-      - name: Unit tests, lint and debug APK
-        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
-      - name: Verify debug APK ships the tsfunnel library
+      - name: Unit tests, lint, debug and release APKs
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
+      - name: Verify debug and release APKs ship the tsfunnel library and report sizes
         run: |
-          APK=app/build/outputs/apk/debug/app-debug.apk
-          if ! unzip -l "$APK" | grep -Fq 'lib/arm64-v8a/libnabdfunnel.so'; then
-            echo "::error::$APK does not contain lib/arm64-v8a/libnabdfunnel.so"
-            exit 1
-          fi
-          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libnabdfunnel.so'
+          for APK in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
+            if ! unzip -l "$APK" | grep -Fq 'lib/arm64-v8a/libnabdfunnel.so'; then
+              echo "::error::$APK does not contain lib/arm64-v8a/libnabdfunnel.so"
+              exit 1
+            fi
+            unzip -l "$APK" | grep -F 'lib/arm64-v8a/libnabdfunnel.so'
+          done
+          ls -lh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nabdphone-debug

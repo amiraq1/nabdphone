@@ -589,12 +589,11 @@ class MainActivity : AppCompatActivity() {
         val session = currentPairingSession()
         val now = System.currentTimeMillis()
         val windowOpen = PairingWindowController(PrefsWindowStore(this)).isOpen(now, Prefs.pauseOn(this))
-        when (if (windowOpen) session.state(now) else if (session.state(now) == PairingSession.State.NONE) PairingSession.State.NONE else PairingSession.State.EXPIRED) {
+        val model = PairingDisplay.of(session, windowOpen, now)
+        when (model.state) {
             PairingSession.State.VALID -> {
                 renderPairingDigits(cachedCode, valid = true)
-                val secs = (session.remainingMs(now) / 1000).coerceAtLeast(0)
-                val left = String.format(Locale.ROOT, "%d:%02d", secs / 60, secs % 60)
-                pairingStatusView.text = getString(R.string.pairing_status_valid, left)
+                pairingStatusView.text = getString(R.string.pairing_status_valid, model.countdown.orEmpty())
             }
             PairingSession.State.EXPIRED -> {
                 renderPairingDigits(null, valid = false)
@@ -700,20 +699,8 @@ class MainActivity : AppCompatActivity() {
             opsLog.text = getString(R.string.no_operations)
             return
         }
-        val sb = StringBuilder()
         val df = java.text.SimpleDateFormat("HH:mm:ss", Locale.ROOT)
-        for (i in 0 until arr.length()) {
-            val o = arr.getJSONObject(i)
-            sb.append(df.format(java.util.Date(o.optLong("ts", 0))))
-            sb.append(" ")
-            sb.append(o.optString("tool", ""))
-            sb.append(" ")
-            sb.append(o.optString("client", ""))
-            sb.append(" ")
-            sb.append(o.optString("result", ""))
-            sb.append("\n")
-        }
-        opsLog.text = sb.toString()
+        opsLog.text = OperationLogFormat.render(arr) { df.format(java.util.Date(it)) }
     }
 
     private fun copyWithConfirm(button: MaterialButton, label: String, text: String, sensitive: Boolean = false) {

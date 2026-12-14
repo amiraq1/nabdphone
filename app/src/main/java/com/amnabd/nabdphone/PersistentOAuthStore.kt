@@ -17,6 +17,9 @@ class PersistentOAuthStore(ctx: Context) : OAuthPort by shared(ctx.applicationCo
         // commit(): synchronous and atomic at the file level (temp file + rename inside the framework).
         @SuppressLint("ApplySharedPref")
         override fun write(blob: String): Boolean = Prefs.prefs(ctx).edit().putString(KEY, blob).commit()
+
+        @SuppressLint("ApplySharedPref")
+        override fun clear(): Boolean = Prefs.prefs(ctx).edit().remove(KEY).commit()
     }
 
     companion object {

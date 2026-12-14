@@ -4,6 +4,7 @@ package com.amnabd.nabdphone
 interface BlobStorage {
     fun read(): String?
     fun write(blob: String): Boolean
+    fun clear(): Boolean = write("")
 }
 
 /**
@@ -24,6 +25,11 @@ class CachedOAuthStore(
     private var cache: OAuthStore? = null
     private var lastBlob: String? = null
 
+    @Volatile
+    private var storageLockdown = false
+
+    fun isLockedDown(): Boolean = synchronized(lock) { storageLockdown }
+
     private fun store(): OAuthStore {
         cache?.let { return it }
         val raw = storage.read()
@@ -33,48 +39,85 @@ class CachedOAuthStore(
         return loaded
     }
 
-    private fun persist(s: OAuthStore) {
+    private fun persist(s: OAuthStore, keepCacheOnFail: Boolean = false) {
         s.pruneForStorage(clock())
         val json = s.serialize()
-        if (json == lastBlob) return
+        if (json == lastBlob) {
+            storageLockdown = false
+            return
+        }
         if (json.length > OAuthStore.MAX_SERIALIZED || !storage.write(json)) {
-            cache = null
-            lastBlob = null
+            if (keepCacheOnFail) {
+                // Fail closed on revocation: never reload un-revoked state from disk.
+                storageLockdown = true
+            } else {
+                cache = null
+                lastBlob = null
+            }
             return
         }
         lastBlob = json
+        storageLockdown = false
     }
 
-    private fun <T> mutate(f: (OAuthStore) -> T): T = synchronized(lock) {
+    private fun <T> mutate(keepCacheOnFail: (T) -> Boolean = { false }, f: (OAuthStore) -> T): T = synchronized(lock) {
         val s = store()
         val result = f(s)
-        persist(s)
+        persist(s, keepCacheOnFail(result))
         result
     }
 
-    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome =
-        mutate { it.registerClient(name, redirectUris, scope, nowMs) }
+    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome {
+        if (isLockedDown()) return RegisterOutcome.Failure("temporarily_unavailable", "storage lockdown")
+        return mutate { it.registerClient(name, redirectUris, scope, nowMs) }
+    }
 
     override fun createAuthorizationCode(
         clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
-    ): CreateCodeOutcome = mutate { it.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs) }
+    ): CreateCodeOutcome {
+        if (isLockedDown()) return CreateCodeOutcome.Failure("temporarily_unavailable", "storage lockdown")
+        return mutate { it.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs) }
+    }
 
     override fun exchangeAuthorizationCode(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
         clientSecret: String?, nowMs: Long
-    ): TokenOutcome = mutate { it.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs) }
+    ): TokenOutcome {
+        if (isLockedDown()) return TokenOutcome.Failure("temporarily_unavailable", "storage lockdown")
+        return mutate(keepCacheOnFail = { it is TokenOutcome.Failure && it.error == "invalid_grant" }) {
+            it.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+        }
+    }
 
     override fun rotateRefreshToken(
         refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
-    ): TokenOutcome = mutate { it.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs) }
+    ): TokenOutcome {
+        if (isLockedDown()) return TokenOutcome.Failure("temporarily_unavailable", "storage lockdown")
+        return mutate(keepCacheOnFail = { it is TokenOutcome.Failure && it.error == "invalid_grant" }) {
+            it.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs)
+        }
+    }
 
     override fun validateAccessToken(token: String, nowMs: Long): AccessOutcome =
-        synchronized(lock) { store().validateAccessToken(token, nowMs) }
+        synchronized(lock) {
+            if (storageLockdown) return AccessOutcome.Invalid("storage_lockdown")
+            store().validateAccessToken(token, nowMs)
+        }
 
     override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean =
-        mutate { it.revokeToken(token, clientId, clientSecret) }
+        mutate(keepCacheOnFail = { it }) { it.revokeToken(token, clientId, clientSecret) }
 
-    override fun revokeAll() = mutate { it.revokeAll() }
+    override fun revokeAll() = synchronized(lock) {
+        val s = store()
+        s.revokeAll()
+        if (storage.clear()) {
+            lastBlob = null
+            storageLockdown = false
+        } else {
+            // Keep the empty/revoked store in memory and lock down until storage succeeds.
+            storageLockdown = true
+        }
+    }
 
     override fun listClients(): List<ClientRecord> = synchronized(lock) { store().listClients() }
 

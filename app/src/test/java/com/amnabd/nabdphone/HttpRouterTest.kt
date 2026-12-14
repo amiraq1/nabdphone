@@ -763,6 +763,26 @@ class HttpRouterTest {
         assertEquals(200, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
     }
 
+    @Test fun forwardedHeadersAreRefusedImmediatelyWhenTunnelLeavesReadyState() {
+        val backend = FakeBackend()
+        val machine = TunnelStateMachine(NetMode.FUNNEL)
+        var secret: String? = proxySecret
+        val router = HttpRouter(
+            backend,
+            { now },
+            proxySecret = { secret },
+            trustedHost = { (machine.state as? TunnelState.Ready)?.fqdn },
+            registerLimitPerMinute = 1000
+        )
+        machine.onLine("""{"event":"ready","fqdn":"$fqdn","mode":"funnel"}""")
+        assertEquals(200, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
+
+        // Process exits or stops -> state transitions away from READY and secret is cleared.
+        machine.onProcessExit()
+        secret = null
+        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
+    }
+
     @Test fun metadataUsesThePublicHttpsNameOnlyForTheTrustedProxy() {
         val (_, router) = proxyRouter()
         val base = "https://$fqdn"

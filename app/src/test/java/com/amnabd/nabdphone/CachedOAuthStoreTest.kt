@@ -178,4 +178,53 @@ class CachedOAuthStoreTest {
         val legacy = """{"clients":[{"client_id":"x","client_name":"n","redirect_uris":["$redirect"],"scope":"phone:read","created_at_ms":1}],"tokens":[],"codes":[]}"""
         assertTrue(OAuthStore.deserialize(legacy).listClients().single().activated)
     }
+
+    @Test fun failedWriteDuringRevokeLocksDownAndNeverRestoresToken() {
+        val storage = MemStorage()
+        val store = CachedOAuthStore(storage) { now }
+        val (c, access, refresh) = pair(store)
+        storage.failWrites = true
+        assertTrue(store.revokeToken(refresh, c.client.clientId, c.clientSecret))
+        assertTrue(store.isLockedDown())
+        assertTrue(store.validateAccessToken(access, now) is AccessOutcome.Invalid)
+        assertTrue(store.rotateRefreshToken(refresh, c.client.clientId, c.clientSecret, now) is TokenOutcome.Failure)
+    }
+
+    @Test fun failedClearDuringRevokeAllLocksDownAndNeverRestoresClients() {
+        val failingClear = object : BlobStorage {
+            var blob: String? = null
+            override fun read(): String? = blob
+            override fun write(blob: String): Boolean {
+                this.blob = blob
+                return true
+            }
+            override fun clear(): Boolean = false
+        }
+        val store = CachedOAuthStore(failingClear) { now }
+        val (_, access, _) = pair(store)
+        store.revokeAll()
+        assertTrue(store.isLockedDown())
+        assertEquals(0, store.clientCount())
+        assertTrue(store.validateAccessToken(access, now) is AccessOutcome.Invalid)
+    }
+
+    @Test fun revokedRefreshTokensAreCappedForStorage() {
+        val s = OAuthStore()
+        val c = s.registerClient("cap", listOf(redirect), null, now) as RegisterOutcome.Success
+        val total = OAuthStore.MAX_REVOKED_REFRESH + 40
+        repeat(total) {
+            val code = (s.createAuthorizationCode(c.client.clientId, redirect, "phone:read", challenge(verifier), now) as CreateCodeOutcome.Success).code
+            val tok = s.exchangeAuthorizationCode(code, c.client.clientId, redirect, verifier, c.clientSecret, now) as TokenOutcome.Success
+            assertTrue(s.revokeToken(tok.refreshToken!!, c.client.clientId, c.clientSecret))
+        }
+        s.pruneForStorage(now)
+        val root = org.json.JSONObject(s.serialize())
+        val tokens = root.getJSONArray("tokens")
+        var revokedRefresh = 0
+        for (i in 0 until tokens.length()) {
+            val t = tokens.getJSONObject(i)
+            if (t.getString("kind") == "refresh" && t.getBoolean("revoked")) revokedRefresh++
+        }
+        assertTrue("expected <= ${OAuthStore.MAX_REVOKED_REFRESH}, got $revokedRefresh", revokedRefresh <= OAuthStore.MAX_REVOKED_REFRESH)
+    }
 }

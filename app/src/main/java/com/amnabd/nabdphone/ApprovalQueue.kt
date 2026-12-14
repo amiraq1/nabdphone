@@ -62,6 +62,12 @@ class ApprovalQueue(
         Submit.Queued(req)
     }
 
+    /** True while any undecided, unexpired approval request is waiting. */
+    fun hasPending(): Boolean = synchronized(lock) {
+        expireDue()
+        entries.values.any { it.outcome == null }
+    }
+
     /** Pending (undecided, unexpired) requests, oldest first. */
     fun pending(): List<ApprovalRequest> = synchronized(lock) {
         expireDue()

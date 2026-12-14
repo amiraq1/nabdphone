@@ -192,4 +192,41 @@ class ControlToolsTest {
         val o = run("phone_open_url", """{"url":"https://example.com/secret-path"}""", d)
         assertFalse(o.text.contains("secret-path")); assertFalse(o.logResult.contains("secret-path"))
     }
+    @Test fun refusesSystemUiScreenForClickTypeAndScroll() {
+        val sysSnap = snapshot(WindowPolicy.SYSTEM_UI_PACKAGE, uiNode(0), uiNode(1, text = "Approve", clickable = true, editable = true, scrollable = true))
+        val d = FakeDriver(sysSnap)
+        assertEquals("system_ui_active", reason(run("phone_click", """{"text":"Approve"}""", d)))
+        assertEquals("system_ui_active", reason(run("phone_type", """{"text":"Approve","value":"x"}""", d)))
+        assertEquals("system_ui_active", reason(run("phone_scroll", """{"direction":"down"}""", d)))
+        assertTrue(d.actions.isEmpty())
+    }
+    @Test fun overlayPresentIncludesDetailInResultAndLogOnlyForOverlayRefusal() {
+        val d = FakeDriver(screen())
+        val overlayEnv = ControlEnv(
+            driver = d,
+            policy = { "overlay_present" },
+            extraSensitive = emptyList(),
+            approve = { _, _, _ -> null },
+            approveEveryAction = { false },
+            policyDetail = { WindowPolicy.Refusal("overlay_present", "TYPE_SYSTEM:com.example.hud") }
+        )
+        val o = run("phone_open_app", """{"package_name":"com.example.other"}""", d, overlayEnv)
+        assertTrue(o.isError)
+        val json = JSONObject(o.text)
+        assertEquals("overlay_present", json.getString("reason"))
+        assertEquals("TYPE_SYSTEM:com.example.hud", json.getString("detail"))
+        assertEquals("refused:overlay_present(TYPE_SYSTEM:com.example.hud)", o.logResult)
+
+        val pausedEnv = ControlEnv(
+            driver = d,
+            policy = { "paused" },
+            extraSensitive = emptyList(),
+            approve = { _, _, _ -> null },
+            approveEveryAction = { false },
+            policyDetail = { WindowPolicy.Refusal("paused") }
+        )
+        val p = run("phone_open_app", """{"package_name":"com.example.other"}""", d, pausedEnv)
+        assertFalse(JSONObject(p.text).has("detail"))
+        assertEquals("refused:paused", p.logResult)
+    }
 }

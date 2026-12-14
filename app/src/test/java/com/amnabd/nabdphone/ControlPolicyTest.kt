@@ -71,4 +71,10 @@ class ControlPolicyTest {
         assertEquals("sensitive_app", ControlPolicy.launchRefusal("com.example.x", listOf("com.example.x")))
         for (bad in listOf(null, "", "nodots", "a b.c", "../x.y", "com.x;rm")) assertEquals(bad, "invalid_package", ControlPolicy.launchRefusal(bad, emptyList()))
     }
+    @Test fun refusesWhenApprovalIsPending() {
+        assertEquals("approval_pending", ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, approvalPending = true))
+    }
+    @Test fun refusesSystemUiForeground() {
+        assertEquals("system_ui_active", ControlPolicy.refusal(false, true, control, WindowPolicy.SYSTEM_UI_PACKAGE, emptyList(), okWindows, false))
+    }
 }

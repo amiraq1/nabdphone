@@ -47,7 +47,8 @@ object TunnelSupervisor {
         for (l in listeners) {
             try {
                 l.onTunnelState(next)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "listener error: ${e.javaClass.simpleName}")
             }
         }
     }
@@ -84,7 +85,11 @@ object TunnelSupervisor {
         val p = process
         process = null
         if (p != null) {
-            try { p.outputStream.close() } catch (_: Exception) {}
+            try {
+                p.outputStream.close()
+            } catch (e: Exception) {
+                Log.w(TAG, "close stdin on stop failed: ${e.javaClass.simpleName}")
+            }
             if (!waitFor(p, 2_000)) p.destroyForcibly()
         }
         runner?.interrupt()
@@ -160,7 +165,11 @@ object TunnelSupervisor {
         }
         // stderr is read and thrown away: it must never reach logs, and an undrained pipe would block the helper.
         thread(name = "nabd-tunnel-err", isDaemon = true) {
-            try { p.errorStream.use { s -> val buf = ByteArray(1024); while (s.read(buf) >= 0) { /* discard */ } } } catch (_: Exception) {}
+            try {
+                p.errorStream.use { s -> val buf = ByteArray(1024); while (s.read(buf) >= 0) { /* discard */ } }
+            } catch (e: Exception) {
+                Log.w(TAG, "stderr drain ended: ${e.javaClass.simpleName}")
+            }
         }
         synchronized(this) {
             if (generation != gen) {
@@ -176,9 +185,25 @@ object TunnelSupervisor {
                     machine.onLine(line)?.let { publish(it) }
                 }
             }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "stdout read error: ${e.javaClass.simpleName}")
+            if (machine.state !is TunnelState.Failed) {
+                machine.reset(TunnelState.Failed("internal", false))
+            }
+        } finally {
+            ProxySecret.clear()
+            if (current(gen) && state is TunnelState.Ready) {
+                publish(machine.onProcessExit())
+            }
         }
-        try { p.outputStream.close() } catch (_: Exception) {}
+        try {
+            p.outputStream.close()
+        } catch (e: Exception) {
+            Log.w(TAG, "close stdin failed: ${e.javaClass.simpleName}")
+        }
         if (!waitFor(p, 2_000)) p.destroyForcibly()
+        synchronized(this) {
+            if (process === p) process = null
+        }
     }
 }

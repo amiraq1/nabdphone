@@ -15,11 +15,14 @@ object ControlPolicy {
         foregroundPackage: String?,
         extras: List<String>,
         windows: List<WindowModel>?,
-        allowOwnIndicator: Boolean = false
+        allowOwnIndicator: Boolean = false,
+        approvalPending: Boolean = false
     ): String? {
         if (paused) return "paused"
         if (!controlEnabled) return "control_disabled"
         if (Scope.CONTROL !in scopes) return "insufficient_scope"
+        if (approvalPending) return "approval_pending"
+        if (foregroundPackage == WindowPolicy.SYSTEM_UI_PACKAGE) return "system_ui_active"
         ReadPolicy.refusal(false, true, foregroundPackage, extras)?.let { return it }
         // No window list means the screen could not be inspected: fail closed.
         if (windows == null) return "unknown_foreground"

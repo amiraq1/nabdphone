@@ -62,7 +62,7 @@ func TestEventsAreOneJSONObjectPerLine(t *testing.T) {
 	em.starting()
 	em.authRequired("https://login.tailscale.com/a/abc")
 	em.ready("phone.tail1234.ts.net", "funnel")
-	em.failure(codeNetwork)
+	em.failure(codeNetwork, "")
 	em.stopped()
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
@@ -93,7 +93,7 @@ func TestEventsNeverContainSecrets(t *testing.T) {
 	cfg, _ := loadConfig(env(validEnv()))
 	em.starting()
 	em.ready("phone.tail1234.ts.net", cfg.Mode)
-	em.failure(classify(errTest("tskey-auth-SECRET unauthorized"), true))
+	em.failure(classify(errTest("tskey-auth-SECRET unauthorized"), true), safeDetail(errTest("tskey-auth-SECRET unauthorized"), "tskey-auth-SECRET"))
 	out := buf.String()
 	if strings.Contains(out, testSecret) || strings.Contains(out, "tskey") || strings.Contains(out, "SECRET") {
 		t.Errorf("secret in output: %q", out)

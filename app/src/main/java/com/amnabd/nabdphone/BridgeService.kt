@@ -49,6 +49,13 @@ class BridgeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_RESTART_TUNNEL) {
+            thread(name = "nabd-tunnel-restart") {
+                TunnelSupervisor.stop()
+                reconcileTunnel()
+            }
+            return START_STICKY
+        }
         startWorkerOnce()
         return START_STICKY
     }
@@ -157,6 +164,7 @@ class BridgeService : Service() {
 
     companion object {
         const val ACTION_PAUSE = "com.amnabd.nabdphone.action.PAUSE"
+        const val ACTION_RESTART_TUNNEL = "com.amnabd.nabdphone.action.RESTART_TUNNEL"
         private const val CHANNEL = "bridge"
         private const val NOTIF_ID = 1001
     }

@@ -27,14 +27,55 @@ class TunnelStateMachineTest {
     }
 
     @Test fun errorCodesSplitIntoFatalAndRetryable() {
-        for (code in listOf("bad_config", "auth_failed")) {
+        for (code in listOf("bad_config", "auth_failed", "state_dir_unwritable", "authkey_unreadable")) {
             assertEquals(TunnelState.Failed(code, true), machine().onLine("""{"event":"error","code":"$code"}"""))
         }
-        for (code in listOf("network", "listen_failed", "internal")) {
+        for (code in listOf("network", "network_setup", "listen_failed", "funnel_disabled", "https_disabled", "internal")) {
             assertEquals(TunnelState.Failed(code, false), machine().onLine("""{"event":"error","code":"$code"}"""))
         }
         // An unknown code never reaches the UI verbatim.
         assertEquals(TunnelState.Failed("internal", false), machine().onLine("""{"event":"error","code":"<script>"}"""))
+    }
+
+    @Test fun errorDetailIsParsedRedactedAndBounded() {
+        val m = machine()
+        val state = m.onLine(
+            """{"event":"error","code":"network_setup","detail":"route ip+net: netlinkrib: permission denied tskey-auth-ABCDEF token=topsecret"}"""
+        ) as TunnelState.Failed
+        assertEquals("network_setup", state.code)
+        assertFalse(state.fatal)
+        assertTrue(state.detail, state.detail.contains("netlinkrib: permission denied"))
+        assertFalse(state.detail, state.detail.contains("tskey"))
+        assertFalse(state.detail, state.detail.contains("topsecret"))
+
+        val long = machine().onLine(
+            """{"event":"error","code":"network","detail":"${"x".repeat(1000)}"}"""
+        ) as TunnelState.Failed
+        assertTrue(long.detail.length <= 303)
+        assertTrue(long.detail.endsWith("..."))
+    }
+
+    @Test fun processExitKeepsRetryableFailureDetail() {
+        val m = machine()
+        val failure = m.onLine("""{"event":"error","code":"network_setup","detail":"netlinkrib: permission denied"}""")
+        assertEquals(failure, m.onProcessExit())
+        assertEquals("network_setup", (m.state as TunnelState.Failed).code)
+    }
+
+    @Test fun androidNetworkSnapshotFormat() {
+        val raw = AndroidNetwork.format(
+            "rmnet0",
+            listOf(AndroidNetwork.Address("10.20.30.40", 24), AndroidNetwork.Address("fd00::5", 64))
+        )
+        val obj = org.json.JSONObject(raw)
+        assertEquals("rmnet0", obj.getString("default"))
+        val iface = obj.getJSONArray("interfaces").getJSONObject(0)
+        assertEquals("rmnet0", iface.getString("name"))
+        val addrs = iface.getJSONArray("addresses")
+        assertEquals(2, addrs.length())
+        assertEquals("10.20.30.40/24", addrs.getString(0))
+        assertEquals("", AndroidNetwork.format("", listOf(AndroidNetwork.Address("10.0.0.1", 24))))
+        assertEquals("", AndroidNetwork.format("wlan0", emptyList()))
     }
 
     @Test fun malformedLinesAreIgnoredWithoutThrowing() {

@@ -9,10 +9,17 @@ import android.content.Context
  * helper falls back to interactive login through an auth URL.
  */
 object TunnelSecretStore {
-    fun read(ctx: Context): String? {
-        val wrapped = Prefs.prefs(ctx).getString(Prefs.KEY_TS_AUTHKEY_WRAPPED, null) ?: return null
-        return PairingStore.unwrap(ctx, wrapped)
+    /** Distinguishes "no key" from "a key is stored but the Keystore could not decrypt it". */
+    data class KeyState(val key: String?, val unreadable: Boolean)
+
+    fun inspect(ctx: Context): KeyState {
+        val wrapped = Prefs.prefs(ctx).getString(Prefs.KEY_TS_AUTHKEY_WRAPPED, null)
+            ?: return KeyState(null, false)
+        val plain = PairingStore.unwrap(ctx, wrapped)?.trim()
+        return if (plain.isNullOrEmpty()) KeyState(null, true) else KeyState(plain, false)
     }
+
+    fun read(ctx: Context): String? = inspect(ctx).key
 
     @SuppressLint("ApplySharedPref")
     fun save(ctx: Context, authKey: String?) {

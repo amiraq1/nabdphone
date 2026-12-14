@@ -34,6 +34,11 @@ jobs:
         env:
           ABIS: arm64-v8a
         run: scripts/build-tsfunnel.sh
+      - name: Go tests (funnel-daemon)
+        env:
+          CGO_ENABLED: 0
+        working-directory: funnel-daemon
+        run: go test ./...
       - name: Unit tests, lint and debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
       - name: Verify debug APK ships the tsfunnel library

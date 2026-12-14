@@ -3,3 +3,8 @@ opencode-phase1.log
 .gradle/
 **/build/
 local.properties
+
+# Tailscale helper binary: built by scripts/build-tsfunnel.sh, not committed
+app/src/main/jniLibs/
+.kotlin/
+/*.log

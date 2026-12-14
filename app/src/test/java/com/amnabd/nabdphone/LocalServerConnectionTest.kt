@@ -25,12 +25,13 @@ class LocalServerConnectionTest {
     private class Backend(val store: OAuthStore) : BridgeBackend, OAuthPort by store {
         override fun checkPairingCode(code: String, nowMs: Long) =
             if (PairingDigits.normalize(code) == "424242") PairingCheck.Ok else PairingCheck.Invalid
+        override fun isPairingWindowOpen(nowMs: Long) = true
         override fun isPaused() = false
         override fun callTool(name: String, arguments: org.json.JSONObject?) = ToolOutcome(false, "{}", "ok")
         override fun logOperation(tool: String, clientId: String, result: String) {}
     }
 
-    private lateinit var server: ServerSocket
+    private var port = 0
     private val opened = mutableListOf<Socket>()
     private lateinit var clientId: String
     private val challenge: String = Base64.getUrlEncoder().withoutPadding()
@@ -39,17 +40,17 @@ class LocalServerConnectionTest {
     @Before fun start() {
         val now = System.currentTimeMillis()
         clientId = (store.registerClient("c", listOf(redirect), "phone:read", now) as RegisterOutcome.Success).client.clientId
-        server = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
+        port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
         val router = HttpRouter(Backend(store))
-        thread(isDaemon = true) { try { LocalServer.acceptLoop(server, router) } catch (_: Exception) {} }
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port))
     }
 
     @After fun stop() {
         opened.forEach { try { it.close() } catch (_: Exception) {} }
-        server.close()
+        LocalServer.stop()
     }
 
-    private fun connect(): Socket = Socket(InetAddress.getByName("127.0.0.1"), server.localPort).also {
+    private fun connect(): Socket = Socket(InetAddress.getByName("127.0.0.1"), port).also {
         it.soTimeout = 5_000
         opened.add(it)
     }

@@ -1,55 +1,136 @@
-# Verification - consent "approve" button did nothing in Chrome Android
+# Verification - six hardening items on top of main e7e6922 (phase3/tailscale-funnel)
 
-Root cause: the consent page was served with `Content-Security-Policy: ... form-action 'self'`. Chromium applies `form-action` to the redirect that answers the form POST. The server handled the POST and answered `302` to the client's callback (`http://127.0.0.1:<other port>/...`), a different origin from the page, and the browser blocked it silently (console only). Fix: the consent page (and its wrong-code re-render) allows `form-action 'self' <origin of the already validated redirect_uri>`. Error pages are unchanged.
+Branch merged with `main` e7e6922 (PR #5). Conflicts: `HttpRouter.kt` (kept the branch's `PairingCheck.Expired` and the already equivalent CSP `form-action` origin code), `LocalServer.kt` (kept the branch's bounded thread pool; main's thread-per-connection loop is superseded), `HttpRouterTest.kt`, `VERIFICATION.md`. `LocalServerConnectionTest` from PR #5 was adapted to `LocalServer.startWith`. The three `.kotlin/errors/*.log` files PR #5 added were untracked again (`.kotlin/` is in `.gitignore`; `git ls-files .kotlin` is empty). Nothing was pushed.
 
-Ruled out: a blocked server. `LocalServer` starts one thread per connection; `LocalServerConnectionTest` runs the production accept loop with idle pre-connections and a half-sent request open, and the POST is still answered with the 302. Markup is correct (`type="submit"`, `method="post"`, `action="/oauth/authorize"`).
+- E1: `phone_screenshot` success returns `{"content":[{"type":"image","data":...,"mimeType":"image/jpeg"}],"isError":false}`. Refusals and failures return `isError:true` with the structured reason text and no image data.
+- E3: `WindowRevision` counts a preference change only for `KEY_GUARD`, `KEY_PAUSE`, `KEY_EXTRA_SENSITIVE` or `key == null`.
+- NP-M6: `OperationLog` has its own preferences file (`nabdphone_oplog`); tool and client are cut to 64 characters, result to 128, control characters removed; total size capped at 32 KB and 200 entries, oldest dropped first. The old copy in the main preferences is deleted on the next write.
+- NP-L5: `/oauth/register` returns 400 `invalid_client_metadata` for a `client_name` over 64 characters (after control-character removal) or more than 4 `redirect_uris`; the store enforces the same limits. The consent page shows "عميل غير موثّق — الاسم مُعلن من العميل نفسه" under the client name.
+- NP-L7: invisible leaf nodes are dropped (invisible containers with visible descendants stay, without their own text). OTP/PIN/CVV/verification-code fields are redacted by view id, content description, hint, `labeledBy` or the previous sibling's text, and descendants of such a container are redacted too. This is a heuristic and can miss fields. `isPassword` redaction is unchanged.
+- NP-I4: the token's scopes reach `McpProtocol` and `ToolsDispatcher.scopeRefusal`; without `phone:read` the tool is not run and an `insufficient_scope` error result is returned.
+- CI: `permissions: contents: read`; `checkout`, `setup-java` and `upload-artifact` pinned to the full SHA that the `v4` tag pointed to when read from the GitHub API. The workflow has no setup-android action (SDK installed with `sdkmanager`), so none was pinned. Re-check the SHAs before relying on them.
 
-- Browser repro (Microsoft Edge 159.0.4402.55 (Chromium), headless, CDP, `nabdphone-audit/repro/consent-csp-edge.mjs`, mock server with the same headers and markup): with `form-action 'self'` the server receives the POST, the callback receives nothing, console: `Sending form data ... violates ... "form-action 'self'". The request has been blocked.` With the origin added, the callback receives the request.
-- Regression tests: 6 in `HttpRouterTest`, 3 in `LocalServerConnectionTest`. With the fix disabled, 4 of them fail.
-- Gate `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: BUILD SUCCESSFUL, 104 JVM tests, 0 failures, lint 0 errors / 10 warnings (same as main).
-- Not verified: Chrome on a real Android device.
+Gate `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: BUILD SUCCESSFUL, 248 JVM tests, 0 failures (45 new), lint 0 errors / 9 warnings, `app-debug.apk` contains `lib/arm64-v8a/libnabdfunnel.so`. No new dependencies.
 
----
-# Verification - pairing code rejected on the consent page
+Not verified: any of this on a real device (image content rendering in a real MCP client, `isVisibleToUser`/`labeledBy` behaviour on real apps, preference listener behaviour in the live service).
 
-Reported on a real device (main `8a5b356`): the code shown in the UI and copied with the Copy button was refused as wrong, and Arabic-Indic digits were refused too.
+---# Verification - reconciliation with main (37fc730), code-replay fix, Android pre-flight
 
-## Root cause
+Branch `phase3/tailscale-funnel` = Phase A patches + Phase 3 patches, rebuilt on `a7a36ab` (PR #3) and merged with `main` `37fc730` (PR #4). Nothing was pushed. This section supersedes the numbers in the older sections below.
 
-1. **Proven (JVM):** `PairingStore.generateCode()` used `"%06d".format(n)`, which follows the phone's locale. On this JDK, `String.format(Locale.forLanguageTag("ar-IQ"), "%06d", 227647)` returns U+0662 U+0662 U+0667 U+0666 U+0664 U+0667 (`٢٢٧٦٤٧`), and `ar`, `ar-SA` give the same; `fa-IR` gives U+06F2... On an Arabic phone the stored and displayed code was therefore made of Arabic-Indic digits.
-2. **By code reading:** `checkPairingCode` compared the submitted text to the stored text byte for byte (`trim()` only). Any difference in digit script (a keyboard or browser converting to Latin digits, someone typing the digits they see on a Latin keyboard) or any invisible character added when pasting (direction marks, non-breaking space) made the code "wrong". Latin digits were also refused because the stored code was Arabic-Indic.
-3. **Checked and ruled out by reading, not by device test:** a split between the displayed code and the verifier. Both read the same SharedPreferences key and the same Keystore alias, in one process, with no cached copy in `BridgeService`/`LocalServer` (`AndroidBridgeBackend` reads the preference on each call, `apply()` updates the in-memory preferences at once). A stale code after rotation is not supported by the code.
-4. **Not reproduced:** the exact failure of a pasted code was not reproduced on a device. It is covered by the fix whichever way the paste changed the text (digit script or invisible marks).
+## Gate (this commit)
 
-## Fix
+- `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: `BUILD SUCCESSFUL`.
+- JVM: 197 tests, 0 failures, 0 skipped (8 new for the code-replay fix, 2 for `DnsServers`).
+- Lint: 0 errors, 8 warnings (UnusedAttribute 1, QueryPermissionsNeeded 1, GradleDependency 3, DataExtractionRules 1, HardcodedText 2). The earlier 16-warning count dropped by the 5 `SetTextI18n`, 1 `UnusedResources` and 1 `TypographyDashes` fixes, and main's own baseline was 10.
+- Go (`funnel-daemon/`): `go test ./...` ok, 12 tests (4 new DNS tests); `go vet ./...` clean.
+- `app-debug.apk` is 21,646,483 bytes and contains `lib/arm64-v8a/libnabdfunnel.so` (22,159,768 bytes, `android/arm64`, NDK 27.2). Merged manifest: `allowBackup=false`, `extractNativeLibs=true`; permissions INTERNET, ACCESS_NETWORK_STATE (new, normal, no prompt), FOREGROUND_SERVICE, FOREGROUND_SERVICE_SPECIAL_USE, POST_NOTIFICATIONS, RECEIVE_BOOT_COMPLETED (already in main).
 
-- `PairingCodes` is now the only owner of the code: `rotate()` (one atomic write of the Keystore-sealed value), `current()` (what the UI shows and the Copy button copies), `matches()` (what the verifier uses). It keeps no copy and reads the store on every call. The activity and the service share one instance (`AndroidPairingCodes`); writes use `commit()`.
-- Codes are generated with `Locale.ROOT` (always ASCII).
-- `PairingDigits.normalize` maps Arabic-Indic (U+0660-0669), Eastern Arabic/Persian (U+06F0-06F9) and full-width digits to ASCII and drops whitespace, zero-width characters, direction marks and isolates, on both the typed value and the stored one. Codes already stored with Arabic digits keep working and are displayed as ASCII from now on.
-- No readable code (never generated, or Keystore could not decrypt) now returns a distinct `PairingCheck.Unavailable` with a clear message, and does not count toward the lockout. Before, it looked like a wrong code.
-- Rotation failure shows a message instead of showing a code that was not stored.
+## Merge with main
 
-## Gate (2026-12-13)
+Conflicts were in HttpRouter, MainActivity, OAuthStore, AndroidBridgeBackend, HttpRouterTest, VERIFICATION. Resolution: `PairingCodes` (PR #4) is the single source of the code and digit normalization; `PairingSession` (Phase A F-02) still enforces 10-minute life and single use on top; the pairing window (Phase 3) is opened by the same rotation. `PairingCheck` has both `Unavailable` and `Expired`. `PhoneAccessibilityService`, `WindowPolicy` and `ReadPolicy` were not touched by PR #3/#4, so `self_app` refusal (unconditional) and the before/after `WindowPolicy` check around `takeScreenshot` are unchanged (SelfAppPolicyTest, WindowPolicyTest pass).
 
-`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` passed: 95 JVM tests across 16 suites, 0 failures (78 before); lint 0 errors, 10 warnings (11 before).
+## authorization_code replay (RFC 6749 4.1.2)
 
-Regression tests: `PairingCodesTest` (rotate: new code passes, old fails; UI and service instances share one source with no stale copy; ASCII generation under ar-IQ, ar-SA, ar, fa-IR, ur-PK; Arabic-Indic `٢٢٧٦٤٧`, Eastern Arabic, full-width, mixed scripts; pasted whitespace and direction marks; legacy Arabic-digit stored code; wrong codes still fail; unavailable) and `HttpRouterTest` (a percent-encoded UTF-8 form POST in each script is accepted; a wrong Arabic code is refused; unavailable code gives a helpful page).
+A successful exchange records `ConsumedCode(hash, familyId, expiry = refresh lifetime)`. Replaying the code revokes every token of that family and returns `invalid_grant`. The record is serialized (`consumed_codes`), pruned on expiry, capped at 1024, and cleared by Revoke All. Tests: replay revokes access and refresh; replay also kills already-rotated tokens; survives serialize/deserialize after the 5-minute code TTL; same through `CachedOAuthStore` across reloads.
+
+## Android pre-flight
+
+1. `packaging.jniLibs.useLegacyPackaging = true` added; manifest already had `extractNativeLibs="true"`.
+2. DNS: Android passes the active network's DNS servers in `NABD_DNS_SERVERS`; the helper uses them for a pure-Go resolver. With no env value and no `/etc/resolv.conf` it falls back to 1.1.1.1 and 8.8.8.8.
+3. `BridgeService`: `startForeground()` is the first statement of `onStartCommand()`, including the pause and null-intent paths; the bind runs afterwards on a worker thread; bind failure still posts the error notification and stops the service.
+4. Lint: SetTextI18n and UnusedResources fixed with string resources; TypographyDashes suppressed on the one string where a literal hyphen is the intended character.
 
 ## Not verified
 
-- On a device: the real Keystore, the real browser/keyboard behaviour that changed the pasted text, and the Copy button after the change.
-- Whether the user's phone locale really produced Arabic digits in the stored code (strongly implied by the report and by the JVM result, not observed).
+No device or emulator was available. Not exercised: install on Android 10-16, `startForeground()` timing, the helper process starting from `nativeLibraryDir`, DNS resolution on a real network, a Tailscale login, Funnel reachability, Chrome consent flow. The replay revocation is in memory first; if the disk write fails the cache is dropped and the old state reloads (existing fail-closed policy).
 
 ---
-# Verification - removal of the secure-window flag
+# Verification - Phase 3 (Tailscale transport and pre-Internet hardening)
 
-Owner decision, explicit order: the screen-capture protection on the pairing UI (``FLAG_SECURE``) is removed permanently.
+Date: 2026-12-13. Branch `phase3/tailscale-funnel`, built on `phase2/security-hardening-a` (Phase A was not yet merged into `main` when this was written; nothing was pushed).
 
-- Removed the only usage, in `MainActivity.onCreate`. No other activity, dialog or consent screen set it (the consent page is served over HTTP to a browser and never had it).
-- **Consequence:** the 6-digit pairing code and the client list are captured by screenshots, screen recordings, casting and the recents thumbnail. **Rotate the code after sharing a screenshot** (on current main a code does not expire and is not single-use, so a photographed code stays valid until it is replaced; the Phase A hardening branch adds a 10-minute lifetime and single use).
-- The flag never stopped the accessibility tree or `AccessibilityService.takeScreenshot`, so the read path is unchanged.
-- Guard: `NoSecureWindowFlagTest` scans `app/src/main` for the flag and fails the build if it returns, so it cannot come back silently. Reintroducing it on purpose means changing that test and these notes in the same commit.
-- Local gate (2026-12-13): `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` passed. 78 JVM tests across 15 suites (76 before, plus 2 guard tests), 0 failures; lint 0 errors, 11 warnings (unchanged); debug APK built. Not run on a device: the change only removes a window flag, and what the screenshot now shows was not checked on hardware.
+## Local gate
+
+`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` - **passed** (JDK 17, Gradle 8.9, Android SDK 36), `BUILD SUCCESSFUL in 1m 9s`.
+
+- 170 JVM tests across 23 suites, 0 failures/errors (was 128 / 20).
+- Lint: 0 errors, 16 warnings (was 11). New: 3 more `SetTextI18n` (formatted status strings), 1 `UnusedResources` (the old `new_code_button` string), 1 `TypographyDashes` in a new string. No new categories of risk.
+- `funnel-daemon`: `go test ./...` passed, 8 tests (`go version go1.27.3`, module requires 1.27.4 through `tailscale.com v1.106.5`, so Go switched toolchain automatically). Verbose result: TestLoadConfigAcceptsAValidEnvironment, TestLoadConfigRejectsBadValues, TestEventsAreOneJSONObjectPerLine, TestEventsNeverContainSecrets, TestProxyInjectsTrustedHeaders, TestProxyStripsForgedHeadersFromTheClient, TestProxyRewritesHostToTheLoopbackUpstream, TestProxyHidesUpstreamFailureDetails: all PASS. `go vet` clean.
+- `libnabdfunnel.so` cross-built for `android/arm64` with NDK 27.2 (`CGO_ENABLED=1`, 22,155,512 bytes) and the debug APK contains `lib/arm64-v8a/libnabdfunnel.so` (APK 20,567,127 bytes). The binary is git-ignored; `scripts/build-tsfunnel.sh` is the documented way to produce it (the PowerShell commands used here were equivalent, the shell script itself was not run). Without the binary the app builds and runs in `LOCAL_ONLY`.
+
+## What is covered by automated tests
+
+| Requirement | Tests |
+|---|---|
+| Pairing window closed by default, 10 min, closes on first pairing / Pause / Revoke All / expiry | PairingWindowTest, HttpRouterTest (`closedPairingWindow...`, `openingTheWindow...`, `theWindowCloses...`, `revokeAllClosesTheWindow`) |
+| Paired clients keep `/mcp`, refresh, revoke, discovery while closed | HttpRouterTest `pairedClientsKeepWorkingWhileTheWindowIsClosed` |
+| DCR clean-up after 15 min, slots freed, rate limit 5/min | CachedOAuthStoreTest (`clientsThatNeverAuthorized...`, `pruningFreesRegistrationSlots...`, `activationSurvivesSerialization`), HttpRouterTest `registrationIsRateLimited...` |
+| Forwarded headers need the secret, issuer/resource_metadata/WWW-Authenticate use `https://<fqdn>`, only that Origin accepted | HttpRouterTest (`forwardedHeadersWithoutTheSecretAreRefused`, `trustedProxyNeeds...`, `metadataUsesThePublicHttpsName...`, `unauthorizedMcpAdvertisesResourceMetadata`, `onlyThePublicHttpsOrigin...`, `fullOAuthFlowWorksThroughTheTrustedProxy`) |
+| Bounded pool answers 503, total request deadline stops Slowloris | LocalServerTest (`overloadGets503...`, `slowlorisIsCutOff...`) |
+| Cached store: one parse, 16 threads, reload, failed write fails closed | CachedOAuthStoreTest |
+| Tunnel event parsing, hostname/FQDN/URL validation, backoff, notification status | TunnelStateMachineTest |
+| Header injection and stripping in the helper | Go tests (`proxy_test.go`, `config_events_test.go`) |
+
+## Behavior changes
+
+- Registration and the consent page are closed until the user presses "فتح نافذة الاقتران (10 دقائق)". Before, they were always reachable locally.
+- `initialize` now negotiates `2025-06-18` as the latest version. `401` from `/mcp` includes `resource_metadata`.
+- `PersistentOAuthStore` is a process-wide cache that writes with `commit()` on the request thread.
+- Existing registrations from earlier builds load as activated and are not pruned.
+
+## Not verified (needs a real device and a real Tailscale account)
+
+- The helper binary was **never executed**. Not on a phone, not on this PC. `tsnet` login, `ListenTLS`, `ListenFunnel`, the `auth_required` URL flow, certificate provisioning and reconnection are untested. Funnel also needs HTTPS and Funnel enabled for the node in the Tailscale admin console and the right ACL attribute; this was not checked.
+- Launching the helper from `nativeLibraryDir` as a child process on Android 14 to 16, SELinux behavior, `extractNativeLibs`, battery and Doze effects on the process, and process cleanup when the app is killed (the helper also exits when stdin closes).
+- Keystore wrapping of the optional auth key, the new settings screen (layout, RTL, radio group, warnings), foreground-service notification updates, and the bind-failure path.
+- Interoperability with a real MCP client (Muse) over the tunnel: DCR from a remote client, redirect URI forms it uses, consent page in its browser, token refresh through Funnel.
+- Chrome's treatment of the consent page `form-action` on the post-approval redirect (carried over from Phase A).
+- `WindowPolicy` behavior on real devices (carried over from Phase A).
+- Load behavior: the 8-thread pool and 60 s connection cap were tested only on loopback; large screenshots through the tunnel were not measured.
+- `armeabi-v7a` was not built.
+- No independent security review of this phase.
+
+---
+# Verification - Phase A security hardening
+
+Date: 2026-12-13. Branch `phase2/security-hardening-a`, from `main` at `8a5b356`.
+
+## Local gate
+
+`./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug` - **passed** (JDK 17, Gradle 8.9, Android SDK 36).
+
+- 128 JVM tests across 20 suites, 0 failures/errors (was 76 / 14).
+- Lint: 0 errors, 11 warnings (unchanged set: dependency updates, API-30 screenshot attribute on minSdk 28, backup-rule advisory, package-visibility hint, two hardcoded strings, two `SetTextI18n`, one unused string). The two intentional `commit()` calls are annotated `@SuppressLint("ApplySharedPref")`.
+- `assembleDebug` produces a debug APK, not a signed release.
+
+## What changed (audit finding -> fix)
+
+| Finding | Fix | Evidence (tests) |
+|---|---|---|
+| F-01 chunked OOM | Size checked before any chunk data is read; size line, chunk count and trailers bounded; bad sizes -> 400, oversize -> 413; `handleClient` catches `Throwable` | HttpChunkLimitsTest, LocalServerTest |
+| F-02 pairing code | 10 min TTL, burned on first success, deleted by Revoke All, UI shows state and time left, clipboard marked sensitive (API 33+) | PairingSessionTest, HttpRouterTest |
+| F-03 own app | `com.amnabd.nabdphone` in `SensitiveApps`; `ReadPolicy` returns `self_app` even with the guard off | SelfAppPolicyTest |
+| F-04 screenshot windows | `WindowPolicy` checks every window before and after capture | WindowPolicyTest |
+| F-05 Origin/Content-Type | Origin, Sec-Fetch-Site and media-type checks, no CORS headers | HttpRouterTest |
+| F-07 server state | `running` derives from the bound socket; bind failure -> Arabic error notification and service stops | LocalServerTest |
+| F-15 redirect port | Explicit port must be 1..65535 | RedirectUriPortTest |
+| F-18 CSP | Consent page `form-action 'self' <validated redirect origin>` | HttpRouterTest |
+
+## Behavior changes to know about
+
+- Browser-based MCP clients served from another origin (for example a web inspector) are now refused by the Origin check. Native clients send no Origin and are unaffected.
+- `/mcp` and `/oauth/register` require `Content-Type: application/json`; `/oauth/token`, `/oauth/revoke` and `POST /oauth/authorize` require `application/x-www-form-urlencoded`. Anything else gets 415.
+- An existing installation has a pairing code without an issue time. It is treated as expired; generate a new code once.
+- Revoke All now also deletes the pairing code.
+
+## Not verified
+
+- Everything on a real device or emulator: accessibility service, `getWindows()` types and packages, screenshot, notification, foreground service start on API 34-36, Keystore wrapping, clipboard flag.
+- `WindowPolicy` is fail-closed: a `TYPE_SYSTEM` window with an unreadable package is treated as an overlay. This may refuse screenshots more often than needed on some devices. The shade-open rule (`system_ui_active`) assumes SystemUI's focused window means the shade is open.
+- Chrome's handling of `form-action` on the post-approval 302 (the F-18 change) was not run in a browser.
+- `BridgeService` now binds on a worker thread and updates the notification on the main thread; not exercised on a device.
+- Not addressed in this phase (Phase B/C): F-06, F-08 to F-14, F-16, F-17, F-19, F-20.
 
 ---
 # Verification — Phase 2 (local MCP)
@@ -78,7 +159,7 @@ Date: 2026-12-13. Branch `phase2/local-mcp`, reconciled onto `main` (`d128037`, 
   - the hashed OAuth store is pruned before writes (expired records, revoked access tokens, used codes), capped at 64 clients and 4 MB, and is never overwritten with an oversized blob;
   - the foreground service uses the SPECIAL_USE type only on API 34+, with the untyped overload below;
   - `POST_NOTIFICATIONS` is requested on API 33+.
-- Pairing: 6-digit SecureRandom code, AES-GCM wrapped by Android Keystore, constant-time comparison, 5 failures / 5-minute lockout persisted across restarts; no secure-window flag on the activity (removed at the owner's order, see below); operation log capped at 200 entries with no screen content.
+- Pairing: 6-digit SecureRandom code, AES-GCM wrapped by Android Keystore, constant-time comparison, 5 failures / 5-minute lockout persisted across restarts; `FLAG_SECURE` on the activity; operation log capped at 200 entries with no screen content.
 
 ## Not verified
 

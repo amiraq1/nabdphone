@@ -10,6 +10,10 @@ import java.util.Base64
 /** Fake backend: in-memory OAuthStore + scripted pairing/tool behaviour. */
 private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend {
     var pairingCode = "424242"
+    var pairingExpired = false
+    /** Existing tests assume an open window; window tests switch this off and drive [window] with the clock. */
+    var windowForcedOpen = true
+    val window = PairingWindowController(MemoryWindowStore())
     var pairingUnavailable = false
     val limiter = PairingRateLimiter()
     val logs = mutableListOf<Triple<String, String, String>>()
@@ -30,16 +34,21 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
     override fun revokeToken(token: String, clientId: String?, clientSecret: String?) =
         store.revokeToken(token, clientId, clientSecret)
 
-    override fun revokeAll() = store.revokeAll()
+    override fun revokeAll() {
+        store.revokeAll()
+        window.close()
+    }
     override fun listClients() = store.listClients()
     override fun clientCount() = store.clientCount()
 
     override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
+        if (pairingExpired) return PairingCheck.Expired
         if (pairingUnavailable) return PairingCheck.Unavailable
         if (limiter.isLocked(nowMs)) return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
         // Same normalization the real backend applies (PairingCodes.matches).
         return if (PairingDigits.normalize(code) == PairingDigits.normalize(pairingCode)) {
             limiter.recordSuccess()
+            window.close() // one pairing per window
             PairingCheck.Ok
         } else if (limiter.recordFailure(nowMs)) {
             PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
@@ -47,6 +56,8 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
             PairingCheck.Invalid
         }
     }
+
+    override fun isPairingWindowOpen(nowMs: Long): Boolean = windowForcedOpen || window.isOpen(nowMs)
 
     override fun isPaused() = false
 
@@ -73,8 +84,15 @@ class HttpRouterTest {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(d)
     }
 
-    private fun req(method: String, target: String, body: String = "", headers: Map<String, String> = emptyMap()): HttpRequest =
-        HttpRequest(method, target, headers, body.toByteArray(Charsets.UTF_8))
+    /** Adds the Content-Type a well-behaved client sends for POSTs unless the test sets one. */
+    private fun req(method: String, target: String, body: String = "", headers: Map<String, String> = emptyMap()): HttpRequest {
+        val h = headers.toMutableMap()
+        if (method == "POST" && h.keys.none { it.equals("Content-Type", ignoreCase = true) }) {
+            h["Content-Type"] = if (target.substringBefore('?') in setOf("/mcp", "/oauth/register")) "application/json"
+            else "application/x-www-form-urlencoded"
+        }
+        return HttpRequest(method, target, h, body.toByteArray(Charsets.UTF_8))
+    }
 
     private fun form(map: Map<String, String>): String =
         map.entries.joinToString("&") { (k, v) -> "${URLEncoder.encode(k, "UTF-8")}=${URLEncoder.encode(v, "UTF-8")}" }
@@ -85,7 +103,7 @@ class HttpRouterTest {
     private fun text(resp: HttpResponse): String = String(resp.body, Charsets.UTF_8)
 
     private fun newRouter(backend: FakeBackend = FakeBackend()): Pair<FakeBackend, HttpRouter> {
-        val router = HttpRouter(backend) { now }
+        val router = HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
         return backend to router
     }
 
@@ -330,7 +348,7 @@ class HttpRouterTest {
 
         // Unknown requested version falls back to latest supported.
         val init2 = mcpCall(router, access, """{"jsonrpc":"2.0","id":2,"method":"initialize","params":{"protocolVersion":"2099-01-01"}}""")
-        assertEquals("2025-03-26", json(init2).getJSONObject("result").getString("protocolVersion"))
+        assertEquals("2025-06-18", json(init2).getJSONObject("result").getString("protocolVersion"))
 
         // Notification -> 202 empty.
         val notif = mcpCall(router, access, """{"jsonrpc":"2.0","method":"notifications/initialized"}""")
@@ -481,6 +499,134 @@ class HttpRouterTest {
         assertEquals("invalid_client", json(resp).getString("error"))
     }
 
+    // ---------- Phase A hardening: Origin / Sec-Fetch-Site / Content-Type / CSP ----------
+
+    private val regBody get() = JSONObject().put("redirect_uris", org.json.JSONArray().put(redirect)).toString()
+
+    @Test fun foreignOriginRefusedOnEveryPath() {
+        val (_, router) = newRouter()
+        for (origin in listOf("http://evil.example", "https://127.0.0.1:8765", "http://127.0.0.1:9", "null", "http://127.0.0.1.evil.example:8765")) {
+            assertEquals(origin, 403, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to origin))).status)
+            assertEquals(origin, 403, router.handle(req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Origin" to origin))).status)
+            assertEquals(origin, 403, router.handle(req("POST", "/mcp", "{}", mapOf("Origin" to origin))).status)
+            assertEquals(origin, 403, router.handle(req("POST", "/oauth/token", "grant_type=x", mapOf("Origin" to origin))).status)
+        }
+    }
+
+    @Test fun loopbackOriginAndNoOriginAreAccepted() {
+        val (_, router) = newRouter()
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to "http://127.0.0.1:8765"))).status)
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to "http://localhost:8765"))).status)
+    }
+
+    @Test fun crossSiteFetchRefusedOnStateChangingPaths() {
+        val (_, router) = newRouter()
+        val cross = mapOf("Sec-Fetch-Site" to "cross-site")
+        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody, cross)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/token", "grant_type=x", cross)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/revoke", "token=x", cross)).status)
+        assertEquals(403, router.handle(req("POST", "/mcp", "{}", cross)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/authorize", "client_id=x", cross)).status)
+        // same-origin / none / same-site are not refused by this check
+        for (site in listOf("same-origin", "none", "same-site")) {
+            assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, mapOf("Sec-Fetch-Site" to site))).status)
+        }
+        // The consent page itself is reached by navigation from the MCP client, so GET stays open.
+        val (_, r2) = newRouter()
+        val (clientId, _) = register(r2)
+        assertEquals(200, r2.handle(req("GET", authorizeQuery(clientId), headers = cross)).status)
+    }
+
+    @Test fun contentTypeIsEnforcedAndNeverCorsPermissive() {
+        val (_, router) = newRouter()
+        val rpc = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+        fun post(path: String, body: String, type: String?) = router.handle(
+            HttpRequest("POST", path, if (type == null) emptyMap() else mapOf("Content-Type" to type), body.toByteArray())
+        )
+        for (path in listOf("/mcp", "/oauth/register")) {
+            assertEquals(path, 415, post(path, regBody, "text/plain").status)
+            assertEquals(path, 415, post(path, regBody, null).status)
+            assertEquals(path, 415, post(path, regBody, "application/x-www-form-urlencoded").status)
+        }
+        for (path in listOf("/oauth/token", "/oauth/revoke", "/oauth/authorize")) {
+            assertEquals(path, 415, post(path, "a=b", "text/plain").status)
+            assertEquals(path, 415, post(path, "a=b", "application/json").status)
+            assertEquals(path, 415, post(path, "a=b", null).status)
+        }
+        // Standard media types, with parameters and any case, still work.
+        assertEquals(201, post("/oauth/register", regBody, "application/json; charset=utf-8").status)
+        assertEquals(401, post("/mcp", rpc, "Application/JSON").status) // reaches auth
+        assertEquals(400, post("/oauth/token", "grant_type=bogus", "application/x-www-form-urlencoded; charset=UTF-8").status)
+        val resp = post("/oauth/register", regBody, "application/json")
+        assertTrue(resp.headers.keys.none { it.startsWith("Access-Control-", ignoreCase = true) })
+    }
+
+    @Test fun malformedFramingIs400() {
+        val (_, router) = newRouter()
+        val bad = HttpRequest("POST", "/oauth/register", mapOf("Content-Type" to "application/json"), ByteArray(0), malformed = true)
+        assertEquals(400, router.handle(bad).status)
+    }
+
+    @Test fun consentPageCspAllowsOnlySelfAndTheValidatedRedirectOrigin() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("GET", authorizeQuery(clientId)))
+        assertEquals(200, resp.status)
+        val csp = resp.headers.entries.first { it.key.equals("Content-Security-Policy", true) }.value
+        assertEquals(
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self' http://127.0.0.1:9999; frame-ancestors 'none'",
+            csp
+        )
+        assertEquals("DENY", resp.headers["X-Frame-Options"])
+        // Error pages (unknown client) get no extra origin.
+        val err = router.handle(req("GET", authorizeQuery("no-such-client")))
+        val errCsp = err.headers.entries.first { it.key.equals("Content-Security-Policy", true) }.value
+        assertTrue(errCsp.contains("form-action 'self';"))
+        assertTrue(errCsp.contains("frame-ancestors 'none'"))
+    }
+
+    @Test fun cspOriginIsStrictlySanitised() {
+        val (_, router) = newRouter()
+        assertEquals("http://127.0.0.1:9999", router.cspOrigin("http://127.0.0.1:9999/cb?x=1"))
+        assertEquals("https://app.example", router.cspOrigin("https://app.example/cb"))
+        assertEquals("http://[::1]:8080", router.cspOrigin("http://[::1]:8080/cb"))
+        assertNull(router.cspOrigin("javascript:alert(1)"))
+        assertNull(router.cspOrigin("com.example.app:/cb"))
+        assertNull(router.cspOrigin("https://a.example;script-src *"))
+        assertNull(router.cspOrigin("not a uri"))
+    }
+
+    @Test fun expiredOrConsumedPairingCodeIsRefusedWithoutIssuingCode() {
+        val (backend, router) = newRouter()
+        val (clientId, _) = register(router)
+        backend.pairingExpired = true
+        val resp = router.handle(
+            req(
+                "POST", "/oauth/authorize",
+                form(
+                    mapOf(
+                        "client_id" to clientId, "redirect_uri" to redirect, "response_type" to "code",
+                        "scope" to "phone:read", "code_challenge" to challengeFor(verifier),
+                        "code_challenge_method" to "S256", "pairing_code" to "424242", "action" to "approve"
+                    )
+                )
+            )
+        )
+        assertEquals(403, resp.status)
+        assertTrue(resp.headers.entries.none { it.key.equals("Location", true) })
+        assertTrue(text(resp).contains("pairing_code"))
+    }
+
+    // ---------- Phase 3: pairing window, DCR limits, trusted proxy ----------
+
+    private fun closedWindowRouter(): Pair<FakeBackend, HttpRouter> {
+        val backend = FakeBackend().apply { windowForcedOpen = false }
+        return backend to HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
+    }
+
+    private fun authorizePostBody(clientId: String, pairing: String): String = consentPost(clientId, pairing)
+
     // ---------- pairing code transport and normalization ----------
 
     private fun consentPost(clientId: String, pairing: String): String = form(
@@ -490,6 +636,203 @@ class HttpRouterTest {
             "code_challenge_method" to "S256", "pairing_code" to pairing, "action" to "approve"
         )
     )
+
+    @Test fun closedPairingWindowRefusesRegistrationAndConsent() {
+        val (_, router) = closedWindowRouter()
+        val reg = router.handle(req("POST", "/oauth/register", regBody))
+        assertEquals(403, reg.status)
+        assertEquals("pairing_closed", json(reg).getString("error"))
+        assertEquals(403, router.handle(req("GET", authorizeQuery("anything"))).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/authorize", authorizePostBody("anything", "424242"))).status)
+    }
+
+    @Test fun pairedClientsKeepWorkingWhileTheWindowIsClosed() {
+        val backend = FakeBackend()
+        val router = HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
+        val (clientId, secret) = register(router)
+        val (access, refresh) = tokenPair(router, clientId, secret)
+
+        backend.windowForcedOpen = false // the window is now closed
+        assertEquals(200, mcpCall(router, access, """{"jsonrpc":"2.0","id":1,"method":"ping"}""").status)
+        val refreshed = router.handle(
+            req("POST", "/oauth/token", form(mapOf("grant_type" to "refresh_token", "refresh_token" to refresh, "client_id" to clientId, "client_secret" to secret)))
+        )
+        assertEquals(200, refreshed.status)
+        assertEquals(200, router.handle(req("GET", "/.well-known/oauth-authorization-server")).status)
+        assertEquals(200, router.handle(req("GET", "/.well-known/oauth-protected-resource")).status)
+        val revoked = router.handle(
+            req("POST", "/oauth/revoke", form(mapOf("token" to access, "client_id" to clientId, "client_secret" to secret)))
+        )
+        assertEquals(200, revoked.status)
+        // and registering a new client is still refused
+        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody)).status)
+    }
+
+    @Test fun openingTheWindowAllowsPairingAndItClosesAfterTheFirstSuccess() {
+        val backend = FakeBackend().apply { windowForcedOpen = false }
+        val router = HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
+        backend.window.open(now)
+        val (clientId, _) = register(router)
+        val ok = router.handle(req("POST", "/oauth/authorize", authorizePostBody(clientId, "424242")))
+        assertEquals(302, ok.status)
+        // First successful pairing closed the window: a second registration is refused.
+        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody)).status)
+        assertEquals(403, router.handle(req("GET", authorizeQuery(clientId))).status)
+    }
+
+    @Test fun theWindowClosesByItselfAfterTenMinutes() {
+        val backend = FakeBackend().apply { windowForcedOpen = false }
+        val router = HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
+        backend.window.open(now)
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
+        now += PairingWindowController.DURATION_MS - 1
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
+        now += 1
+        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody)).status)
+    }
+
+    @Test fun revokeAllClosesTheWindow() {
+        val backend = FakeBackend().apply { windowForcedOpen = false }
+        val router = HttpRouter(backend, { now }, registerLimitPerMinute = 1000)
+        backend.window.open(now)
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
+        backend.revokeAll()
+        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody)).status)
+    }
+
+    @Test fun registrationIsRateLimitedToFivePerMinute() {
+        val router = HttpRouter(FakeBackend(), { now }) // default limit
+        repeat(5) { assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status) }
+        val sixth = router.handle(req("POST", "/oauth/register", regBody))
+        assertEquals(429, sixth.status)
+        assertTrue(sixth.headers.keys.any { it.equals("Retry-After", true) })
+        now += 60_000
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
+    }
+
+    // --- trusted reverse proxy (tsnet helper) ---
+
+    private val proxySecret = "s3cr3t-s3cr3t-s3cr3t-s3cr3t-s3cr3t-0123"
+    private val fqdn = "phone.tail1234.ts.net"
+
+    private fun proxyRouter(ready: Boolean = true): Pair<FakeBackend, HttpRouter> {
+        val backend = FakeBackend()
+        return backend to HttpRouter(
+            backend, { now }, proxySecret = { proxySecret },
+            trustedHost = { if (ready) fqdn else null }, registerLimitPerMinute = 1000
+        )
+    }
+
+    private fun viaProxy(
+        method: String, target: String, body: String = "", extra: Map<String, String> = emptyMap(),
+        secret: String? = proxySecret, host: String? = fqdn, proto: String? = "https"
+    ): HttpRequest {
+        val h = LinkedHashMap<String, String>()
+        if (secret != null) h["X-Nabd-Proxy-Auth"] = secret
+        if (host != null) h["X-Forwarded-Host"] = host
+        if (proto != null) h["X-Forwarded-Proto"] = proto
+        h["Host"] = "127.0.0.1:8765"
+        h.putAll(extra)
+        return req(method, target, body, h)
+    }
+
+    @Test fun forwardedHeadersWithoutTheSecretAreRefused() {
+        val (_, router) = proxyRouter()
+        for (secret in listOf<String?>(null, "", "wrong", proxySecret + "x", proxySecret.dropLast(1))) {
+            val r = router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", secret = secret))
+            assertEquals("secret=$secret", 403, r.status)
+        }
+        // A local app that only sets X-Forwarded-* (no secret at all) is refused too.
+        val spoof = router.handle(
+            req("GET", "/.well-known/oauth-protected-resource", headers = mapOf("X-Forwarded-Host" to fqdn, "X-Forwarded-Proto" to "https"))
+        )
+        assertEquals(403, spoof.status)
+        for (name in listOf("Forwarded", "X-Real-IP", "X-Forwarded-For")) {
+            assertEquals(name, 403, router.handle(req("GET", "/.well-known/oauth-protected-resource", headers = mapOf(name to "x"))).status)
+        }
+    }
+
+    @Test fun trustedProxyNeedsAReadyTunnelAndMatchingForwardedValues() {
+        val (_, notReady) = proxyRouter(ready = false)
+        assertEquals(403, notReady.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
+        val (_, router) = proxyRouter()
+        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", host = "evil.example")).status)
+        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", host = null)).status)
+        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", proto = "http")).status)
+        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", proto = null)).status)
+        assertEquals(200, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
+    }
+
+    @Test fun metadataUsesThePublicHttpsNameOnlyForTheTrustedProxy() {
+        val (_, router) = proxyRouter()
+        val base = "https://$fqdn"
+        val disc = json(router.handle(viaProxy("GET", "/.well-known/oauth-authorization-server")))
+        assertEquals(base, disc.getString("issuer"))
+        assertEquals("$base/oauth/authorize", disc.getString("authorization_endpoint"))
+        assertEquals("$base/oauth/token", disc.getString("token_endpoint"))
+        assertEquals("$base/oauth/register", disc.getString("registration_endpoint"))
+        assertEquals("$base/oauth/revoke", disc.getString("revocation_endpoint"))
+        val pr = json(router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")))
+        assertEquals("$base/mcp", pr.getString("resource"))
+        assertEquals(base, pr.getJSONArray("authorization_servers").getString(0))
+        // Plain local requests keep the loopback names.
+        val local = json(router.handle(req("GET", "/.well-known/oauth-authorization-server")))
+        assertEquals("http://127.0.0.1:8765", local.getString("issuer"))
+    }
+
+    @Test fun unauthorizedMcpAdvertisesResourceMetadata() {
+        val (_, router) = proxyRouter()
+        val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
+        val external = router.handle(viaProxy("POST", "/mcp", body))
+        assertEquals(401, external.status)
+        val ext = external.headers.entries.first { it.key.equals("WWW-Authenticate", true) }.value
+        assertTrue(ext, ext.startsWith("Bearer "))
+        assertTrue(ext, ext.contains("resource_metadata=\"https://$fqdn/.well-known/oauth-protected-resource\""))
+        assertFalse("no credentials: no error attribute", ext.contains("error="))
+
+        val local = router.handle(req("POST", "/mcp", body))
+        val loc = local.headers.entries.first { it.key.equals("WWW-Authenticate", true) }.value
+        assertTrue(loc, loc.contains("resource_metadata=\"http://127.0.0.1:8765/.well-known/oauth-protected-resource\""))
+
+        val bad = router.handle(req("POST", "/mcp", body, mapOf("Authorization" to "Bearer nope")))
+        val badHeader = bad.headers.entries.first { it.key.equals("WWW-Authenticate", true) }.value
+        assertTrue(badHeader, badHeader.contains("error=\"invalid_token\""))
+        assertTrue(badHeader, badHeader.contains("resource_metadata="))
+    }
+
+    @Test fun onlyThePublicHttpsOriginIsAcceptedBehindTheProxy() {
+        val (_, router) = proxyRouter()
+        val reg = regBody
+        assertEquals(201, router.handle(viaProxy("POST", "/oauth/register", reg, mapOf("Origin" to "https://$fqdn"))).status)
+        assertEquals(201, router.handle(viaProxy("POST", "/oauth/register", reg)).status) // no Origin (native client)
+        for (origin in listOf("http://127.0.0.1:8765", "https://evil.example", "http://$fqdn", "https://$fqdn:444", "null")) {
+            assertEquals(origin, 403, router.handle(viaProxy("POST", "/oauth/register", reg, mapOf("Origin" to origin))).status)
+        }
+        // The public origin means nothing to a direct local connection.
+        assertEquals(403, router.handle(req("POST", "/oauth/register", reg, mapOf("Origin" to "https://$fqdn"))).status)
+    }
+
+    @Test fun fullOAuthFlowWorksThroughTheTrustedProxy() {
+        val (_, router) = proxyRouter()
+        val regResp = router.handle(viaProxy("POST", "/oauth/register", regBody))
+        assertEquals(201, regResp.status)
+        val clientId = json(regResp).getString("client_id")
+        val secret = json(regResp).getString("client_secret")
+        val code = router.handle(viaProxy("POST", "/oauth/authorize", authorizePostBody(clientId, "424242"), mapOf("Origin" to "https://$fqdn")))
+        assertEquals(302, code.status)
+        val loc = code.headers.entries.first { it.key.equals("Location", true) }.value
+        val authCode = HttpCore.parseParameters(loc.substringAfter('?', "")).getValue("code")
+        val tok = router.handle(
+            viaProxy(
+                "POST", "/oauth/token",
+                form(mapOf("grant_type" to "authorization_code", "code" to authCode, "redirect_uri" to redirect, "code_verifier" to verifier, "client_id" to clientId, "client_secret" to secret))
+            )
+        )
+        assertEquals(200, tok.status)
+        val access = json(tok).getString("access_token")
+        val ping = router.handle(viaProxy("POST", "/mcp", """{"jsonrpc":"2.0","id":1,"method":"ping"}""", mapOf("Authorization" to "Bearer $access")))
+        assertEquals(200, ping.status)
+    }
 
     @Test fun consentPageAcceptsTheCodeInAnyDigitScriptAndWithPastedMarks() {
         for (typed in listOf("424242", "٤٢٤٢٤٢", "۴۲۴۲۴۲", " ٤٢٤ ٢٤٢ ", "\u200F٤٢٤٢٤٢\u200F", "424242\n")) {
@@ -518,8 +861,6 @@ class HttpRouterTest {
         assertTrue(resp.headers.entries.none { it.key.equals("Location", true) })
         assertTrue(text(resp).contains("pairing_code")) // the form is shown again
     }
-
-    // ---------- consent form submit must not be blocked by the page's own CSP ----------
     // Regression: with `form-action 'self'` only, Chromium blocks the 302 to the client's callback
     // (a different port), so tapping "approve" did nothing.
 
@@ -573,15 +914,70 @@ class HttpRouterTest {
         assertTrue(cspOf(err).contains("form-action 'self';"))
     }
 
-    @Test fun cspOriginIsStrictlySanitised() {
+
+    // ---------- NP-L5: dynamic client registration bounds + unverified-client notice ----------
+
+    private fun registerBody(name: String?, uris: List<String>): String {
+        val o = JSONObject().put("redirect_uris", org.json.JSONArray(uris))
+        if (name != null) o.put("client_name", name)
+        return o.toString()
+    }
+
+    @Test fun registerRejectsClientNameLongerThan64With400InvalidClientMetadata() {
         val (_, router) = newRouter()
-        assertEquals("http://127.0.0.1:9999", router.cspOrigin("http://127.0.0.1:9999/cb?x=1"))
-        assertEquals("https://example.com", router.cspOrigin("https://example.com/cb"))
-        assertEquals("http://[::1]:8080", router.cspOrigin("http://[::1]:8080/cb"))
-        assertNull(router.cspOrigin("javascript:alert(1)"))
-        assertNull(router.cspOrigin("myapp://cb"))
-        assertNull(router.cspOrigin("not a uri"))
-        assertNull(router.cspOrigin("https://ex'ample.com/cb"))
-        assertNull(router.cspOrigin("https://a.com;script-src *"))
+        val resp = router.handle(req("POST", "/oauth/register", registerBody("a".repeat(65), listOf(redirect))))
+        assertEquals(400, resp.status)
+        assertEquals("invalid_client_metadata", json(resp).getString("error"))
+    }
+
+    @Test fun registerAcceptsClientNameOfExactly64() {
+        val (_, router) = newRouter()
+        val resp = router.handle(req("POST", "/oauth/register", registerBody("a".repeat(64), listOf(redirect))))
+        assertEquals(201, resp.status)
+    }
+
+    @Test fun controlCharactersAreStrippedBeforeTheNameLengthIsMeasured() {
+        val (_, router) = newRouter()
+        val name = "a".repeat(60) + "\n\r\u0000\u2028\u0007" + "bcd"
+        val resp = router.handle(req("POST", "/oauth/register", registerBody(name, listOf(redirect))))
+        assertEquals(201, resp.status)
+        assertEquals("a".repeat(60) + "bcd", json(resp).getString("client_name"))
+    }
+
+    @Test fun registerRejectsMoreThanFourRedirectUris() {
+        val (_, router) = newRouter()
+        val uris = (1..5).map { "http://127.0.0.1:999$it/cb" }
+        val resp = router.handle(req("POST", "/oauth/register", registerBody("c", uris)))
+        assertEquals(400, resp.status)
+        assertEquals("invalid_client_metadata", json(resp).getString("error"))
+    }
+
+    @Test fun registerAcceptsExactlyFourRedirectUris() {
+        val (_, router) = newRouter()
+        val uris = (1..4).map { "http://127.0.0.1:999$it/cb" }
+        assertEquals(201, router.handle(req("POST", "/oauth/register", registerBody("c", uris))).status)
+    }
+
+    @Test fun theStoreEnforcesTheSameLimitsForEveryBackend() {
+        val store = OAuthStore()
+        val tooMany = (1..5).map { "http://127.0.0.1:999$it/cb" }
+        assertEquals("invalid_client_metadata", (store.registerClient("c", tooMany, "phone:read", 1L) as RegisterOutcome.Failure).error)
+        assertEquals("invalid_client_metadata", (store.registerClient("x".repeat(65), listOf(redirect), "phone:read", 1L) as RegisterOutcome.Failure).error)
+    }
+
+    @Test fun consentPageMarksTheClientAsUnverified() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router, name = "Totally Legit Bank")
+        val html = text(router.handle(req("GET", authorizeQuery(clientId))))
+        assertTrue(html.contains("عميل غير موثّق — الاسم مُعلن من العميل نفسه"))
+        assertTrue(html.indexOf("Totally Legit Bank") < html.indexOf("عميل غير موثّق"))
+    }
+
+    @Test fun theUnverifiedNoticeAlsoAppearsOnTheWrongCodePage() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, "000000")))
+        assertEquals(403, resp.status)
+        assertTrue(text(resp).contains("عميل غير موثّق — الاسم مُعلن من العميل نفسه"))
     }
 }

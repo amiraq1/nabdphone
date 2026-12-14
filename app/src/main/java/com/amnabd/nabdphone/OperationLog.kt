@@ -4,20 +4,78 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Append-only operation log; NEVER stores screen content. Capped size. */
-object OperationLog {
-    private const val KEY = "op_log"
-    private const val MAX = 200
+/**
+ * Pure (JVM-testable) log format. Every field is cut and stripped of control characters before it
+ * is stored, and the serialized log never exceeds [MAX_BYTES] (oldest entries are dropped first).
+ * Callers can pass attacker-controlled strings (tool names from tools/call), so nothing is trusted.
+ */
+object OperationLogFormat {
+    const val MAX_TOOL = 64
+    const val MAX_CLIENT = 64
+    const val MAX_RESULT = 128
+    const val MAX_ENTRIES = 200
+    const val MAX_BYTES = 32 * 1024
 
-    @Synchronized fun append(ctx: Context, tool: String, clientId: String, result: String) {
-        val arr = get(ctx)
-        arr.put(JSONObject().put("tool", tool).put("client", clientId).put("result", result).put("ts", System.currentTimeMillis()))
-        while (arr.length() > MAX) arr.remove(0)
-        Prefs.prefs(ctx).edit().putString(KEY, arr.toString()).apply()
+    /** Removes control characters (including line/paragraph separators) and cuts to [max] chars on a code point boundary. */
+    fun clean(raw: String?, max: Int): String {
+        if (raw.isNullOrEmpty()) return ""
+        val sb = StringBuilder(minOf(raw.length, max))
+        var i = 0
+        while (i < raw.length && sb.length < max) {
+            val cp = raw.codePointAt(i)
+            val n = Character.charCount(cp)
+            i += n
+            val type = Character.getType(cp)
+            if (Character.isISOControl(cp) || type == Character.CONTROL.toInt() || type == Character.LINE_SEPARATOR.toInt() ||
+                type == Character.PARAGRAPH_SEPARATOR.toInt() || type == Character.FORMAT.toInt()
+            ) continue
+            if (sb.length + n > max) break
+            sb.appendCodePoint(cp)
+        }
+        return sb.toString()
     }
 
-    fun get(ctx: Context): JSONArray {
-        val s = Prefs.prefs(ctx).getString(KEY, "[]").orEmpty()
-        return try { JSONArray(s) } catch (e: Exception) { JSONArray() }
+    fun entry(tool: String?, clientId: String?, result: String?, ts: Long): JSONObject =
+        JSONObject()
+            .put("tool", clean(tool, MAX_TOOL))
+            .put("client", clean(clientId, MAX_CLIENT))
+            .put("result", clean(result, MAX_RESULT))
+            .put("ts", ts)
+
+    fun parse(serialized: String?): JSONArray =
+        try { JSONArray(serialized ?: "[]") } catch (e: Exception) { JSONArray() }
+
+    /** Appends one cleaned entry to [existing], then applies the entry cap and the byte budget. */
+    fun append(existing: JSONArray, tool: String?, clientId: String?, result: String?, ts: Long): JSONArray {
+        existing.put(entry(tool, clientId, result, ts))
+        while (existing.length() > MAX_ENTRIES) existing.remove(0)
+        // Entries are bounded (~300 bytes), so removing from the front until the budget fits is cheap.
+        while (existing.length() > 0 && existing.toString().toByteArray(Charsets.UTF_8).size > MAX_BYTES) existing.remove(0)
+        return existing
+    }
+}
+
+/**
+ * Append-only operation log; NEVER stores screen content. Kept in its own preferences file so
+ * log writes never touch (or fire change listeners on) the policy preferences in [Prefs].
+ */
+object OperationLog {
+    const val FILE = "nabdphone_oplog"
+    private const val KEY = "op_log"
+
+    private fun store(ctx: Context) = ctx.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    @Synchronized fun append(ctx: Context, tool: String, clientId: String, result: String) {
+        dropLegacy(ctx)
+        val arr = OperationLogFormat.append(get(ctx), tool, clientId, result, System.currentTimeMillis())
+        store(ctx).edit().putString(KEY, arr.toString()).apply()
+    }
+
+    fun get(ctx: Context): JSONArray = OperationLogFormat.parse(store(ctx).getString(KEY, "[]"))
+
+    /** The log used to live in the main preferences; remove that copy once (it could be large). */
+    private fun dropLegacy(ctx: Context) {
+        val main = Prefs.prefs(ctx)
+        if (main.contains(KEY)) main.edit().remove(KEY).apply()
     }
 }

@@ -2,106 +2,209 @@ package com.amnabd.nabdphone
 
 import android.content.Context
 import org.json.JSONObject
+import java.io.InputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketTimeoutException
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionHandler
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ThreadFactory
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * Loopback-only HTTP server on 127.0.0.1:8765.
+ * Loopback-only HTTP server on 127.0.0.1:8765. It is also the upstream of the Tailscale helper,
+ * which is why it now enforces resource limits:
  *
- * JUSTIFICATION for plain ServerSocket over NanoHTTPD: no extra dependency, the
- * request/response surface here is small (bounded headers/body, one request per
- * connection), and parsing/routing live in pure, unit-tested HttpCore/HttpRouter.
- * Binding 127.0.0.1 only means nothing is reachable off-device; the INTERNET
- * permission is required by Android for any socket server, even loopback, and is
- * not used for external calls in this phase (see AndroidManifest).
+ * - a fixed worker pool with a short queue; when both are full the connection gets `503`
+ *   instead of a new thread (no unbounded thread growth);
+ * - a total deadline for reading a request (not only a per-read timeout), so a client sending one
+ *   byte per second (Slowloris) is cut off;
+ * - a hard cap on connection lifetime, which also bounds a client that never reads its response.
  *
  * Endpoints: POST /mcp (MCP JSON-RPC, bearer auth), /.well-known discovery,
  * /oauth/register, /oauth/authorize (consent page), /oauth/token, /oauth/revoke.
+ *
+ * State: [running] is derived from the real ServerSocket (bound and open); a failed bind is
+ * reported as not running, with the reason in [lastError].
  */
 object LocalServer {
     const val PORT = 8765
     const val BASE_URL = HttpRouter.BASE_URL
     const val MCP_URL = HttpRouter.MCP_URL
 
+    data class Config(
+        val maxThreads: Int = 8,
+        val queueSize: Int = 16,
+        /** Total time allowed to receive one complete request. */
+        val requestDeadlineMs: Long = 10_000,
+        /** Longest a connection may live, including producing and writing the response. */
+        val connectionMaxMs: Long = 60_000
+    )
+
+    sealed interface StartResult {
+        object Started : StartResult
+        data class Failed(val reason: String) : StartResult
+    }
+
     @Volatile
-    var running = false
+    private var serverSocket: ServerSocket? = null
+
+    private var executor: ThreadPoolExecutor? = null
+    private var watchdog: ScheduledExecutorService? = null
 
     @Volatile
     var lastError: String? = null
         private set
 
-    @Volatile
-    private var stopping = false
+    val running: Boolean
+        get() = serverSocket?.let { it.isBound && !it.isClosed } == true
 
-    @Volatile
-    private var serverSocket: ServerSocket? = null
+    /** Binds synchronously; call from a worker thread, not the main thread. */
+    fun start(ctx: Context): StartResult {
+        val appCtx = ctx.applicationContext
+        val router = HttpRouter(
+            AndroidBridgeBackend(appCtx),
+            proxySecret = { ProxySecret.value() },
+            trustedHost = { TunnelSupervisor.readyHost() }
+        )
+        return startWith(router)
+    }
 
-    @Volatile
-    private var router: HttpRouter? = null
-
+    /** Context-free entry point (used by tests): binds 127.0.0.1:[port] and starts accepting. */
     @Synchronized
-    fun start(ctx: Context) {
-        if (running) return
-        val activeRouter = HttpRouter(AndroidBridgeBackend(ctx.applicationContext))
-        router = activeRouter
-        stopping = false
+    fun startWith(router: HttpRouter, port: Int = PORT, config: Config = Config()): StartResult {
+        if (running) return StartResult.Started
         lastError = null
-        thread {
+        val socket = ServerSocket()
+        try {
+            socket.bind(InetSocketAddress(InetAddress.getByName("127.0.0.1"), port), 50)
+        } catch (e: Exception) {
             try {
-                val socket = ServerSocket(PORT, 50, InetAddress.getByName("127.0.0.1"))
-                serverSocket = socket
-                running = true
-                acceptLoop(socket, activeRouter) { running }
-            } catch (e: Exception) {
-                if (!stopping) {
-                    lastError = "فشل بدء الخادم (المنفذ مستخدم غالبًا): ${e.javaClass.simpleName}"
-                }
-            } finally {
-                running = false
+                socket.close()
+            } catch (_: Exception) {
             }
+            serverSocket = null
+            val reason = "تعذّر ربط 127.0.0.1:$port (المنفذ مشغول بتطبيق آخر أو الربط مرفوض): ${e.javaClass.simpleName}"
+            lastError = reason
+            return StartResult.Failed(reason)
         }
+        val factory = ThreadFactory { r -> Thread(r, "nabd-worker").apply { isDaemon = true } }
+        val pool = ThreadPoolExecutor(
+            config.maxThreads, config.maxThreads, 30, TimeUnit.SECONDS,
+            ArrayBlockingQueue(config.queueSize), factory,
+            RejectedExecutionHandler { task, _ -> (task as? ClientTask)?.rejectBusy() }
+        )
+        pool.allowCoreThreadTimeOut(true)
+        executor = pool
+        watchdog = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nabd-watchdog").apply { isDaemon = true } }
+        serverSocket = socket
+        thread(name = "nabd-accept") { acceptLoop(socket, router, pool, config) }
+        return StartResult.Started
     }
 
     @Synchronized
     fun stop() {
-        stopping = true
-        running = false
+        val socket = serverSocket
+        serverSocket = null
         try {
-            serverSocket?.close()
+            socket?.close()
         } catch (_: Exception) {
         }
-        serverSocket = null
-        router = null
+        executor?.shutdownNow()
+        executor = null
+        watchdog?.shutdownNow()
+        watchdog = null
     }
 
-    /** One thread per connection: an idle or keep-alive connection can never hold up another one. */
-    internal fun acceptLoop(socket: ServerSocket, activeRouter: HttpRouter, isRunning: () -> Boolean = { true }) {
-        while (isRunning() && !socket.isClosed) {
-            val client = socket.accept()
-            thread { handleClient(client, activeRouter) }
+    private fun acceptLoop(socket: ServerSocket, router: HttpRouter, pool: ThreadPoolExecutor, config: Config) {
+        try {
+            while (!socket.isClosed) {
+                val client = socket.accept()
+                val limit = synchronized(this) { watchdog }
+                pool.execute(ClientTask(client, router, config, limit))
+            }
+        } catch (e: Exception) {
+            // A deliberate stop() clears serverSocket first, so only unexpected failures are recorded.
+            if (serverSocket === socket) {
+                lastError = "توقف الخادم بشكل غير متوقع: ${e.javaClass.simpleName}"
+            }
+        } finally {
+            try {
+                socket.close()
+            } catch (_: Exception) {
+            }
+            synchronized(this) {
+                if (serverSocket === socket) serverSocket = null
+            }
         }
     }
 
-    internal fun handleClient(client: Socket, activeRouter: HttpRouter) {
-        try {
-            client.use { c ->
-                c.soTimeout = 30_000
-                c.tcpNoDelay = true
-                val input = c.getInputStream()
-                val output = c.getOutputStream()
+    private class ClientTask(
+        private val client: Socket,
+        private val router: HttpRouter,
+        private val config: Config,
+        private val watchdog: ScheduledExecutorService?
+    ) : Runnable {
+
+        fun rejectBusy() {
+            try {
+                client.use { c ->
+                    c.soTimeout = 1_000
+                    val body = "{\"error\":\"temporarily_unavailable\",\"error_description\":\"server busy\"}"
+                    c.getOutputStream().write(
+                        ("HTTP/1.1 503 Service Unavailable\r\nRetry-After: 1\r\nContent-Type: application/json\r\n" +
+                            "Content-Length: ${body.length}\r\nConnection: close\r\n\r\n$body").toByteArray()
+                    )
+                    c.getOutputStream().flush()
+                }
+            } catch (_: Exception) {
+            }
+        }
+
+        override fun run() {
+            var cut: ScheduledFuture<*>? = null
+            try {
+                // Hard lifetime cap: closing the socket also unblocks a stuck write.
+                cut = try {
+                    watchdog?.schedule({ try { client.close() } catch (_: Exception) {} }, config.connectionMaxMs, TimeUnit.MILLISECONDS)
+                } catch (_: Exception) {
+                    null
+                }
+                handle()
+            } finally {
+                cut?.cancel(false)
+                try {
+                    client.close()
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        private fun handle() {
+            try {
+                client.tcpNoDelay = true
+                val output = client.getOutputStream()
+                val input = DeadlineInputStream(client, client.getInputStream(), config.requestDeadlineMs)
+                // Throwable, not Exception: an OutOfMemoryError from one hostile request must close
+                // that connection only and must never take the process (and the bridge) down.
                 val request = try {
                     HttpParser.readRequest(input) {
                         output.write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray(Charsets.UTF_8))
                         output.flush()
                     }
-                } catch (e: Exception) {
+                } catch (e: Throwable) {
                     null
                 } ?: return
                 val response = try {
-                    activeRouter.handle(request)
-                } catch (e: Exception) {
+                    router.handle(request)
+                } catch (e: Throwable) {
                     HttpResponse.json(
                         500,
                         JSONObject().put("error", "internal_error").put("error_description", "internal error")
@@ -112,9 +215,42 @@ object LocalServer {
                     output.flush()
                 } catch (_: Exception) {
                 }
+            } catch (_: Exception) {
+                // Client went away mid-request; nothing to log (no screen content involved).
             }
-        } catch (_: Exception) {
-            // Client went away mid-request; nothing to log (no screen content involved).
+        }
+    }
+
+    /**
+     * Enforces one overall deadline for reading the request: before every read the socket timeout
+     * is set to the time left (at most 10 s per read), and once the deadline has passed the read fails.
+     */
+    private class DeadlineInputStream(
+        private val socket: Socket,
+        private val inner: InputStream,
+        totalMs: Long
+    ) : InputStream() {
+        private val deadlineNs = System.nanoTime() + totalMs * 1_000_000
+        private var lastSetMs = -1L
+
+        private fun arm() {
+            val leftMs = (deadlineNs - System.nanoTime()) / 1_000_000
+            if (leftMs <= 0) throw SocketTimeoutException("request deadline exceeded")
+            val want = minOf(leftMs, 10_000L)
+            if (lastSetMs < 0 || kotlin.math.abs(want - lastSetMs) > 250 || want < 250) {
+                socket.soTimeout = want.toInt().coerceAtLeast(1)
+                lastSetMs = want
+            }
+        }
+
+        override fun read(): Int {
+            arm()
+            return inner.read()
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            arm()
+            return inner.read(b, off, len)
         }
     }
 }

@@ -4,6 +4,8 @@
     <!-- INTERNET is required for the loopback-only (127.0.0.1) local server on Android;
          the server binds loopback only and makes no external network calls in Phase 2. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Normal permission (no prompt): lets the tunnel helper read the active network's DNS servers. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -11,6 +13,7 @@
 
     <application
         android:allowBackup="false"
+        android:extractNativeLibs="true"
         android:usesCleartextTraffic="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:icon="@drawable/ic_launcher"

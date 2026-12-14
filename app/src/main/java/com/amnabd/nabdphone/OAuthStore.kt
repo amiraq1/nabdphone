@@ -20,7 +20,9 @@ data class ClientRecord(
     val redirectUris: List<String>,
     val scope: String,
     val secretHash: String?,
-    val createdAtMs: Long
+    val createdAtMs: Long,
+    /** False until the client completes one authorization-code exchange; unactivated clients are pruned. */
+    val activated: Boolean = true
 )
 
 data class TokenRecord(
@@ -34,6 +36,8 @@ data class TokenRecord(
     val revoked: Boolean = false,
     val replacedByHash: String? = null
 )
+
+data class ConsumedCode(val codeHash: String, val familyId: String, val expiresAtMs: Long)
 
 data class CodeRecord(
     val codeHash: String,
@@ -77,12 +81,48 @@ sealed interface PairingCheck {
     object Ok : PairingCheck
     object Invalid : PairingCheck
 
+    /** No active code: it expired, was already used, or was invalidated by Revoke All. */
+    object Expired : PairingCheck
     /** There is no readable pairing code (never generated, or it could not be decrypted). */
     object Unavailable : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 
-data class ToolOutcome(val isError: Boolean, val text: String, val logResult: String)
+/** Bounds on dynamic client registration data (RFC 7591 metadata is attacker-supplied and shown on the consent page). */
+object ClientMetadataLimits {
+    const val MAX_NAME = 64
+    const val MAX_REDIRECT_URIS = 4
+
+    /** Drops control characters (including line and paragraph separators) and surrounding whitespace. */
+    fun cleanName(raw: String?): String {
+        if (raw == null) return ""
+        val sb = StringBuilder(minOf(raw.length, MAX_NAME + 1))
+        for (c in raw) {
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') continue
+            sb.append(c)
+            if (sb.length > 100_000) break
+        }
+        return sb.toString().trim()
+    }
+
+    /** Returns an error description when the metadata is over a limit, else null. */
+    fun violation(cleanedName: String, redirectUriCount: Int): String? = when {
+        cleanedName.length > MAX_NAME -> "client_name must be at most $MAX_NAME characters"
+        redirectUriCount > MAX_REDIRECT_URIS -> "at most $MAX_REDIRECT_URIS redirect_uris are allowed"
+        else -> null
+    }
+}
+
+/**
+ * Result of one tool call. [imageJpegBase64] is set only for a successful screenshot; it is returned to
+ * the client as MCP image content (image/jpeg) and never as text. Refusals and failures carry no image.
+ */
+data class ToolOutcome(
+    val isError: Boolean,
+    val text: String,
+    val logResult: String,
+    val imageJpegBase64: String? = null
+)
 
 /** Auth surface the HTTP router needs. Implemented by OAuthStore (in-memory) and
  * by PersistentOAuthStore (SharedPreferences-backed) on Android. */
@@ -111,6 +151,9 @@ interface OAuthPort {
 /** Everything the HTTP/MCP router needs from the host application. */
 interface BridgeBackend : OAuthPort {
     fun checkPairingCode(code: String, nowMs: Long): PairingCheck
+
+    /** True only while the user-opened pairing window is open (and not paused). */
+    fun isPairingWindowOpen(nowMs: Long): Boolean
     fun isPaused(): Boolean
     fun callTool(name: String, arguments: JSONObject?): ToolOutcome
     fun logOperation(tool: String, clientId: String, result: String)
@@ -119,10 +162,12 @@ interface BridgeBackend : OAuthPort {
 class OAuthStore private constructor(
     private val clients: MutableMap<String, ClientRecord>,
     private val tokens: MutableMap<String, TokenRecord>,
-    private val codes: MutableMap<String, CodeRecord>
+    private val codes: MutableMap<String, CodeRecord>,
+    /** Hashes of authorization codes that were successfully exchanged, with the token family they produced. */
+    private val consumed: MutableMap<String, ConsumedCode> = linkedMapOf()
 ) : OAuthPort {
 
-    constructor() : this(linkedMapOf(), linkedMapOf(), linkedMapOf())
+    constructor() : this(linkedMapOf(), linkedMapOf(), linkedMapOf(), linkedMapOf())
 
     private val random = SecureRandom()
 
@@ -135,8 +180,16 @@ class OAuthStore private constructor(
     private fun pruneExpired(nowMs: Long) {
         val codeIt = codes.values.iterator()
         while (codeIt.hasNext()) if (nowMs >= codeIt.next().expiresAtMs) codeIt.remove()
+        val consumedIt = consumed.values.iterator()
+        while (consumedIt.hasNext()) if (nowMs >= consumedIt.next().expiresAtMs) consumedIt.remove()
         val tokenIt = tokens.values.iterator()
         while (tokenIt.hasNext()) if (nowMs >= tokenIt.next().expiresAtMs) tokenIt.remove()
+        // Dynamic registrations that never completed authorization must not hold a slot forever.
+        val clientIt = clients.values.iterator()
+        while (clientIt.hasNext()) {
+            val c = clientIt.next()
+            if (!c.activated && nowMs - c.createdAtMs >= UNACTIVATED_CLIENT_TTL_MS) clientIt.remove()
+        }
     }
 
     private fun verifyClientSecret(clientId: String, secret: String?): Boolean {
@@ -176,6 +229,10 @@ class OAuthStore private constructor(
         if (clients.size >= MAX_CLIENTS) {
             return RegisterOutcome.Failure("invalid_client_metadata", "client limit reached")
         }
+        val cleanName = ClientMetadataLimits.cleanName(name)
+        ClientMetadataLimits.violation(cleanName, redirectUris.size)?.let {
+            return RegisterOutcome.Failure("invalid_client_metadata", it)
+        }
         if (redirectUris.isEmpty()) {
             return RegisterOutcome.Failure("invalid_redirect_uri", "redirect_uris must not be empty")
         }
@@ -192,11 +249,12 @@ class OAuthStore private constructor(
         val secret = randomToken()
         val client = ClientRecord(
             clientId = UUID.randomUUID().toString(),
-            name = name?.trim()?.ifBlank { null } ?: "MCP client",
+            name = cleanName.ifBlank { "MCP client" },
             redirectUris = redirectUris.distinct(),
             scope = effective.joinToString(" "),
             secretHash = TokenHash.sha256Hex(secret),
-            createdAtMs = nowMs
+            createdAtMs = nowMs,
+            activated = false
         )
         clients[client.clientId] = client
         return RegisterOutcome.Success(client, secret)
@@ -238,6 +296,13 @@ class OAuthStore private constructor(
         pruneExpired(nowMs)
         if (code.isBlank()) return TokenOutcome.Failure("invalid_request", "code is required")
         val hash = TokenHash.sha256Hex(code)
+        // RFC 6749 4.1.2: a code that was already redeemed successfully is a replay. Revoke every token
+        // issued from it (the whole family) and refuse. This is checked before the (short-lived) code
+        // table because that entry is gone after the exchange.
+        consumed[hash]?.let { prior ->
+            revokeFamily(prior.familyId)
+            return TokenOutcome.Failure("invalid_grant", "code already used")
+        }
         val rec = codes[hash] ?: return TokenOutcome.Failure("invalid_grant", "code not found or expired")
         // Consume on any exchange attempt so a leaked/guessed code cannot be retried.
         codes[hash] = rec.copy(used = true)
@@ -254,7 +319,11 @@ class OAuthStore private constructor(
         if (!Pkce.verify(codeVerifier, rec.codeChallenge)) {
             return TokenOutcome.Failure("invalid_grant", "PKCE verification failed")
         }
-        val (access, refresh, _) = issueTokenPair(rec.clientId, rec.scope, UUID.randomUUID().toString(), nowMs)
+        clients[client.clientId] = client.copy(activated = true)
+        val familyId = UUID.randomUUID().toString()
+        val (access, refresh, _) = issueTokenPair(rec.clientId, rec.scope, familyId, nowMs)
+        consumed[hash] = ConsumedCode(hash, familyId, nowMs + CONSUMED_CODE_TTL_MS)
+        while (consumed.size > MAX_CONSUMED) consumed.remove(consumed.keys.first())
         return TokenOutcome.Success(
             accessToken = access, refreshToken = refresh, clientId = client.clientId,
             scope = rec.scope, expiresInSeconds = TokenExpiry.ACCESS_TTL_MS / 1000
@@ -317,6 +386,7 @@ class OAuthStore private constructor(
         clients.clear()
         tokens.clear()
         codes.clear()
+        consumed.clear()
     }
 
     @Synchronized
@@ -344,6 +414,7 @@ class OAuthStore private constructor(
                 .put("redirect_uris", JSONArray().apply { c.redirectUris.forEach { put(it) } })
                 .put("scope", c.scope)
                 .put("created_at_ms", c.createdAtMs)
+                .put("activated", c.activated)
             c.secretHash?.let { o.put("secret_hash", it) }
             clientArr.put(o)
         }
@@ -375,13 +446,21 @@ class OAuthStore private constructor(
                     .put("used", code.used)
             )
         }
-        return root.put("clients", clientArr).put("tokens", tokenArr).put("codes", codeArr).toString()
+        val consumedArr = JSONArray()
+        for (c in consumed.values) {
+            consumedArr.put(JSONObject().put("code_hash", c.codeHash).put("family_id", c.familyId).put("expires_at_ms", c.expiresAtMs))
+        }
+        return root.put("clients", clientArr).put("tokens", tokenArr).put("codes", codeArr).put("consumed_codes", consumedArr).toString()
     }
 
     companion object {
         const val CODE_TTL_MS = 5 * 60 * 1000L
         const val REFRESH_TTL_MS = 30L * 24 * 60 * 60 * 1000L
+        /** A redeemed code stays recognisable as long as the refresh token of its family can live. */
+        const val CONSUMED_CODE_TTL_MS = REFRESH_TTL_MS
+        const val MAX_CONSUMED = 1024
         const val MAX_CLIENTS = 64
+        const val UNACTIVATED_CLIENT_TTL_MS = 15 * 60 * 1000L
         const val MAX_SERIALIZED = 4_000_000
         private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "::1", "[::1]")
 
@@ -400,6 +479,25 @@ class OAuthStore private constructor(
                 val scheme = u.scheme ?: return false
                 if (!scheme.matches(Regex("[a-zA-Z][a-zA-Z0-9+.-]*"))) return false
                 val host = u.host ?: return false
+                // java.net.URI accepts any digit run as a port (e.g. 99999) and reports -1 on overflow,
+                // so validate the raw authority text: an explicit port must be 1..65535.
+                val authority = u.rawAuthority ?: return false
+                val portText: String? = if (authority.startsWith("[")) {
+                    val rest = authority.substringAfter(']')
+                    when {
+                        rest.isEmpty() -> null
+                        rest.startsWith(":") -> rest.substring(1)
+                        else -> return false
+                    }
+                } else if (authority.contains(':')) {
+                    authority.substringAfterLast(':')
+                } else {
+                    null
+                }
+                if (portText != null) {
+                    if (!portText.matches(Regex("[0-9]{1,5}"))) return false
+                    if (portText.toInt() !in 1..65535) return false
+                }
                 // Only https, or http bound to a loopback host (RFC 8252 native-app redirects).
                 when (scheme.lowercase()) {
                     "https" -> host.isNotBlank()
@@ -432,7 +530,8 @@ class OAuthStore private constructor(
                         redirectUris = uris,
                         scope = o.optString("scope", Scope.READ),
                         secretHash = o.optString("secret_hash", "").takeIf { it.isNotBlank() },
-                        createdAtMs = o.optLong("created_at_ms", 0L)
+                        createdAtMs = o.optLong("created_at_ms", 0L),
+                        activated = o.optBoolean("activated", true)
                     )
                 }
                 val tokens = linkedMapOf<String, TokenRecord>()
@@ -470,7 +569,16 @@ class OAuthStore private constructor(
                         used = o.optBoolean("used", false)
                     )
                 }
-                OAuthStore(clients, tokens, codes)
+                val consumed = linkedMapOf<String, ConsumedCode>()
+                val consumedArr = root.optJSONArray("consumed_codes") ?: JSONArray()
+                for (i in 0 until consumedArr.length()) {
+                    val o = consumedArr.optJSONObject(i) ?: continue
+                    val hash = o.optString("code_hash")
+                    val family = o.optString("family_id")
+                    if (hash.isBlank() || family.isBlank()) continue
+                    consumed[hash] = ConsumedCode(hash, family, o.optLong("expires_at_ms", 0L))
+                }
+                OAuthStore(clients, tokens, codes, consumed)
             } catch (e: Exception) {
                 OAuthStore()
             }

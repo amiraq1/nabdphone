@@ -17,7 +17,11 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Install Android SDK 36
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: funnel-daemon/go.mod
+          cache-dependency-path: funnel-daemon/go.sum
+      - name: Install Android SDK 36 and NDK 27.2
         run: |
           TOOLS_BIN="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin"
           if [ ! -x "$TOOLS_BIN/sdkmanager" ]; then
@@ -25,9 +29,21 @@ jobs:
           fi
           export PATH="$TOOLS_BIN:$PATH"
           yes | sdkmanager --licenses > /dev/null
-          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;27.2.12479018"
+      - name: Build tsfunnel helper (arm64-v8a)
+        env:
+          ABIS: arm64-v8a
+        run: scripts/build-tsfunnel.sh
       - name: Unit tests, lint and debug APK
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug
+      - name: Verify debug APK ships the tsfunnel library
+        run: |
+          APK=app/build/outputs/apk/debug/app-debug.apk
+          if ! unzip -l "$APK" | grep -Fq 'lib/arm64-v8a/libnabdfunnel.so'; then
+            echo "::error::$APK does not contain lib/arm64-v8a/libnabdfunnel.so"
+            exit 1
+          fi
+          unzip -l "$APK" | grep -F 'lib/arm64-v8a/libnabdfunnel.so'
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nabdphone-debug

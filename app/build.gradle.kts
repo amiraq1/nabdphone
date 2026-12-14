@@ -3,13 +3,13 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-fun releaseEnv(name: String): String? =
-    System.getenv(name)?.trim()?.takeIf { it.isNotEmpty() }
+fun releaseEnv(name: String, trim: Boolean = true): String? =
+    System.getenv(name)?.let { if (trim) it.trim() else it }?.takeIf { it.isNotEmpty() }
 
 val releaseKeystoreFile = releaseEnv("RELEASE_KEYSTORE_PATH")?.let { file(it) }?.takeIf { it.isFile }
-val releaseStorePassword = releaseEnv("RELEASE_STORE_PASSWORD")
+val releaseStorePassword = releaseEnv("RELEASE_STORE_PASSWORD", trim = false)
 val releaseKeyAlias = releaseEnv("RELEASE_KEY_ALIAS")
-val releaseKeyPassword = releaseEnv("RELEASE_KEY_PASSWORD")
+val releaseKeyPassword = releaseEnv("RELEASE_KEY_PASSWORD", trim = false)
 val hasReleaseSigning = releaseKeystoreFile != null &&
     releaseStorePassword != null &&
     releaseKeyAlias != null &&

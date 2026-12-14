@@ -6,9 +6,15 @@
         android:orientation="vertical" android:paddingStart="24dp" android:paddingEnd="24dp" android:paddingTop="32dp" android:paddingBottom="32dp">
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/eyebrow" android:textColor="@color/muted" android:textSize="13sp" android:textStyle="bold" />
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/app_name" android:textColor="@color/ink" android:textSize="34sp" android:textStyle="bold" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/intro" android:textColor="@color/muted" android:textSize="15sp" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:id="@+id/statusPill" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="10dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="999dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="32dp" android:orientation="horizontal" android:paddingStart="12dp" android:paddingEnd="14dp" android:paddingTop="6dp" android:paddingBottom="6dp">
+                <View android:id="@+id/statusPillDot" android:layout_width="10dp" android:layout_height="10dp" android:layout_marginEnd="8dp" />
+                <TextView android:id="@+id/statusPillText" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/pill_accessibility_off" android:textColor="@color/ink" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" android:accessibilityLiveRegion="polite" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
+        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/intro" android:textColor="@color/muted" android:textSize="15sp" />
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/status_label" android:textColor="@color/muted" android:textSize="13sp" />
                 <TextView android:id="@+id/statusText" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/status_off" android:textColor="@color/ink" android:textSize="21sp" android:textStyle="bold" android:accessibilityLiveRegion="polite" />
                 <TextView android:id="@+id/statusDetail" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/status_off_detail" android:textColor="@color/muted" android:textSize="14sp" />
@@ -16,8 +22,8 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/bridge_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <TextView android:id="@+id/bridgeState" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/bridge_stopped" android:textColor="@color/ink" android:textSize="16sp" android:textStyle="bold" android:accessibilityLiveRegion="polite" />
                 <TextView android:id="@+id/mcpUrl" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="http://127.0.0.1:8765/mcp" android:textColor="@color/muted" android:textSize="14sp" android:layoutDirection="ltr" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
@@ -33,9 +39,16 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/pairing_code_label" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
-                <TextView android:id="@+id/pairingCode" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="••••••" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" android:layoutDirection="ltr" />
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
+                <LinearLayout android:id="@+id/pairingCodeRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layoutDirection="ltr" android:orientation="horizontal" android:importantForAccessibility="yes" android:contentDescription="@string/pairing_code_hidden_a11y">
+                    <TextView android:id="@+id/pairingDigit0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/pairingDigit1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/pairingDigit2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/pairingDigit3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/pairingDigit4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/pairingDigit5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
+                </LinearLayout>
                 <TextView android:id="@+id/pairingStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/muted" android:textSize="14sp" android:accessibilityLiveRegion="polite" />
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
                     <com.google.android.material.button.MaterialButton android:id="@+id/copyPairingCode" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp" android:text="@string/copy_button" />
@@ -47,8 +60,8 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/remote_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <RadioGroup android:id="@+id/netModeGroup" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
                     <RadioButton android:id="@+id/modeLocal" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/mode_local" android:textColor="@color/ink" />
                     <RadioButton android:id="@+id/modeTailnet" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/mode_tailnet" android:textColor="@color/ink" />
@@ -66,8 +79,8 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/privacy_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/guardSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/guard_title" android:textColor="@color/ink" android:textStyle="bold" />
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/guard_detail" android:textColor="@color/muted" android:textSize="14sp" />
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="18dp" android:layout_marginBottom="12dp" android:background="@color/stroke" />
@@ -80,19 +93,23 @@
         <EditText android:id="@+id/packagesInput" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="72dp" android:layout_marginTop="10dp" android:gravity="top|start" android:inputType="textMultiLine|textNoSuggestions" android:hint="@string/packages_hint" android:importantForAutofill="no" android:layoutDirection="ltr" android:textDirection="ltr" android:textColor="@color/ink" />
         <com.google.android.material.button.MaterialButton android:id="@+id/savePackages" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/save_packages" />
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/access_protection_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/clients_list_label" android:textColor="@color/muted" android:textSize="13sp" android:textStyle="bold" />
                 <LinearLayout android:id="@+id/clientsContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="vertical" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/revokeAllButton" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:minHeight="48dp" android:text="@string/revoke_all_button" />
+                <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp">
+                    <com.google.android.material.button.MaterialButton android:id="@+id/revokeAllButton" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/revoke_all_button" />
+                    <View android:id="@+id/revokeAllProgress" android:layout_width="match_parent" android:layout_height="4dp" android:layout_gravity="bottom" android:background="@color/accent" android:visibility="invisible" />
+                </FrameLayout>
+                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/revoke_hold_hint" android:textColor="@color/muted" android:textSize="12sp" />
                 <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="18dp" android:layout_marginBottom="12dp" android:background="@color/stroke" />
                 <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/controlIndicatorSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/control_indicator_title" android:textColor="@color/ink" android:textStyle="bold" />
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/control_indicator_detail" android:textColor="@color/muted" android:textSize="14sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/control_section_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/controlEnabledSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/control_enabled_title" android:textColor="@color/ink" android:textStyle="bold" />
                 <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/control_enabled_detail" android:textColor="@color/muted" android:textSize="14sp" />
                 <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/approveEachSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:minHeight="48dp" android:text="@string/approve_each_title" android:textColor="@color/ink" android:textStyle="bold" />
@@ -103,8 +120,8 @@
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
         <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/operation_log_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="18dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="20dp">
+        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
                 <TextView android:id="@+id/opsLog" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/no_operations" android:textColor="@color/muted" android:textSize="12sp" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>

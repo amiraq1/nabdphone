@@ -6,6 +6,14 @@ import org.junit.Test
 
 /** NP-M6: bounded, sanitized operation log. */
 class OperationLogTest {
+    @Test fun renderPrintsOneLinePerEntryAndToleratesMissingFields() {
+        val arr = org.json.JSONArray()
+            .put(OperationLogFormat.entry("phone_status", "client-1", "ok", 5L))
+            .put(org.json.JSONObject())
+        assertEquals("t5 phone_status client-1 ok\nt0   \n", OperationLogFormat.render(arr) { "t$it" })
+        assertEquals("", OperationLogFormat.render(org.json.JSONArray()) { "x" })
+    }
+
     private fun bytes(a: JSONArray) = a.toString().toByteArray(Charsets.UTF_8).size
 
     @Test fun aOneMegabyteToolNameIsStoredWithAtMost64Characters() {

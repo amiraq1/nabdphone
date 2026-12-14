@@ -19,9 +19,17 @@ class NetworkChangeGate(
     @Synchronized
     fun shouldRestart(snapshot: String, nowMs: Long): Boolean {
         if (snapshot.isEmpty() || snapshot == lastSnapshot) return false
-        lastSnapshot = snapshot
         if (nowMs - lastRestartAtMs < minIntervalMs) return false
+        lastSnapshot = snapshot
         lastRestartAtMs = nowMs
         return true
+    }
+
+    /** Remaining cooldown ms when [snapshot] changed inside [minIntervalMs], else 0. */
+    @Synchronized
+    fun retryAfterMs(snapshot: String, nowMs: Long): Long {
+        if (snapshot.isEmpty() || snapshot == lastSnapshot) return 0L
+        val elapsed = nowMs - lastRestartAtMs
+        return if (elapsed < minIntervalMs) (minIntervalMs - elapsed).coerceAtLeast(1L) else 0L
     }
 }

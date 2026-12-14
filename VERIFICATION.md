@@ -1,4 +1,20 @@
-# Verification - reconciliation with main (37fc730), code-replay fix, Android pre-flight
+# Verification - six hardening items on top of main e7e6922 (phase3/tailscale-funnel)
+
+Branch merged with `main` e7e6922 (PR #5). Conflicts: `HttpRouter.kt` (kept the branch's `PairingCheck.Expired` and the already equivalent CSP `form-action` origin code), `LocalServer.kt` (kept the branch's bounded thread pool; main's thread-per-connection loop is superseded), `HttpRouterTest.kt`, `VERIFICATION.md`. `LocalServerConnectionTest` from PR #5 was adapted to `LocalServer.startWith`. The three `.kotlin/errors/*.log` files PR #5 added were untracked again (`.kotlin/` is in `.gitignore`; `git ls-files .kotlin` is empty). Nothing was pushed.
+
+- E1: `phone_screenshot` success returns `{"content":[{"type":"image","data":...,"mimeType":"image/jpeg"}],"isError":false}`. Refusals and failures return `isError:true` with the structured reason text and no image data.
+- E3: `WindowRevision` counts a preference change only for `KEY_GUARD`, `KEY_PAUSE`, `KEY_EXTRA_SENSITIVE` or `key == null`.
+- NP-M6: `OperationLog` has its own preferences file (`nabdphone_oplog`); tool and client are cut to 64 characters, result to 128, control characters removed; total size capped at 32 KB and 200 entries, oldest dropped first. The old copy in the main preferences is deleted on the next write.
+- NP-L5: `/oauth/register` returns 400 `invalid_client_metadata` for a `client_name` over 64 characters (after control-character removal) or more than 4 `redirect_uris`; the store enforces the same limits. The consent page shows "عميل غير موثّق — الاسم مُعلن من العميل نفسه" under the client name.
+- NP-L7: invisible leaf nodes are dropped (invisible containers with visible descendants stay, without their own text). OTP/PIN/CVV/verification-code fields are redacted by view id, content description, hint, `labeledBy` or the previous sibling's text, and descendants of such a container are redacted too. This is a heuristic and can miss fields. `isPassword` redaction is unchanged.
+- NP-I4: the token's scopes reach `McpProtocol` and `ToolsDispatcher.scopeRefusal`; without `phone:read` the tool is not run and an `insufficient_scope` error result is returned.
+- CI: `permissions: contents: read`; `checkout`, `setup-java` and `upload-artifact` pinned to the full SHA that the `v4` tag pointed to when read from the GitHub API. The workflow has no setup-android action (SDK installed with `sdkmanager`), so none was pinned. Re-check the SHAs before relying on them.
+
+Gate `./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug`: BUILD SUCCESSFUL, 248 JVM tests, 0 failures (45 new), lint 0 errors / 9 warnings, `app-debug.apk` contains `lib/arm64-v8a/libnabdfunnel.so`. No new dependencies.
+
+Not verified: any of this on a real device (image content rendering in a real MCP client, `isVisibleToUser`/`labeledBy` behaviour on real apps, preference listener behaviour in the live service).
+
+---# Verification - reconciliation with main (37fc730), code-replay fix, Android pre-flight
 
 Branch `phase3/tailscale-funnel` = Phase A patches + Phase 3 patches, rebuilt on `a7a36ab` (PR #3) and merged with `main` `37fc730` (PR #4). Nothing was pushed. This section supersedes the numbers in the older sections below.
 

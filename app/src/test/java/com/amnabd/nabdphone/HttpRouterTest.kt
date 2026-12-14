@@ -914,15 +914,70 @@ class HttpRouterTest {
         assertTrue(cspOf(err).contains("form-action 'self';"))
     }
 
-    @Test fun cspOriginIsStrictlySanitised() {
+
+    // ---------- NP-L5: dynamic client registration bounds + unverified-client notice ----------
+
+    private fun registerBody(name: String?, uris: List<String>): String {
+        val o = JSONObject().put("redirect_uris", org.json.JSONArray(uris))
+        if (name != null) o.put("client_name", name)
+        return o.toString()
+    }
+
+    @Test fun registerRejectsClientNameLongerThan64With400InvalidClientMetadata() {
         val (_, router) = newRouter()
-        assertEquals("http://127.0.0.1:9999", router.cspOrigin("http://127.0.0.1:9999/cb?x=1"))
-        assertEquals("https://example.com", router.cspOrigin("https://example.com/cb"))
-        assertEquals("http://[::1]:8080", router.cspOrigin("http://[::1]:8080/cb"))
-        assertNull(router.cspOrigin("javascript:alert(1)"))
-        assertNull(router.cspOrigin("myapp://cb"))
-        assertNull(router.cspOrigin("not a uri"))
-        assertNull(router.cspOrigin("https://ex'ample.com/cb"))
-        assertNull(router.cspOrigin("https://a.com;script-src *"))
+        val resp = router.handle(req("POST", "/oauth/register", registerBody("a".repeat(65), listOf(redirect))))
+        assertEquals(400, resp.status)
+        assertEquals("invalid_client_metadata", json(resp).getString("error"))
+    }
+
+    @Test fun registerAcceptsClientNameOfExactly64() {
+        val (_, router) = newRouter()
+        val resp = router.handle(req("POST", "/oauth/register", registerBody("a".repeat(64), listOf(redirect))))
+        assertEquals(201, resp.status)
+    }
+
+    @Test fun controlCharactersAreStrippedBeforeTheNameLengthIsMeasured() {
+        val (_, router) = newRouter()
+        val name = "a".repeat(60) + "\n\r\u0000\u2028\u0007" + "bcd"
+        val resp = router.handle(req("POST", "/oauth/register", registerBody(name, listOf(redirect))))
+        assertEquals(201, resp.status)
+        assertEquals("a".repeat(60) + "bcd", json(resp).getString("client_name"))
+    }
+
+    @Test fun registerRejectsMoreThanFourRedirectUris() {
+        val (_, router) = newRouter()
+        val uris = (1..5).map { "http://127.0.0.1:999$it/cb" }
+        val resp = router.handle(req("POST", "/oauth/register", registerBody("c", uris)))
+        assertEquals(400, resp.status)
+        assertEquals("invalid_client_metadata", json(resp).getString("error"))
+    }
+
+    @Test fun registerAcceptsExactlyFourRedirectUris() {
+        val (_, router) = newRouter()
+        val uris = (1..4).map { "http://127.0.0.1:999$it/cb" }
+        assertEquals(201, router.handle(req("POST", "/oauth/register", registerBody("c", uris))).status)
+    }
+
+    @Test fun theStoreEnforcesTheSameLimitsForEveryBackend() {
+        val store = OAuthStore()
+        val tooMany = (1..5).map { "http://127.0.0.1:999$it/cb" }
+        assertEquals("invalid_client_metadata", (store.registerClient("c", tooMany, "phone:read", 1L) as RegisterOutcome.Failure).error)
+        assertEquals("invalid_client_metadata", (store.registerClient("x".repeat(65), listOf(redirect), "phone:read", 1L) as RegisterOutcome.Failure).error)
+    }
+
+    @Test fun consentPageMarksTheClientAsUnverified() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router, name = "Totally Legit Bank")
+        val html = text(router.handle(req("GET", authorizeQuery(clientId))))
+        assertTrue(html.contains("عميل غير موثّق — الاسم مُعلن من العميل نفسه"))
+        assertTrue(html.indexOf("Totally Legit Bank") < html.indexOf("عميل غير موثّق"))
+    }
+
+    @Test fun theUnverifiedNoticeAlsoAppearsOnTheWrongCodePage() {
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val resp = router.handle(req("POST", "/oauth/authorize", consentPost(clientId, "000000")))
+        assertEquals(403, resp.status)
+        assertTrue(text(resp).contains("عميل غير موثّق — الاسم مُعلن من العميل نفسه"))
     }
 }

@@ -19,6 +19,12 @@ object Prefs {
     const val KEY_PAIRING_FAILURES = "pairing_failures"
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
 
+    /** Preference keys that change what the read policy allows. Only these invalidate an in-flight read. */
+    val POLICY_KEYS: Set<String> = setOf(KEY_GUARD, KEY_PAUSE, KEY_EXTRA_SENSITIVE)
+
+    /** `key == null` means the preferences were cleared, which also changes the policy. */
+    fun isPolicyKey(key: String?): Boolean = key == null || key in POLICY_KEYS
+
     fun prefs(ctx: Context): SharedPreferences = ctx.getSharedPreferences(NAME, Context.MODE_PRIVATE)
     fun guardOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_GUARD, ReadPolicy.DEFAULT_GUARD)
     fun pauseOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_PAUSE, ReadPolicy.DEFAULT_PAUSE)

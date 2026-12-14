@@ -33,6 +33,9 @@ class HttpRouter(
         const val PORT = 8765
         const val BASE_URL = "http://127.0.0.1:$PORT"
         const val MCP_URL = "$BASE_URL/mcp"
+
+        /** Shown next to the client name on the consent page: dynamic registration is open, so the name is self-declared. */
+        const val UNVERIFIED_CLIENT_WARNING = "عميل غير موثّق — الاسم مُعلن من العميل نفسه"
     }
 
     /**
@@ -257,9 +260,13 @@ class HttpRouter(
         }
         val redirectArr = json.optJSONArray("redirect_uris")
             ?: return oauthError(400, "invalid_redirect_uri", "redirect_uris is required")
+        // Bounds are checked before anything is copied, so an oversized request cannot allocate or loop much.
+        val name = ClientMetadataLimits.cleanName(json.optString("client_name", "")).ifBlank { "MCP client" }
+        ClientMetadataLimits.violation(name, redirectArr.length())?.let {
+            return oauthError(400, "invalid_client_metadata", it)
+        }
         val redirectUris = mutableListOf<String>()
         for (i in 0 until redirectArr.length()) redirectUris.add(redirectArr.optString(i))
-        val name = json.optString("client_name", "").ifBlank { "MCP client" }
         val scope = json.optString("scope", "").ifBlank { null }
 
         return when (val outcome = backend.registerClient(name, redirectUris, scope, clock())) {
@@ -392,6 +399,7 @@ class HttpRouter(
         html.append("<p>يطلب العميل التالي الوصول للقراءة فقط من هذا الهاتف:</p>")
         html.append("<p><strong>").append(escapeHtml(check.client.name)).append("</strong> ")
         html.append("(").append(escapeHtml(check.client.clientId)).append(")</p>")
+        html.append("<p style=\"color:#9b2226;font-weight:bold;\">").append(escapeHtml(UNVERIFIED_CLIENT_WARNING)).append("</p>")
         html.append("<p>النطاق المطلوب: <code>").append(escapeHtml(check.scope)).append("</code>")
         html.append(" — قراءة حالة الهاتف وشجرة الشاشة ولقطات الشاشة وقائمة التطبيقات فقط. ");
         html.append("لا تحكم عن بُعد في هذه المرحلة.</p>")
@@ -566,6 +574,7 @@ class HttpRouter(
             )
         }
         val clientId = valid.clientId
+        val scopes = Scope.parse(valid.scope).toSet()
         val text = req.bodyText().trim()
         if (text.isEmpty()) {
             return HttpResponse.json(400, JsonRpc.error(null, JsonRpc.PARSE_ERROR, "Parse error"))
@@ -585,14 +594,14 @@ class HttpRouter(
                 val outcome = if (item == null) {
                     McpProtocol.Outcome(400, JsonRpc.error(null, JsonRpc.INVALID_REQUEST, "Invalid Request"))
                 } else {
-                    McpProtocol.handleObject(item, clientId, backend)
+                    McpProtocol.handleObject(item, clientId, backend, scopes)
                 }
                 outcome.json?.let { responses.put(it) }
             }
             if (responses.length() == 0) return HttpResponse.empty(202)
             return HttpResponse(200, responses.toString(), "application/json")
         }
-        val outcome = McpProtocol.handleText(text, clientId, backend)
+        val outcome = McpProtocol.handleText(text, clientId, backend, scopes)
         val json = outcome.json ?: return HttpResponse.empty(202)
         return HttpResponse.json(outcome.httpStatus, json)
     }

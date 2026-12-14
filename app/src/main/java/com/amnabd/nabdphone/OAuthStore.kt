@@ -88,7 +88,41 @@ sealed interface PairingCheck {
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 
-data class ToolOutcome(val isError: Boolean, val text: String, val logResult: String)
+/** Bounds on dynamic client registration data (RFC 7591 metadata is attacker-supplied and shown on the consent page). */
+object ClientMetadataLimits {
+    const val MAX_NAME = 64
+    const val MAX_REDIRECT_URIS = 4
+
+    /** Drops control characters (including line and paragraph separators) and surrounding whitespace. */
+    fun cleanName(raw: String?): String {
+        if (raw == null) return ""
+        val sb = StringBuilder(minOf(raw.length, MAX_NAME + 1))
+        for (c in raw) {
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') continue
+            sb.append(c)
+            if (sb.length > 100_000) break
+        }
+        return sb.toString().trim()
+    }
+
+    /** Returns an error description when the metadata is over a limit, else null. */
+    fun violation(cleanedName: String, redirectUriCount: Int): String? = when {
+        cleanedName.length > MAX_NAME -> "client_name must be at most $MAX_NAME characters"
+        redirectUriCount > MAX_REDIRECT_URIS -> "at most $MAX_REDIRECT_URIS redirect_uris are allowed"
+        else -> null
+    }
+}
+
+/**
+ * Result of one tool call. [imageJpegBase64] is set only for a successful screenshot; it is returned to
+ * the client as MCP image content (image/jpeg) and never as text. Refusals and failures carry no image.
+ */
+data class ToolOutcome(
+    val isError: Boolean,
+    val text: String,
+    val logResult: String,
+    val imageJpegBase64: String? = null
+)
 
 /** Auth surface the HTTP router needs. Implemented by OAuthStore (in-memory) and
  * by PersistentOAuthStore (SharedPreferences-backed) on Android. */
@@ -195,6 +229,10 @@ class OAuthStore private constructor(
         if (clients.size >= MAX_CLIENTS) {
             return RegisterOutcome.Failure("invalid_client_metadata", "client limit reached")
         }
+        val cleanName = ClientMetadataLimits.cleanName(name)
+        ClientMetadataLimits.violation(cleanName, redirectUris.size)?.let {
+            return RegisterOutcome.Failure("invalid_client_metadata", it)
+        }
         if (redirectUris.isEmpty()) {
             return RegisterOutcome.Failure("invalid_redirect_uri", "redirect_uris must not be empty")
         }
@@ -211,7 +249,7 @@ class OAuthStore private constructor(
         val secret = randomToken()
         val client = ClientRecord(
             clientId = UUID.randomUUID().toString(),
-            name = name?.trim()?.ifBlank { null } ?: "MCP client",
+            name = cleanName.ifBlank { "MCP client" },
             redirectUris = redirectUris.distinct(),
             scope = effective.joinToString(" "),
             secretHash = TokenHash.sha256Hex(secret),

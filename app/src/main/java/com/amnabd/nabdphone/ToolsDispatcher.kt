@@ -16,6 +16,43 @@ object ToolsDispatcher {
         return null
     }
 
+    /** Scope every read tool needs. phone:control will be required by control tools in phase 4. */
+    fun requiredScope(tool: String): String = Scope.READ
+
+    /** Returns "insufficient_scope" when the token does not grant what [tool] needs, else null. Fail closed. */
+    fun scopeRefusal(tool: String, grantedScopes: Collection<String>): String? =
+        if (requiredScope(tool) in grantedScopes) null else "insufficient_scope"
+
+    /** Structured refusal text, the same shape the Android backend produces. */
+    fun refusalText(reason: String): String =
+        JSONObject().put("refused", true).put("reason", reason).toString()
+
+    /**
+     * Turns the screenshot JSON produced by the accessibility service into a tool outcome.
+     * Success becomes image content; anything else (a refusal, malformed output, a missing image) is an error with no image data.
+     */
+    fun screenshotOutcome(serviceJson: String): ToolOutcome {
+        val obj = try { JSONObject(serviceJson) } catch (e: Exception) { return ToolOutcome(true, refusalText("read_failed"), "refused:read_failed") }
+        if (obj.optBoolean("refused", false)) {
+            val reason = obj.optString("reason", "refused").ifBlank { "refused" }
+            return ToolOutcome(true, refusalText(reason), "refused:$reason")
+        }
+        val jpeg = obj.optString("jpegBase64", "")
+        if (jpeg.isEmpty()) return ToolOutcome(true, refusalText("capture_failed"), "refused:capture_failed")
+        return ToolOutcome(false, "", "ok", imageJpegBase64 = jpeg)
+    }
+
+    /** MCP tools/call result for [outcome]: image content for a successful screenshot, text otherwise. */
+    fun mcpResult(outcome: ToolOutcome): JSONObject {
+        val image = outcome.imageJpegBase64
+        val block = if (!outcome.isError && image != null) {
+            JSONObject().put("type", "image").put("data", image).put("mimeType", "image/jpeg")
+        } else {
+            JSONObject().put("type", "text").put("text", outcome.text)
+        }
+        return JSONObject().put("content", JSONArray().put(block)).put("isError", outcome.isError)
+    }
+
     private fun objectSchema(properties: JSONObject): JSONObject =
         JSONObject().put("type", "object").put("properties", properties).put("additionalProperties", false)
 
@@ -32,7 +69,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_screenshot",
-            "Return a JPEG screenshot of the foreground app as base64 JSON text. Refused when paused, foreground unknown, or sensitive.",
+            "Return a JPEG screenshot of the foreground app as MCP image content (image/jpeg). Refused when paused, foreground unknown, or sensitive.",
             objectSchema(
                 JSONObject().put(
                     "maxWidth",

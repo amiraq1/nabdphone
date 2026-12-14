@@ -25,15 +25,24 @@ class BridgeService : Service() {
     private val networkGate = NetworkChangeGate()
     private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
 
-    private val networkRestartRunnable = Runnable {
-        thread(name = "nabd-net-check") {
-            if (failed || !LocalServer.running) return@thread
-            if (Prefs.pauseOn(this) || !Prefs.netMode(this).external) return@thread
-            val snap = AndroidNetwork.forEnvironment(this)
-            if (networkGate.shouldRestart(snap, System.currentTimeMillis())) {
-                try {
-                    startService(Intent(this, BridgeService::class.java).setAction(ACTION_RESTART_TUNNEL))
-                } catch (_: Exception) {
+    private val networkRestartRunnable: Runnable = object : Runnable {
+        override fun run() {
+            thread(name = "nabd-net-check") {
+                if (failed || !LocalServer.running) return@thread
+                if (Prefs.pauseOn(this@BridgeService) || !Prefs.netMode(this@BridgeService).external) return@thread
+                val snap = AndroidNetwork.forEnvironment(this@BridgeService)
+                val now = System.currentTimeMillis()
+                if (networkGate.shouldRestart(snap, now)) {
+                    try {
+                        startService(Intent(this@BridgeService, BridgeService::class.java).setAction(ACTION_RESTART_TUNNEL))
+                    } catch (_: Exception) {
+                    }
+                } else {
+                    val retryMs = networkGate.retryAfterMs(snap, now)
+                    if (retryMs > 0L) {
+                        main.removeCallbacks(this)
+                        main.postDelayed(this, retryMs)
+                    }
                 }
             }
         }

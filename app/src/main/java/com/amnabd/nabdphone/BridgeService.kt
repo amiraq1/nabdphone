@@ -8,6 +8,9 @@ import android.app.Service
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
@@ -19,6 +22,22 @@ class BridgeService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var failed = false
     private val workerStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val networkGate = NetworkChangeGate()
+    private var registeredNetworkCallback: ConnectivityManager.NetworkCallback? = null
+
+    private val networkRestartRunnable = Runnable {
+        thread(name = "nabd-net-check") {
+            if (failed || !LocalServer.running) return@thread
+            if (Prefs.pauseOn(this) || !Prefs.netMode(this).external) return@thread
+            val snap = AndroidNetwork.forEnvironment(this)
+            if (networkGate.shouldRestart(snap, System.currentTimeMillis())) {
+                try {
+                    startService(Intent(this, BridgeService::class.java).setAction(ACTION_RESTART_TUNNEL))
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
 
     private val tunnelListener = TunnelSupervisor.Listener { main.post { refreshNotification() } }
 
@@ -43,6 +62,7 @@ class BridgeService : Service() {
         enterForeground()
         if (intent?.action == ACTION_PAUSE) {
             // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
+            unregisterNetworkCallback()
             PairingWindowController(PrefsWindowStore(this)).close()
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()
             TunnelSupervisor.stop()
@@ -88,6 +108,7 @@ class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        unregisterNetworkCallback()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         TunnelSupervisor.removeListener(tunnelListener)
         TunnelSupervisor.stop()
@@ -100,9 +121,44 @@ class BridgeService : Service() {
         if (failed || !LocalServer.running) return
         val mode = Prefs.netMode(this)
         if (Prefs.pauseOn(this) || !mode.external) {
+            unregisterNetworkCallback()
             TunnelSupervisor.stop()
         } else {
+            registerNetworkCallback()
             TunnelSupervisor.start(this, mode, Prefs.tsHostname(this))
+        }
+    }
+
+    @Synchronized
+    private fun registerNetworkCallback() {
+        if (registeredNetworkCallback != null) return
+        networkGate.reset(AndroidNetwork.forEnvironment(this))
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            private fun scheduleCheck() {
+                main.removeCallbacks(networkRestartRunnable)
+                main.postDelayed(networkRestartRunnable, 2_000L)
+            }
+            override fun onAvailable(network: Network) { scheduleCheck() }
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) { scheduleCheck() }
+            override fun onLost(network: Network) { scheduleCheck() }
+        }
+        try {
+            cm.registerDefaultNetworkCallback(cb)
+            registeredNetworkCallback = cb
+        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Synchronized
+    private fun unregisterNetworkCallback() {
+        main.removeCallbacks(networkRestartRunnable)
+        val cb = registeredNetworkCallback ?: return
+        registeredNetworkCallback = null
+        try {
+            getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb)
+        } catch (_: RuntimeException) {
         }
     }
 

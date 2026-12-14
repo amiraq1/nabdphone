@@ -12,7 +12,8 @@ class ControlEnv(
     val approve: (tool: String, targetApp: String, summary: String) -> String?,
     val approveEveryAction: () -> Boolean,
     val allowHttp: Boolean = false,
-    val policyDetail: (() -> WindowPolicy.Refusal?)? = null
+    val policyDetail: (() -> WindowPolicy.Refusal?)? = null,
+    val resolveHost: (String) -> List<java.net.InetAddress> = SafeUrlPolicy::defaultResolve
 )
 
 /**
@@ -195,7 +196,7 @@ object ControlTools {
     }
 
     private fun openUrl(a: JSONObject, env: ControlEnv): ToolOutcome {
-        val url = when (val r = SafeUrlPolicy.check(str(a, "url"), env.allowHttp)) {
+        val url = when (val r = SafeUrlPolicy.check(str(a, "url"), env.allowHttp, env.resolveHost)) {
             is SafeUrlPolicy.Result.Denied -> return refuse(r.reason)
             is SafeUrlPolicy.Result.Allowed -> r.url
         }

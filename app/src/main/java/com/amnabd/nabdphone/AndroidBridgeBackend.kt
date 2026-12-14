@@ -308,7 +308,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         if (!completed) return refuse("capture_timeout")
         val text = result ?: return refuse("capture_failed")
         // The service re-checks ReadPolicy before/after capture.
-        return outcomeFromServiceJson(text)
+        return ToolsDispatcher.screenshotOutcome(text)
     }
 
     private fun listAppsTool(): ToolOutcome {

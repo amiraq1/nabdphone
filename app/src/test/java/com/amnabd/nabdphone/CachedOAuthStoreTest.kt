@@ -19,14 +19,30 @@ class CachedOAuthStoreTest {
 
     private class MemStorage : BlobStorage {
         @Volatile var blob: String? = null
+        @Volatile var lockdown = false
         val reads = AtomicInteger()
         val writes = AtomicInteger()
+        val lockdownWrites = AtomicInteger()
         @Volatile var failWrites = false
+        @Volatile var failClear = false
+        @Volatile var failLockdown = false
         override fun read(): String? { reads.incrementAndGet(); return blob }
         override fun write(blob: String): Boolean {
             if (failWrites) return false
             writes.incrementAndGet()
             this.blob = blob
+            return true
+        }
+        override fun clear(): Boolean {
+            if (failClear) return false
+            this.blob = null
+            return true
+        }
+        override fun isLockedDown(): Boolean = lockdown
+        override fun setLockdown(locked: Boolean): Boolean {
+            if (failLockdown) return false
+            lockdownWrites.incrementAndGet()
+            this.lockdown = locked
             return true
         }
     }
@@ -226,5 +242,64 @@ class CachedOAuthStoreTest {
             if (t.getString("kind") == "refresh" && t.getBoolean("revoked")) revokedRefresh++
         }
         assertTrue("expected <= ${OAuthStore.MAX_REVOKED_REFRESH}, got $revokedRefresh", revokedRefresh <= OAuthStore.MAX_REVOKED_REFRESH)
+    }
+
+    @Test fun failedRevokePersistStaysLockedAcrossRestartUntilRevokeAllSucceeds() {
+        val storage = MemStorage()
+        val store = CachedOAuthStore(storage) { now }
+        val (c, access, refresh) = pair(store)
+        assertEquals("normal operation writes no lockdown marker", 0, storage.lockdownWrites.get())
+
+        storage.failWrites = true
+        assertTrue(store.revokeToken(refresh, c.client.clientId, c.clientSecret))
+        assertTrue(store.isLockedDown())
+        assertTrue(storage.lockdown)
+
+        // Simulated process restart with disk writes restored: store still starts locked down.
+        storage.failWrites = false
+        val restarted = CachedOAuthStore(storage) { now }
+        assertTrue(restarted.isLockedDown())
+        assertTrue(restarted.validateAccessToken(access, now) is AccessOutcome.Invalid)
+        assertTrue(restarted.rotateRefreshToken(refresh, c.client.clientId, c.clientSecret, now) is TokenOutcome.Failure)
+        assertEquals(0, restarted.clientCount())
+        assertTrue(restarted.listClients().isEmpty())
+
+        // Successful revokeAll clears the durable lockdown marker and restores normal operation.
+        restarted.revokeAll()
+        assertFalse(restarted.isLockedDown())
+        assertFalse(storage.lockdown)
+        val afterReset = CachedOAuthStore(storage) { now }
+        assertFalse(afterReset.isLockedDown())
+        val (_, freshAccess, _) = pair(afterReset)
+        assertTrue(afterReset.validateAccessToken(freshAccess, now) is AccessOutcome.Valid)
+    }
+
+    @Test fun failedLockdownMarkerWriteClearsStoredBlobAsLastResort() {
+        val storage = MemStorage()
+        val store = CachedOAuthStore(storage) { now }
+        val (c, access, refresh) = pair(store)
+        assertNotNull(storage.blob)
+
+        storage.failWrites = true
+        storage.failLockdown = true
+        assertTrue(store.revokeToken(refresh, c.client.clientId, c.clientSecret))
+        assertTrue(store.isLockedDown())
+        assertNull("stored OAuth blob must be cleared as last resort", storage.blob)
+
+        storage.failWrites = false
+        storage.failLockdown = false
+        val restarted = CachedOAuthStore(storage) { now }
+        assertTrue(restarted.validateAccessToken(access, now) is AccessOutcome.Invalid)
+        assertEquals(0, restarted.clientCount())
+    }
+
+    @Test fun normalOperationAndNormalRevokeAllWriteNoLockdownMarker() {
+        val storage = MemStorage()
+        val store = CachedOAuthStore(storage) { now }
+        val (c, _, refresh) = pair(store)
+        assertTrue(store.revokeToken(refresh, c.client.clientId, c.clientSecret))
+        store.revokeAll()
+        assertEquals(0, storage.lockdownWrites.get())
+        assertFalse(storage.lockdown)
     }
 }

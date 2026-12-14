@@ -5,6 +5,8 @@ interface BlobStorage {
     fun read(): String?
     fun write(blob: String): Boolean
     fun clear(): Boolean = write("")
+    fun isLockedDown(): Boolean = false
+    fun setLockdown(locked: Boolean): Boolean = true
 }
 
 /**
@@ -26,9 +28,17 @@ class CachedOAuthStore(
     private var lastBlob: String? = null
 
     @Volatile
-    private var storageLockdown = false
+    private var storageLockdown = storage.isLockedDown()
 
     fun isLockedDown(): Boolean = synchronized(lock) { storageLockdown }
+
+    private fun enterLockdown() {
+        storageLockdown = true
+        if (!storage.setLockdown(true)) {
+            // Last resort: wipe the stored OAuth blob so a restart cannot load un-revoked state.
+            storage.clear()
+        }
+    }
 
     private fun store(): OAuthStore {
         cache?.let { return it }
@@ -42,14 +52,11 @@ class CachedOAuthStore(
     private fun persist(s: OAuthStore, keepCacheOnFail: Boolean = false) {
         s.pruneForStorage(clock())
         val json = s.serialize()
-        if (json == lastBlob) {
-            storageLockdown = false
-            return
-        }
+        if (json == lastBlob) return
         if (json.length > OAuthStore.MAX_SERIALIZED || !storage.write(json)) {
             if (keepCacheOnFail) {
-                // Fail closed on revocation: never reload un-revoked state from disk.
-                storageLockdown = true
+                // Fail closed on revocation: persist durable lockdown marker and never reload un-revoked state.
+                enterLockdown()
             } else {
                 cache = null
                 lastBlob = null
@@ -57,7 +64,6 @@ class CachedOAuthStore(
             return
         }
         lastBlob = json
-        storageLockdown = false
     }
 
     private fun <T> mutate(keepCacheOnFail: (T) -> Boolean = { false }, f: (OAuthStore) -> T): T = synchronized(lock) {
@@ -110,16 +116,19 @@ class CachedOAuthStore(
     override fun revokeAll() = synchronized(lock) {
         val s = store()
         s.revokeAll()
-        if (storage.clear()) {
+        if (storage.clear() && (!storageLockdown || storage.setLockdown(false))) {
             lastBlob = null
             storageLockdown = false
         } else {
-            // Keep the empty/revoked store in memory and lock down until storage succeeds.
-            storageLockdown = true
+            enterLockdown()
         }
     }
 
-    override fun listClients(): List<ClientRecord> = synchronized(lock) { store().listClients() }
+    override fun listClients(): List<ClientRecord> = synchronized(lock) {
+        if (storageLockdown) emptyList() else store().listClients()
+    }
 
-    override fun clientCount(): Int = synchronized(lock) { store().clientCount() }
+    override fun clientCount(): Int = synchronized(lock) {
+        if (storageLockdown) 0 else store().clientCount()
+    }
 }

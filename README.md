@@ -16,6 +16,7 @@
 
 - **نطاق القراءة (`phone:read`) — 6 أدوات**:
   - `phone_status`، `phone_get_tree`، `phone_screenshot`، `phone_list_apps`، `phone_list_commands`، `phone_get_notifications`.
+  - تُعيد `phone_screenshot` محتوى صورة MCP قياسيًا (`type: "image"`، `mimeType: "image/jpeg"`، بيانات base64) بدلًا من نص JSON يغلّف `jpegBase64`.
   - الشجرة واللقطة والإشعارات تمرّ عبر سياسة الرفض وحارس التطبيقات الحساسة ومنقّح النصوص الحساسة.
 - **نطاق التحكم (`phone:control`) — 9 أدوات** (معطّل افتراضياً حتى يفعّله المالك):
   - `phone_click`، `phone_type`، `phone_scroll`، `phone_global_action`، `phone_open_app`، `phone_open_url`، `phone_wait`، `phone_run_command`، `phone_reply_notification`.

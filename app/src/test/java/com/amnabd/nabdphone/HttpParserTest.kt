@@ -57,4 +57,31 @@ class HttpParserTest {
         assertEquals("تم", form["b"])
         assertEquals("", form["flag"])
     }
+
+    @Test fun rejectsDuplicateHeadersCaseInsensitively() {
+        val cases = listOf(
+            "Authorization: Bearer a\r\nauthorization: Bearer b",
+            "Content-Length: 5\r\ncontent-length: 10",
+            "Content-Type: application/json\r\nCONTENT-TYPE: text/plain",
+            "Host: 127.0.0.1:8765\r\nhost: evil.example",
+            "MCP-Protocol-Version: 2025-06-18\r\nmcp-protocol-version: 2024-11-05",
+            "Mcp-Session-Id: s1\r\nmcp-session-id: s2",
+            "X-Benign-Header: one\r\nx-benign-header: two"
+        )
+        for (pair in cases) {
+            val req = parse("POST /mcp HTTP/1.1\r\n$pair\r\n\r\n")
+            assertNotNull(pair, req)
+            assertTrue("expected malformed for: $pair", req!!.malformed)
+            val resp = HttpRouter(FakeOAuthBackend()).handle(req)
+            assertEquals(400, resp.status)
+        }
+    }
+
+    private class FakeOAuthBackend : BridgeBackend, OAuthPort by OAuthStore() {
+        override fun checkPairingCode(code: String, nowMs: Long) = PairingCheck.Invalid
+        override fun isPairingWindowOpen(nowMs: Long) = false
+        override fun isPaused() = false
+        override fun callTool(name: String, arguments: org.json.JSONObject?) = ToolOutcome(true, "{}", "x")
+        override fun logOperation(tool: String, clientId: String, result: String) {}
+    }
 }

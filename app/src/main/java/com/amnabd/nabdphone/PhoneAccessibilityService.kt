@@ -44,6 +44,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         orbController?.destroy()
         orbController = null
         if (instance === this) instance = null
+        OneTaskAllow.get(this).revoke("accessibility_stopped")
         ApprovalGate.queue.cancelAll()
         windowRevision.bump()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(settingsListener)
@@ -59,6 +60,8 @@ class PhoneAccessibilityService : AccessibilityService() {
             event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             windowRevision.bump()
             orbController?.showIfSafe(orbForegroundPackage())
+            val allow = OneTaskAllow.get(this)
+            if (allow.current() != null) allow.onForegroundChanged(currentForegroundPackage())
         }
     }
     override fun onInterrupt() {
@@ -144,8 +147,10 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun windowsRefusal(): WindowPolicy.Refusal? {
         val models = windowModels() ?: return WindowPolicy.Refusal("unknown_foreground")
+        val extras = Prefs.extraSensitive(this)
+        val effective = ControlPolicy.windowsForPolicy(models, extras, OneTaskAllow.get(this))
         return WindowPolicy.refusalWithDetail(
-            models, Prefs.guardOn(this), Prefs.extraSensitive(this),
+            effective, Prefs.guardOn(this), extras,
             allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this))
         )
     }
@@ -158,7 +163,8 @@ class PhoneAccessibilityService : AccessibilityService() {
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
             allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
-            approvalPending = ApprovalGate.queue.hasPending()
+            approvalPending = ApprovalGate.queue.hasPending(),
+            allow = OneTaskAllow.get(this)
         )
         if (refusal != null) hideOrbForRefusal(refusal.reason)
         return refusal
@@ -205,7 +211,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun denied(pkg: String?): String? = ReadPolicy.refusal(
-        Prefs.pauseOn(this), Prefs.guardOn(this), pkg, Prefs.extraSensitive(this)
+        Prefs.pauseOn(this), Prefs.guardOn(this), pkg, Prefs.extraSensitive(this), OneTaskAllow.get(this)
     )
 
     fun readTree(): String {

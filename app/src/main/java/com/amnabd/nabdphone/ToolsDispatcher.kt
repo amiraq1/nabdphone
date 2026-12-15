@@ -32,10 +32,21 @@ object ToolsDispatcher {
         if (requiredScope(tool) in grantedScopes) null else "insufficient_scope"
 
     /** Structured refusal text, the same shape the Android backend produces. */
-    fun refusalText(reason: String, detail: String? = null): String =
-        JSONObject().put("refused", true).put("reason", reason).apply {
-            if (!detail.isNullOrBlank()) put("detail", detail)
-        }.toString()
+    fun refusalText(reason: String, detail: String? = null): String {
+        val obj = JSONObject().put("refused", true).put("reason", reason)
+        if (!detail.isNullOrBlank()) obj.put("detail", detail)
+        if (reason == "sensitive_app_blocked") {
+            obj.put("app_protected", true)
+                .put("user_action_required", true)
+                .put("user_action", "ask_user_to_enable_one_task_allow")
+                .put(
+                    "message",
+                    "هذا التطبيق محمي. المستخدم وحده يستطيع فتح تطبيق نبض فون وتفعيل «السماح المؤقت لمهمة واحدة» لهذا التطبيق. " +
+                        "لا تطلب من المستخدم أي طريقة أخرى ولا تحاول الالتفاف على الحماية."
+                )
+        }
+        return obj.toString()
+    }
 
     /**
      * Turns the screenshot JSON produced by the accessibility service into a tool outcome.

@@ -34,6 +34,15 @@
             android:textColor="@color/muted"
             android:textSize="15sp" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/openSmartTools"
+            style="@style/Widget.Material3.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:minHeight="48dp"
+            android:text="@string/smart_tools_open" />
+
         <!-- Accessibility service -->
         <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"

@@ -1,0 +1,39 @@
+<resources>
+    <string name="smart_tools_title">الأدوات الذكية</string>
+    <string name="smart_tools_subtitle">افحص صحة الجهاز، وامنح تطبيقًا محميًا سماحًا مؤقتًا لمهمة واحدة.</string>
+    <string name="smart_tools_open">فحص صحة الجهاز والسماح المؤقت</string>
+    <string name="device_checkup_title">فحص صحة الجهاز</string>
+    <string name="device_checkup_loading">جاري الفحص…</string>
+    <string name="device_checkup_refresh">إعادة الفحص</string>
+    <string name="device_checkup_summary">%1$d من %2$d بنود جاهزة</string>
+    <string name="device_checkup_guidance_title">إرشادات خاصة بجهازك:</string>
+    <string name="check_status_ok">جاهز</string>
+    <string name="check_status_action">يحتاج إجراء</string>
+    <string name="check_status_optional">اختياري — معطّل</string>
+    <string name="check_action_open_settings">فتح الإعدادات</string>
+    <string name="check_action_start_bridge">تشغيل الجسر</string>
+    <string name="checkup_settings_unavailable">تعذّر فتح الإعدادات على هذا الجهاز.</string>
+
+    <string name="one_task_title">السماح المؤقت لمهمة واحدة</string>
+    <string name="one_task_detail">اسمح لتطبيق محمي مؤقتًا لمهمة واحدة. يُلغى السماح تلقائيًا عند انتهاء المدة أو عند الإيقاف المؤقت أو إيقاف الجسر أو مغادرة التطبيق. الحالة في الذاكرة فقط ولا تُحفظ على الجهاز.</string>
+    <string name="one_task_select_app">اختيار تطبيق محمي</string>
+    <string name="one_task_no_app_selected">لم يُختر تطبيق محمي بعد</string>
+    <string name="one_task_selected_app">التطبيق المحمي: %1$s</string>
+    <string name="one_task_duration_label">المدة</string>
+    <string name="one_task_scope_label">النطاق</string>
+    <string name="one_task_minutes_2">دقيقتان</string>
+    <string name="one_task_minutes_3">3 دقائق</string>
+    <string name="one_task_minutes_5">5 دقائق</string>
+    <string name="one_task_scope_read_only">قراءة فقط</string>
+    <string name="one_task_scope_read_control">قراءة وتحكم (تبقى الموافقة البشرية للأفعال الخطرة)</string>
+    <string name="one_task_grant">منح السماح المؤقت</string>
+    <string name="one_task_cancel">إلغاء السماح الآن</string>
+    <string name="one_task_banner_active">%1$s — %2$s — متبقٍ %3$s</string>
+    <string name="one_task_banner_scope_read">قراءة فقط</string>
+    <string name="one_task_banner_scope_control">قراءة وتحكم</string>
+    <string name="one_task_no_protected_apps">لا توجد تطبيقات محمية قابلة للاختيار</string>
+    <string name="one_task_pick_app">اختر تطبيقًا محميًا</string>
+    <string name="one_task_pick_first">اختر تطبيقًا محميًا أولًا.</string>
+    <string name="one_task_grant_refused">تعذّر منح السماح: %1$s</string>
+    <string name="one_task_granted_toast">تم منح السماح المؤقت لـ %1$s</string>
+</resources>

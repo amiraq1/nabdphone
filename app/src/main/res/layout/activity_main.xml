@@ -1,130 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView android:id="@+id/rootScroll" xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:app="http://schemas.android.com/apk/res-auto" android:layout_width="match_parent"
-    android:layout_height="match_parent" android:fillViewport="true" android:clipToPadding="false" android:layoutDirection="rtl">
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-        android:orientation="vertical" android:paddingStart="24dp" android:paddingEnd="24dp" android:paddingTop="32dp" android:paddingBottom="32dp">
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/eyebrow" android:textColor="@color/muted" android:textSize="13sp" android:textStyle="bold" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/app_name" android:textColor="@color/ink" android:textSize="34sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:id="@+id/statusPill" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="10dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="999dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:gravity="center_vertical" android:minHeight="32dp" android:orientation="horizontal" android:paddingStart="12dp" android:paddingEnd="14dp" android:paddingTop="6dp" android:paddingBottom="6dp">
-                <View android:id="@+id/statusPillDot" android:layout_width="10dp" android:layout_height="10dp" android:layout_marginEnd="8dp" />
-                <TextView android:id="@+id/statusPillText" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="@string/pill_accessibility_off" android:textColor="@color/ink" android:textSize="13sp" android:textStyle="bold" android:maxLines="1" android:accessibilityLiveRegion="polite" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="@string/intro" android:textColor="@color/muted" android:textSize="15sp" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/status_label" android:textColor="@color/muted" android:textSize="13sp" />
-                <TextView android:id="@+id/statusText" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/status_off" android:textColor="@color/ink" android:textSize="21sp" android:textStyle="bold" android:accessibilityLiveRegion="polite" />
-                <TextView android:id="@+id/statusDetail" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/status_off_detail" android:textColor="@color/muted" android:textSize="14sp" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/openAccessibility" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:minHeight="48dp" android:text="@string/open_settings" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/bridge_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <TextView android:id="@+id/bridgeState" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/bridge_stopped" android:textColor="@color/ink" android:textSize="16sp" android:textStyle="bold" android:accessibilityLiveRegion="polite" />
-                <TextView android:id="@+id/mcpUrl" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="http://127.0.0.1:8765/mcp" android:textColor="@color/muted" android:textSize="14sp" android:layoutDirection="ltr" />
-                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
-                    <com.google.android.material.button.MaterialButton android:id="@+id/copyMcpUrl" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp" android:text="@string/copy_mcp_url" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/shareMcpUrl" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:minHeight="48dp" android:text="@string/share_mcp_url" />
-                </LinearLayout>
-                <TextView android:id="@+id/clientsCount" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="@string/clients_count_label" android:textColor="@color/muted" android:textSize="14sp" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/toggleBridge" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:minHeight="48dp" android:text="@string/start_bridge" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/togglePause" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/pause_action" />
-                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="18dp" android:layout_marginBottom="12dp" android:background="@color/stroke" />
-                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/startOnBootSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/start_on_boot_title" android:textColor="@color/ink" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/start_on_boot_detail" android:textColor="@color/muted" android:textSize="14sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/pairing_code_label" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <LinearLayout android:id="@+id/pairingCodeRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layoutDirection="ltr" android:orientation="horizontal" android:importantForAccessibility="yes" android:contentDescription="@string/pairing_code_hidden_a11y">
-                    <TextView android:id="@+id/pairingDigit0" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/pairingDigit1" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/pairingDigit2" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/pairingDigit3" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/pairingDigit4" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/pairingDigit5" android:layout_width="wrap_content" android:layout_height="wrap_content" android:fontFeatureSettings="tnum" android:importantForAccessibility="no" android:text="•" android:textColor="@color/ink" android:textSize="36sp" android:textStyle="bold" />
-                </LinearLayout>
-                <TextView android:id="@+id/pairingStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="@color/muted" android:textSize="14sp" android:accessibilityLiveRegion="polite" />
-                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
-                    <com.google.android.material.button.MaterialButton android:id="@+id/copyPairingCode" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:minHeight="48dp" android:text="@string/copy_button" />
-                    <com.google.android.material.button.MaterialButton android:id="@+id/rotateCode" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginStart="8dp" android:layout_weight="1" android:minHeight="48dp" android:text="@string/pairing_open_button" />
-                </LinearLayout>
-                <com.google.android.material.button.MaterialButton android:id="@+id/closePairingWindow" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/pairing_close_button" />
-                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="18dp" android:layout_marginBottom="12dp" android:background="@color/stroke" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/copySetupPrompt" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/copy_setup_prompt" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/remote_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <RadioGroup android:id="@+id/netModeGroup" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
-                    <RadioButton android:id="@+id/modeLocal" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/mode_local" android:textColor="@color/ink" />
-                    <RadioButton android:id="@+id/modeTailnet" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/mode_tailnet" android:textColor="@color/ink" />
-                    <RadioButton android:id="@+id/modeFunnel" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/mode_funnel" android:textColor="@color/ink" />
-                </RadioGroup>
-                <TextView android:id="@+id/funnelWarning" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/funnel_warning" android:textColor="#9b2226" android:textSize="14sp" android:textStyle="bold" android:visibility="gone" />
-                <EditText android:id="@+id/tsHostname" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:layout_marginTop="12dp" android:hint="@string/ts_hostname_hint" android:inputType="textNoSuggestions" android:importantForAutofill="no" android:layoutDirection="ltr" android:textDirection="ltr" android:textColor="@color/ink" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/saveTsHostname" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/ts_hostname_save" />
-                <EditText android:id="@+id/tsAuthKey" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:layout_marginTop="8dp" android:hint="@string/ts_authkey_hint" android:inputType="textPassword" android:importantForAutofill="no" android:layoutDirection="ltr" android:textDirection="ltr" android:textColor="@color/ink" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/saveTsAuthKey" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/ts_authkey_save" />
-                <TextView android:id="@+id/tunnelStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:text="@string/tunnel_state_off" android:textColor="@color/ink" android:textSize="16sp" android:textStyle="bold" android:accessibilityLiveRegion="polite" />
-                <TextView android:id="@+id/tunnelUrl" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:textColor="@color/muted" android:textSize="14sp" android:layoutDirection="ltr" android:textIsSelectable="true" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/copyTunnelUrl" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/tunnel_copy_url" android:visibility="gone" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/openAuthUrl" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/tunnel_login" android:visibility="gone" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/privacy_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/guardSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/guard_title" android:textColor="@color/ink" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/guard_detail" android:textColor="@color/muted" android:textSize="14sp" />
-                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="18dp" android:layout_marginBottom="12dp" android:background="@color/stroke" />
-                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/pauseSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/pause_title" android:textColor="@color/ink" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/pause_detail" android:textColor="@color/muted" android:textSize="14sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/packages_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="@string/packages_detail" android:textColor="@color/muted" android:textSize="14sp" />
-        <EditText android:id="@+id/packagesInput" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="72dp" android:layout_marginTop="10dp" android:gravity="top|start" android:inputType="textMultiLine|textNoSuggestions" android:hint="@string/packages_hint" android:importantForAutofill="no" android:layoutDirection="ltr" android:textDirection="ltr" android:textColor="@color/ink" />
-        <com.google.android.material.button.MaterialButton android:id="@+id/savePackages" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/save_packages" />
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/access_protection_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/clients_list_label" android:textColor="@color/muted" android:textSize="13sp" android:textStyle="bold" />
-                <LinearLayout android:id="@+id/clientsContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="vertical" />
-                <FrameLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp">
-                    <com.google.android.material.button.MaterialButton android:id="@+id/revokeAllButton" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/revoke_all_button" />
-                    <View android:id="@+id/revokeAllProgress" android:layout_width="match_parent" android:layout_height="4dp" android:layout_gravity="bottom" android:background="@color/accent" android:visibility="invisible" />
-                </FrameLayout>
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="@string/revoke_hold_hint" android:textColor="@color/muted" android:textSize="12sp" />
-                <View android:layout_width="match_parent" android:layout_height="1dp" android:layout_marginTop="18dp" android:layout_marginBottom="12dp" android:background="@color/stroke" />
-                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/controlIndicatorSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/control_indicator_title" android:textColor="@color/ink" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/control_indicator_detail" android:textColor="@color/muted" android:textSize="14sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/control_section_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/controlEnabledSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:minHeight="48dp" android:text="@string/control_enabled_title" android:textColor="@color/ink" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/control_enabled_detail" android:textColor="@color/muted" android:textSize="14sp" />
-                <com.google.android.material.materialswitch.MaterialSwitch android:id="@+id/approveEachSwitch" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:minHeight="48dp" android:text="@string/approve_each_title" android:textColor="@color/ink" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/approve_each_detail" android:textColor="@color/muted" android:textSize="14sp" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="18dp" android:text="@string/notification_access_title" android:textColor="@color/ink" android:textSize="16sp" android:textStyle="bold" />
-                <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/notification_access_detail" android:textColor="@color/muted" android:textSize="14sp" />
-                <com.google.android.material.button.MaterialButton android:id="@+id/openNotificationAccess" style="@style/Widget.Material3.Button.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:minHeight="48dp" android:text="@string/notification_access_button" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="28dp" android:text="@string/operation_log_title" android:textColor="@color/ink" android:textSize="20sp" android:textStyle="bold" />
-        <com.google.android.material.card.MaterialCardView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" app:cardBackgroundColor="@color/card" app:cardCornerRadius="28dp" app:strokeColor="@color/stroke" app:strokeWidth="1dp">
-            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp">
-                <TextView android:id="@+id/opsLog" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="@string/no_operations" android:textColor="@color/muted" android:textSize="12sp" />
-            </LinearLayout>
-        </com.google.android.material.card.MaterialCardView>
-        <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="24dp" android:text="@string/footer" android:textColor="@color/muted" android:textSize="13sp" />
+<androidx.coordinatorlayout.widget.CoordinatorLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/rootCoordinator"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:layoutDirection="rtl">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+        <FrameLayout
+            android:id="@+id/screenContainer"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1">
+
+            <include layout="@layout/layout_home" />
+            <include layout="@layout/layout_connect" />
+            <include layout="@layout/layout_protection" />
+            <include layout="@layout/layout_log" />
+        </FrameLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/stroke" />
+
+        <com.google.android.material.bottomnavigation.BottomNavigationView
+            android:id="@+id/bottomNav"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/card"
+            app:itemIconTint="@color/nav_item_color"
+            app:itemTextColor="@color/nav_item_color"
+            app:labelVisibilityMode="labeled"
+            app:menu="@menu/bottom_nav" />
     </LinearLayout>
-</ScrollView>
+
+    <include layout="@layout/layout_onboarding" />
+</androidx.coordinatorlayout.widget.CoordinatorLayout>

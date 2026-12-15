@@ -1,6 +1,24 @@
 <resources>
     <style name="Theme.NabdPhone" parent="Theme.Material3.Light.NoActionBar">
         <item name="colorPrimary">@color/ink</item><item name="colorSecondary">@color/accent</item>
+        <item name="colorOnPrimary">@color/card</item>
+        <item name="colorPrimaryContainer">@color/accent_soft</item>
+        <item name="colorOnPrimaryContainer">@color/ink</item>
+        <item name="colorSecondaryContainer">@color/accent_soft</item>
+        <item name="colorOnSecondaryContainer">@color/ink</item>
+        <item name="colorSurface">@color/card</item>
+        <item name="colorOnSurface">@color/ink</item>
+        <item name="colorSurfaceVariant">@color/card</item>
+        <item name="colorOnSurfaceVariant">@color/muted</item>
+        <item name="colorOutline">@color/stroke</item>
+        <item name="colorSurfaceContainer">@color/card</item>
+        <item name="colorSurfaceContainerLow">@color/card</item>
+        <item name="colorSurfaceContainerHigh">@color/card</item>
+        <item name="colorSurfaceContainerHighest">@color/card</item>
+        <item name="colorSurfaceInverse">@color/ink</item>
+        <item name="colorOnSurfaceInverse">@color/card</item>
+        <item name="colorPrimaryInverse">@color/card</item>
+        <item name="colorError">@color/danger</item>
         <item name="android:fontFamily">sans</item><item name="android:windowBackground">@color/paper</item>
         <item name="android:statusBarColor">@color/paper</item><item name="android:windowLightStatusBar">true</item>
         <item name="android:navigationBarColor">@color/paper</item><item name="android:windowLightNavigationBar">true</item>

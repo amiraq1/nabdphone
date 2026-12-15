@@ -12,11 +12,11 @@
     <string name="notif_pause">إيقاف مؤقت</string>
     <string name="notif_bind_failed_title">تعذّر تشغيل الجسر</string>
     <string name="notif_bind_failed_text">المنفذ 8765 مشغول بتطبيق آخر أو تعذّر الربط. لم يبدأ الخادم.</string>
-    <string name="pairing_status_valid">نافذة الاقتران مفتوحة وتُغلق بعد %1$s</string>
-    <string name="pairing_status_expired">نافذة الاقتران مغلقة. اضغط «فتح نافذة الاقتران».</string>
-    <string name="pairing_status_none">نافذة الاقتران مغلقة (استُهلك الرمز أو أُبطل). اضغط «فتح نافذة الاقتران».</string>
+    <string name="pairing_status_valid">صالح لمدة %1$s</string>
+    <string name="pairing_status_expired">انتهت صلاحية الرمز. أنشئ رمزًا جديدًا.</string>
+    <string name="pairing_status_none">لا يوجد رمز نشط. أنشئ رمزًا جديدًا.</string>
     <string name="pairing_code_hidden">••••••</string>
-    <string name="pairing_open_button">فتح نافذة الاقتران (10 دقائق)</string>
+    <string name="pairing_open_button">رمز جديد</string>
     <string name="pairing_close_button">إغلاق نافذة الاقتران الآن</string>
     <string name="remote_title">الوصول عن بُعد (Tailscale)</string>
     <string name="mode_local">محلي فقط (افتراضي)</string>

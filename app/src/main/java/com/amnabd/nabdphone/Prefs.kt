@@ -22,6 +22,8 @@ object Prefs {
     const val KEY_TS_AUTHKEY_WRAPPED = "ts_authkey_wrapped"
     const val KEY_PAIRING_FAILURES = "pairing_failures"
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
+    /** UI-only: the first-run welcome slides are shown once, then never again. */
+    const val KEY_ONBOARDING_DONE = "onboarding_done"
 
     /** Preference keys that change what the read policy allows. Only these invalidate an in-flight read. */
     val POLICY_KEYS: Set<String> = setOf(KEY_GUARD, KEY_PAUSE, KEY_EXTRA_SENSITIVE)
@@ -40,4 +42,5 @@ object Prefs {
     fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
     fun approveEachControl(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_APPROVE_EACH, false)
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
+    fun onboardingDone(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ONBOARDING_DONE, false)
 }

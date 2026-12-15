@@ -16,6 +16,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.view.Choreographer
@@ -296,6 +297,7 @@ internal class PulseOrbController(
         const val WAIT_TAIL_MS = 250L
         const val TOP_MARGIN_DP = 4f
         const val MIN_DISPLAY_MS = 150L
+        const val IDLE_TICK_MS = 500L
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -303,9 +305,12 @@ internal class PulseOrbController(
     private var view: PulseOrbView? = null
     private var params: WindowManager.LayoutParams? = null
     private var fadeAnim: SpringAnimator? = null
-    private var autoHide: Runnable? = null
+    private var returnToIdle: Runnable? = null
     private var state = OrbState()
     private var tickerRunning = false
+    private var idleTickerRunning = false
+    private var lastIdleTickMs = 0L
+    private var actionActive = false
     private var lastFrameNs = 0L
     private var phaseMs = 0.0
     private var generation = 0
@@ -379,12 +384,139 @@ internal class PulseOrbController(
         }
     }
 
+    /**
+     * Persistent visibility entry point. Shows the idle orb when every visibility condition holds,
+     * hides it with the mapped reason when any fails, and respects revoke suppression unless
+     * [clearRevoke] is set (a relevant preference change).
+     */
+    fun showIfSafe(foregroundPkg: String? = null, clearRevoke: Boolean = false) {
+        try {
+            if (destroyed) return
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                refreshMain(foregroundPkg, clearRevoke)
+            } else {
+                main.post {
+                    try {
+                        if (!destroyed) refreshMain(foregroundPkg, clearRevoke)
+                    } catch (_: Throwable) {
+                        // ignore
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // ignore
+        }
+    }
+
+    private fun refreshMain(foregroundPkg: String?, clearRevoke: Boolean) {
+        if (destroyed) return
+        val scale = currentAnimatorScale()
+        val reduced = PulseOrbStateMachine.reducedMotionFor(scale) || safeReducedMotion()
+        val conditions = currentConditions().copy(foregroundPackage = foregroundPkg ?: safeForeground())
+        val next = PulseOrbStateMachine.reduce(
+            state,
+            OrbEvent.ShowIfSafe(conditions, clearRevoke = clearRevoke, reducedMotion = reduced)
+        )
+        if (!next.visible) {
+            if (showing || view != null) {
+                val reason = PulseOrbStateMachine.hideReason(conditions)
+                    ?: next.hideReason
+                    ?: OrbHideReason.POLICY_REFUSAL
+                teardown(reason)
+            } else {
+                state = next
+            }
+            return
+        }
+        if (showing && view != null) {
+            state = next
+            if (!actionActive) {
+                val v = view
+                if (v != null) {
+                    if (reduced) {
+                        state = state.copy(reducedMotion = true)
+                        stopTicker()
+                        stopIdleTicker()
+                        v.animation = OrbAnimation.WAIT
+                        v.reducedMotion = true
+                        v.invalidate()
+                    } else if (!idleTickerRunning) {
+                        if (state.reducedMotion) state = state.copy(reducedMotion = false)
+                        v.animation = OrbAnimation.WAIT
+                        v.reducedMotion = false
+                        startIdleTicker()
+                    }
+                }
+            }
+            return
+        }
+        state = next
+        actionActive = false
+        val (sw, sh) = displaySize()
+        val density = displayDensity()
+        val size = PulseOrbStateMachine.orbSizePx(density, sw, sh)
+        val anchor = PulseOrbStateMachine.anchorCenter(sw, sh, size, TOP_MARGIN_DP * density)
+        val rtl = service.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val v = ensureView(size, rtl)
+        if (v == null) {
+            failAndHide()
+            return
+        }
+        val wasShowing = showing
+        fadeAnim?.let { safeCancel(it) }
+        fadeAnim = null
+        cancelReturnToIdle()
+        stopTicker()
+        stopIdleTicker()
+        v.animation = OrbAnimation.WAIT
+        v.reducedMotion = reduced
+        v.direction = null
+        v.rtl = rtl
+        v.phaseMs = 0f
+        v.armPress = 0f
+        v.pulseScale = 1f
+        v.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        phaseMs = 0.0
+        positionView(anchor.x, anchor.y, size, sw, rtl)
+        if (reduced) {
+            v.alpha = 1f
+            v.reducedMotion = true
+            showing = true
+            v.invalidate()
+        } else {
+            if (!wasShowing) v.alpha = 0f
+            val alpha = SpringValue(if (wasShowing) v.alpha.toDouble() else 0.0, MotionPresets.fade).apply { setTarget(1.0) }
+            val anim = SpringAnimator(
+                alpha,
+                onUpdate = {
+                    try {
+                        v.alpha = alpha.value.toFloat().coerceIn(0f, 1f)
+                    } catch (_: Exception) {
+                        failAndHide()
+                    }
+                }
+            )
+            fadeAnim = anim
+            try {
+                anim.start()
+            } catch (_: Exception) {
+                failAndHide()
+                return
+            }
+            showing = true
+            startIdleTicker()
+        }
+    }
+
     private fun onTriggerMain(tool: String, direction: ScrollDirection?, waitMs: Long) {
+        // The next control action lifts revoke suppression even if the action is later refused.
+        state = state.copy(revoked = false)
         val reason = PulseOrbStateMachine.hideReason(currentConditions())
         if (reason != null) {
             teardown(reason)
             return
         }
+        actionActive = true
         val scale = currentAnimatorScale()
         val reduced = PulseOrbStateMachine.reducedMotionFor(scale) || safeReducedMotion()
         val animation = PulseOrbStateMachine.animationFor(tool)
@@ -404,8 +536,9 @@ internal class PulseOrbController(
 
         fadeAnim?.let { safeCancel(it) }
         fadeAnim = null
-        cancelAutoHide()
+        cancelReturnToIdle()
         stopTicker()
+        stopIdleTicker()
 
         v.animation = animation
         v.reducedMotion = reduced
@@ -479,7 +612,7 @@ internal class PulseOrbController(
             reduced -> baseMs
             else -> PulseOrbStateMachine.scaledDurationMs(baseMs, scale).coerceAtLeast(MIN_DISPLAY_MS)
         }
-        scheduleAutoHide(displayMs)
+        scheduleReturnToIdle(displayMs)
     }
 
     @Suppress("DEPRECATION")
@@ -642,54 +775,124 @@ internal class PulseOrbController(
         }
     }
 
-    private fun scheduleAutoHide(delayMs: Long) {
-        cancelAutoHide()
-        val gen = generation
-        val r = Runnable {
+    private fun startIdleTicker() {
+        stopIdleTicker()
+        val v = view ?: return
+        if (state.reducedMotion || isReducedNow()) {
+            state = state.copy(reducedMotion = true)
+            v.reducedMotion = true
+            v.invalidate()
+            return
+        }
+        v.reducedMotion = false
+        idleTickerRunning = true
+        lastIdleTickMs = SystemClock.uptimeMillis()
+        main.postDelayed(idleTick, IDLE_TICK_MS)
+    }
+
+    private fun stopIdleTicker() {
+        idleTickerRunning = false
+        main.removeCallbacks(idleTick)
+    }
+
+    private val idleTick = object : Runnable {
+        override fun run() {
+            if (!idleTickerRunning) return
             try {
-                if (gen == generation) fadeOutAndHide()
+                if (destroyed || !showing || actionActive) {
+                    idleTickerRunning = false
+                    return
+                }
+                val v = view
+                if (v == null) {
+                    idleTickerRunning = false
+                    return
+                }
+                val scale = currentAnimatorScale()
+                if (state.reducedMotion || PulseOrbStateMachine.reducedMotionFor(scale) || safeReducedMotion()) {
+                    idleTickerRunning = false
+                    state = state.copy(reducedMotion = true)
+                    v.reducedMotion = true
+                    v.invalidate()
+                    return
+                }
+                val now = SystemClock.uptimeMillis()
+                val dt = if (lastIdleTickMs == 0L) {
+                    IDLE_TICK_MS.toDouble()
+                } else {
+                    (now - lastIdleTickMs).toDouble().coerceIn(1.0, IDLE_TICK_MS * 4.0)
+                }
+                lastIdleTickMs = now
+                phaseMs = (phaseMs + dt / scale) % 60_000.0
+                v.animation = OrbAnimation.WAIT
+                v.reducedMotion = false
+                v.phaseMs = phaseMs.toFloat()
+                v.invalidate()
+                main.postDelayed(this, IDLE_TICK_MS)
             } catch (_: Exception) {
                 failAndHide()
             }
         }
-        autoHide = r
+    }
+
+    private fun scheduleReturnToIdle(delayMs: Long) {
+        cancelReturnToIdle()
+        val gen = generation
+        val r = Runnable {
+            try {
+                if (gen == generation) returnToIdleMain()
+            } catch (_: Exception) {
+                failAndHide()
+            }
+        }
+        returnToIdle = r
         main.postDelayed(r, delayMs.coerceAtLeast(1L))
     }
 
-    private fun cancelAutoHide() {
-        autoHide?.let { main.removeCallbacks(it) }
-        autoHide = null
+    private fun cancelReturnToIdle() {
+        returnToIdle?.let { main.removeCallbacks(it) }
+        returnToIdle = null
     }
 
-    private fun fadeOutAndHide() {
+    private fun returnToIdleMain() {
+        if (destroyed) return
+        actionActive = false
+        val scale = currentAnimatorScale()
+        val reduced = PulseOrbStateMachine.reducedMotionFor(scale) || safeReducedMotion()
+        val conditions = currentConditions()
+        val next = PulseOrbStateMachine.reduce(
+            state,
+            OrbEvent.ActionFinished(conditions, reducedMotion = reduced)
+        )
+        if (!next.visible) {
+            val reason = PulseOrbStateMachine.hideReason(conditions)
+                ?: next.hideReason
+                ?: OrbHideReason.POLICY_REFUSAL
+            teardown(reason)
+            return
+        }
+        state = next
         val v = view
         if (v == null) {
-            teardown(OrbHideReason.ACTION_COMPLETE)
+            showing = false
+            refreshMain(conditions.foregroundPackage, clearRevoke = false)
             return
         }
-        if (state.reducedMotion || isReducedNow()) {
-            teardown(OrbHideReason.ACTION_COMPLETE)
-            return
-        }
+        fadeAnim?.let { safeCancel(it) }
+        fadeAnim = null
         stopTicker()
-        val alpha = SpringValue(v.alpha.toDouble().coerceIn(0.0, 1.0), MotionPresets.fade).apply { setTarget(0.0) }
-        val anim = SpringAnimator(
-            alpha,
-            onUpdate = {
-                try {
-                    v.alpha = alpha.value.toFloat().coerceIn(0f, 1f)
-                } catch (_: Exception) {
-                    failAndHide()
-                }
-            },
-            onEnd = { teardown(OrbHideReason.ACTION_COMPLETE) }
-        )
-        fadeAnim = anim
-        try {
-            anim.start()
-        } catch (_: Exception) {
-            failAndHide()
-        }
+        stopIdleTicker()
+        v.animation = OrbAnimation.WAIT
+        v.reducedMotion = reduced
+        v.direction = null
+        v.armPress = 0f
+        v.pulseScale = 1f
+        v.alpha = 1f
+        phaseMs = 0.0
+        v.phaseMs = 0f
+        showing = true
+        v.invalidate()
+        if (!reduced) startIdleTicker()
     }
 
     fun hideImmediately(reason: OrbHideReason) {
@@ -733,7 +936,8 @@ internal class PulseOrbController(
         orbOn = Prefs.pulseOrbOn(service),
         foregroundPackage = safeForeground(),
         extraSensitive = Prefs.extraSensitive(service),
-        guardTriggered = false
+        guardTriggered = false,
+        detached = destroyed
     )
 
     private fun safeForeground(): String? = try {
@@ -779,12 +983,14 @@ internal class PulseOrbController(
 
     private fun teardown(reason: OrbHideReason) {
         showing = false
+        actionActive = false
         state = PulseOrbStateMachine.hide(state, reason)
         generation++
         val fade = fadeAnim
         fadeAnim = null
-        cancelAutoHide()
+        cancelReturnToIdle()
         stopTicker()
+        stopIdleTicker()
         val v = view
         view = null
         params = null

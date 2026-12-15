@@ -3,12 +3,17 @@ package com.amnabd.nabdphone
 import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Decides whether phone_open_url may open a URL. https only by default. Rejects every other scheme,
- * credentials in the URL, and hosts that point back at the phone or its local network (loopback,
- * private and link-local addresses, "localhost"), so the bridge cannot be used to call itself.
- * Pure: no DNS lookups are made (only IP literals are parsed).
+ * credentials in the URL, hosts that point back at the phone or its local network (loopback,
+ * private and link-local addresses, "localhost"), and hosts whose DNS resolution returns any
+ * non-public address or fails.
+ *
+ * Defense-in-depth only: the browser re-resolves the hostname when ACTION_VIEW opens the URL, so
+ * DNS-rebinding TOCTOU remains and on-device human approval stays mandatory.
  */
 object SafeUrlPolicy {
     sealed interface Result {
@@ -17,8 +22,37 @@ object SafeUrlPolicy {
     }
 
     const val MAX_LENGTH = 2048
+    const val DNS_TIMEOUT_MS = 2_000L
 
-    fun check(raw: String?, allowHttp: Boolean = false): Result {
+    /**
+     * Single bounded DNS lookup with no retry loop; fails closed (empty list) on error or timeout.
+     *
+     * Threading limit: `CompletableFuture.supplyAsync` without a custom executor runs on
+     * `ForkJoinPool.commonPool()`, and `InetAddress.getAllByName` is an uninterruptible native
+     * `getaddrinfo` call, so `future.cancel(true)` does not free a hung worker thread until the OS
+     * resolver returns. Concurrent hung lookups can therefore saturate the common pool.
+     */
+    fun defaultResolve(host: String): List<InetAddress> = resolveWithTimeout(host)
+
+    internal fun resolveWithTimeout(
+        host: String,
+        timeoutMs: Long = DNS_TIMEOUT_MS,
+        lookup: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+    ): List<InetAddress> {
+        val future = CompletableFuture.supplyAsync { lookup(host) }
+        return try {
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            future.cancel(true)
+            emptyList()
+        }
+    }
+
+    fun check(
+        raw: String?,
+        allowHttp: Boolean = false,
+        resolve: (String) -> List<InetAddress> = ::defaultResolve
+    ): Result {
         if (raw.isNullOrBlank()) return Result.Denied("invalid_url")
         val s = raw.trim()
         if (s.length > MAX_LENGTH || s.any { it.isISOControl() || it.isWhitespace() }) return Result.Denied("invalid_url")
@@ -31,6 +65,9 @@ object SafeUrlPolicy {
         val host = (uri.host ?: unicodeHost(uri))?.lowercase(Locale.ROOT)?.trimEnd('.') ?: return Result.Denied("invalid_url")
         if (host.isEmpty()) return Result.Denied("invalid_url")
         if (isLocalHost(host)) return Result.Denied("local_address_not_allowed")
+        val addrs = try { resolve(host) } catch (_: Exception) { return Result.Denied("dns_resolution_failed") }
+        if (addrs.isEmpty()) return Result.Denied("dns_resolution_failed")
+        if (addrs.any { isBlockedAddress(it) }) return Result.Denied("local_address_not_allowed")
         return Result.Allowed(s)
     }
 
@@ -58,11 +95,16 @@ object SafeUrlPolicy {
 
     private fun isBlockedLiteral(h: String): Boolean {
         val addr = try { InetAddress.getByName(h) } catch (_: Exception) { return true }
+        return isBlockedAddress(addr)
+    }
+
+    private fun isBlockedAddress(addr: InetAddress): Boolean {
         if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) return true
         val b = addr.address
-        // Unique local IPv6 fc00::/7 and carrier-grade NAT 100.64.0.0/10.
+        // Unique local IPv6 fc00::/7, IPv4 "this network" 0.0.0.0/8, and carrier-grade NAT 100.64.0.0/10.
         if (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc) return true
-        if (b.size == 4 && b[0].toInt() == 100 && (b[1].toInt() and 0xc0) == 64) return true
+        if (b.size == 4 && b[0].toInt() == 0) return true
+        if (b.size == 4 && (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64) return true
         return false
     }
 }

@@ -71,6 +71,14 @@ class McpToolsTest {
             assertEquals(reason, structured.getString("reason"))
             assertEquals("refused:$reason", b.logs.last().third)
         }
+
+        val detailed = ToolsDispatcher.screenshotOutcome("{\"refused\":true,\"reason\":\"overlay_present\",\"detail\":\"TYPE_SYSTEM:com.example.hud\"}")
+        val detailResult = call(Backend(detailed), "phone_screenshot")
+        assertTrue(detailResult.getBoolean("isError"))
+        val detailJson = JSONObject(detailResult.getJSONArray("content").getJSONObject(0).getString("text"))
+        assertEquals("overlay_present", detailJson.getString("reason"))
+        assertEquals("TYPE_SYSTEM:com.example.hud", detailJson.getString("detail"))
+        assertEquals("refused:overlay_present(TYPE_SYSTEM:com.example.hud)", detailed.logResult)
     }
 
     @Test fun anImageOutcomeThatIsMarkedAsAnErrorNeverCarriesImageData() {

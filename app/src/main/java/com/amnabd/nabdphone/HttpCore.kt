@@ -164,7 +164,11 @@ object HttpParser {
             if (headerBytes > HttpCore.MAX_HEADER_BYTES) return HttpRequest(method, target, headers, ByteArray(0), bodyTooLarge = true)
             val idx = line.indexOf(':')
             if (idx > 0) {
-                headers[line.substring(0, idx).trim().lowercase()] = line.substring(idx + 1).trim()
+                val name = line.substring(0, idx).trim().lowercase()
+                if (name in headers) {
+                    return HttpRequest(method, target, headers, ByteArray(0), malformed = true)
+                }
+                headers[name] = line.substring(idx + 1).trim()
             }
         }
 

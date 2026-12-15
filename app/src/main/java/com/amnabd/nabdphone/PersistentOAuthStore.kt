@@ -20,10 +20,20 @@ class PersistentOAuthStore(ctx: Context) : OAuthPort by shared(ctx.applicationCo
 
         @SuppressLint("ApplySharedPref")
         override fun clear(): Boolean = Prefs.prefs(ctx).edit().remove(KEY).commit()
+
+        override fun isLockedDown(): Boolean = Prefs.prefs(ctx).getBoolean(LOCKDOWN_KEY, false)
+
+        @SuppressLint("ApplySharedPref")
+        override fun setLockdown(locked: Boolean): Boolean {
+            val edit = Prefs.prefs(ctx).edit()
+            if (locked) edit.putBoolean(LOCKDOWN_KEY, true) else edit.remove(LOCKDOWN_KEY)
+            return edit.commit()
+        }
     }
 
     companion object {
         private const val KEY = "oauth_store_v1"
+        private const val LOCKDOWN_KEY = "oauth_lockdown_v1"
 
         @Volatile
         private var instance: CachedOAuthStore? = null

@@ -38,5 +38,6 @@ fun controlEnv(
     driver: ControlDriver,
     policy: () -> String? = { null },
     approve: (String, String, String) -> String? = { _, _, _ -> null },
-    approveEvery: Boolean = false
-) = ControlEnv(driver, policy, emptyList(), approve, { approveEvery })
+    approveEvery: Boolean = false,
+    resolveHost: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) }
+) = ControlEnv(driver, policy, emptyList(), approve, { approveEvery }, resolveHost = resolveHost)

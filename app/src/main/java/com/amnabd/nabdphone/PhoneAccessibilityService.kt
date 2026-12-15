@@ -1,6 +1,7 @@
 package com.amnabd.nabdphone
 
 import android.accessibilityservice.AccessibilityService
+import android.content.Intent
 import android.content.SharedPreferences
 import android.graphics.Bitmap
 import android.graphics.Rect
@@ -21,24 +22,102 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private val windowRevision = WindowRevision()
-    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key -> windowRevision.onPreferenceChanged(key) }
+    private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+        windowRevision.onPreferenceChanged(key)
+        onPreferenceChanged(key)
+    }
+    @Volatile
+    private var orbController: PulseOrbController? = null
+    private fun orb(): PulseOrbController {
+        orbController?.let { return it }
+        return synchronized(this) {
+            orbController ?: PulseOrbController(this) { orbForegroundPackage() }.also { orbController = it }
+        }
+    }
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
+        orb().showIfSafe()
     }
     override fun onDestroy() {
+        orbController?.destroy()
+        orbController = null
         if (instance === this) instance = null
         ApprovalGate.queue.cancelAll()
         windowRevision.bump()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onDestroy()
     }
+    override fun onUnbind(intent: Intent?): Boolean {
+        orbController?.destroy()
+        orbController = null
+        return super.onUnbind(intent)
+    }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) windowRevision.bump()
+            event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            windowRevision.bump()
+            orbController?.showIfSafe(orbForegroundPackage())
+        }
     }
-    override fun onInterrupt() { windowRevision.bump() }
+    override fun onInterrupt() {
+        windowRevision.bump()
+        orbController?.hideImmediately(OrbHideReason.DETACH)
+    }
+
+    private fun onPreferenceChanged(key: String?) {
+        val orb = orbController ?: return
+        when (key) {
+            Prefs.KEY_GUARD ->
+                if (Prefs.guardOn(this)) orb.hideImmediately(OrbHideReason.GUARD_TRIGGER)
+                else orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
+            Prefs.KEY_PAUSE, Prefs.KEY_CONTROL_ENABLED, Prefs.KEY_PULSE_ORB,
+            Prefs.KEY_EXTRA_SENSITIVE, null ->
+                orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
+            else -> {}
+        }
+    }
+
+    /**
+     * Package the orb hides for: the active window, plus a live window-list scan so a focused SystemUI
+     * window (shade/dialog) or a visible sensitive/self app window is seen even when the active root
+     * still reports the app underneath. Our own accessibility overlay is ignored.
+     */
+    private fun orbForegroundPackage(): String? {
+        val pkg = currentForegroundPackage()
+        val models = windowModels() ?: return pkg
+        val systemUiFocused = models.any {
+            it.type == WindowPolicy.TYPE_SYSTEM &&
+                (it.isActive || it.isFocused) &&
+                it.packageName == WindowPolicy.SYSTEM_UI_PACKAGE
+        }
+        if (systemUiFocused) return WindowPolicy.SYSTEM_UI_PACKAGE
+        val extras = Prefs.extraSensitive(this)
+        val blockedApp = models.firstOrNull {
+            it.type == WindowPolicy.TYPE_APPLICATION &&
+                (ReadPolicy.isSelf(it.packageName) || SensitiveApps.isSensitive(it.packageName, extras))
+        }?.packageName
+        if (blockedApp != null) return blockedApp
+        if (!ReadPolicy.isSelf(pkg)) return pkg
+        // The root reports our own package when its accessibility overlay is active; only a real app
+        // window of this package is the sensitive case.
+        val selfAppVisible = models.any { it.type == WindowPolicy.TYPE_APPLICATION && ReadPolicy.isSelf(it.packageName) }
+        return if (selfAppVisible) pkg else null
+    }
+
+    private fun hideOrbForRefusal(reason: String) {
+        val orb = orbController ?: return
+        if (!orb.showing) return
+        val mapped = when (reason) {
+            "paused" -> OrbHideReason.PAUSE
+            "sensitive_window", "sensitive_app", "self_app" -> OrbHideReason.SENSITIVE_APP
+            "system_ui_active" -> OrbHideReason.SYSTEM_UI
+            "control_disabled" -> OrbHideReason.DISABLED
+            else -> OrbHideReason.POLICY_REFUSAL
+        }
+        orb.hideImmediately(mapped)
+    }
 
     private fun currentForegroundPackage(): String? {
         return try {
@@ -65,24 +144,41 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun windowsRefusal(): WindowPolicy.Refusal? {
         val models = windowModels() ?: return WindowPolicy.Refusal("unknown_foreground")
-        return WindowPolicy.refusalWithDetail(models, Prefs.guardOn(this), Prefs.extraSensitive(this))
+        return WindowPolicy.refusalWithDetail(
+            models, Prefs.guardOn(this), Prefs.extraSensitive(this),
+            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this))
+        )
     }
 
     /** Live ControlPolicy check for [scopes]; the control tools and every command step call this. */
     fun controlRefusal(scopes: Set<String>): String? = controlRefusalWithDetail(scopes)?.reason
 
-    fun controlRefusalWithDetail(scopes: Set<String>): WindowPolicy.Refusal? = ControlPolicy.refusalWithDetail(
-        Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
-        Prefs.extraSensitive(this), windowModels(), allowOwnIndicator = Prefs.controlIndicatorOn(this),
-        approvalPending = ApprovalGate.queue.hasPending()
-    )
+    fun controlRefusalWithDetail(scopes: Set<String>): WindowPolicy.Refusal? {
+        val refusal = ControlPolicy.refusalWithDetail(
+            Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
+            Prefs.extraSensitive(this), windowModels(),
+            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
+            approvalPending = ApprovalGate.queue.hasPending()
+        )
+        if (refusal != null) hideOrbForRefusal(refusal.reason)
+        return refusal
+    }
 
     private val indicator by lazy { ControlIndicator(this) }
 
-    /** Driver for the control tools; shows the live indicator while an action runs. */
+    /** Driver for the control tools; shows the live indicator (or pulse orb) while an action runs. */
     fun controlDriver(toolLabel: String): ControlDriver {
-        if (Prefs.controlIndicatorOn(this)) indicator.show(toolLabel)
+        val indicatorOn = Prefs.controlIndicatorOn(this)
+        if (Prefs.pulseOrbOn(this)) {
+            val sink: PulseOrbSink = try { orb() } catch (_: Exception) { PulseOrbSink.NONE }
+            return AndroidControlDriver(this, sink)
+        }
+        if (indicatorOn) indicator.show(toolLabel)
         return AndroidControlDriver(this)
+    }
+
+    internal fun hidePulseOrbForRevoke() {
+        orbController?.hideImmediately(OrbHideReason.REVOKE)
     }
 
     internal fun rootNode(): AccessibilityNodeInfo? = try { rootInActiveWindow } catch (_: Exception) { null }

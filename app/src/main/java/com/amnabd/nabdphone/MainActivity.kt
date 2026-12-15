@@ -604,6 +604,12 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }
         }
+        val pulseOrbSwitch = findViewById<MaterialSwitch>(R.id.pulseOrbSwitch)
+        pulseOrbSwitch.isChecked = Prefs.prefs(this).getBoolean(Prefs.KEY_PULSE_ORB, true)
+        pulseOrbSwitch.setOnCheckedChangeListener { _, checked ->
+            if (syncingSwitches) return@setOnCheckedChangeListener
+            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PULSE_ORB, checked).apply()
+        }
         approveEachSwitch.isChecked = Prefs.approveEachControl(this)
         approveEachSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener

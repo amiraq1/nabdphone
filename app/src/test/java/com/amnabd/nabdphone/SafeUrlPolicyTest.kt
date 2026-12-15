@@ -87,4 +87,39 @@ class SafeUrlPolicyTest {
         val throws = SafeUrlPolicy.check("https://error.example.com/") { throw UnknownHostException("fail") }
         assertEquals("dns_resolution_failed", (throws as SafeUrlPolicy.Result.Denied).reason)
     }
+
+    @Test fun dnsTimeoutBoundReturnsDnsResolutionFailed() {
+        assertEquals(2_000L, SafeUrlPolicy.DNS_TIMEOUT_MS)
+        val result = SafeUrlPolicy.check("https://slow.example.com/") { host ->
+            SafeUrlPolicy.resolveWithTimeout(host, timeoutMs = 50L) {
+                Thread.sleep(500L)
+                listOf(publicIp)
+            }
+        }
+        assertEquals("dns_resolution_failed", (result as SafeUrlPolicy.Result.Denied).reason)
+    }
+
+    @Test fun blockedAddressClassifierCoversEveryNonPublicRange() {
+        val ranges = mapOf(
+            "ipv4-loopback" to listOf("127.0.0.1", "127.255.255.254"),
+            "ipv6-loopback" to listOf("::1"),
+            "ipv4-private" to listOf("10.0.0.1", "172.16.0.1", "192.168.1.1"),
+            "ipv6-private-ula" to listOf("fc00::1", "fd12:3456:789a::1", "fec0::1"),
+            "ipv4-link-local" to listOf("169.254.169.254"),
+            "ipv6-link-local" to listOf("fe80::1"),
+            "cgnat" to listOf("100.64.0.1", "100.127.255.254"),
+            "ipv4-multicast" to listOf("224.0.0.1", "239.255.255.250"),
+            "ipv6-multicast" to listOf("ff02::1"),
+            "ipv4-unspecified" to listOf("0.0.0.0", "0.1.2.3"),
+            "ipv6-unspecified" to listOf("::")
+        )
+        for ((rangeName, ips) in ranges) {
+            for (ip in ips) {
+                val addr = InetAddress.getByName(ip)
+                val res = SafeUrlPolicy.check("https://range-test.example.com/") { listOf(addr) }
+                assertTrue("$rangeName ($ip) should be denied", res is SafeUrlPolicy.Result.Denied)
+                assertEquals("$rangeName ($ip)", "local_address_not_allowed", (res as SafeUrlPolicy.Result.Denied).reason)
+            }
+        }
+    }
 }

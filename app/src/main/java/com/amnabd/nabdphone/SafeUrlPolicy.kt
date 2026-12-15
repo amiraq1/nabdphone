@@ -24,11 +24,24 @@ object SafeUrlPolicy {
     const val MAX_LENGTH = 2048
     const val DNS_TIMEOUT_MS = 2_000L
 
-    /** Single bounded DNS lookup with no retry loop; fails closed (empty list) on error or timeout. */
-    fun defaultResolve(host: String): List<InetAddress> {
-        val future = CompletableFuture.supplyAsync { InetAddress.getAllByName(host).toList() }
+    /**
+     * Single bounded DNS lookup with no retry loop; fails closed (empty list) on error or timeout.
+     *
+     * Threading limit: `CompletableFuture.supplyAsync` without a custom executor runs on
+     * `ForkJoinPool.commonPool()`, and `InetAddress.getAllByName` is an uninterruptible native
+     * `getaddrinfo` call, so `future.cancel(true)` does not free a hung worker thread until the OS
+     * resolver returns. Concurrent hung lookups can therefore saturate the common pool.
+     */
+    fun defaultResolve(host: String): List<InetAddress> = resolveWithTimeout(host)
+
+    internal fun resolveWithTimeout(
+        host: String,
+        timeoutMs: Long = DNS_TIMEOUT_MS,
+        lookup: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
+    ): List<InetAddress> {
+        val future = CompletableFuture.supplyAsync { lookup(host) }
         return try {
-            future.get(DNS_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            future.get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
             future.cancel(true)
             emptyList()
@@ -88,9 +101,10 @@ object SafeUrlPolicy {
     private fun isBlockedAddress(addr: InetAddress): Boolean {
         if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) return true
         val b = addr.address
-        // Unique local IPv6 fc00::/7 and carrier-grade NAT 100.64.0.0/10.
+        // Unique local IPv6 fc00::/7, IPv4 "this network" 0.0.0.0/8, and carrier-grade NAT 100.64.0.0/10.
         if (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc) return true
-        if (b.size == 4 && b[0].toInt() == 100 && (b[1].toInt() and 0xc0) == 64) return true
+        if (b.size == 4 && b[0].toInt() == 0) return true
+        if (b.size == 4 && (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64) return true
         return false
     }
 }

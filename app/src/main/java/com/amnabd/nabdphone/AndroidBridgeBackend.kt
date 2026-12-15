@@ -228,6 +228,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     private fun getNotifications(): ToolOutcome {
+        try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_notifications") } catch (_: Exception) {}
         if (isPaused()) return refuse("paused")
         val svc = NotificationBridgeService.instance ?: return refuse("notification_bridge_disabled")
         val views = NotificationFilter.filter(svc.models(), Prefs.extraSensitive(appCtx))
@@ -282,6 +283,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     private fun readTreeTool(): ToolOutcome {
+        try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_tree") } catch (_: Exception) {}
         if (isPaused()) return refuse("paused")
         val service = PhoneAccessibilityService.instance ?: return refuse("accessibility_unavailable")
         // The service enforces ReadPolicy on the same root it serializes.

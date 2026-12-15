@@ -239,6 +239,9 @@ interface PulseOrbSink {
     fun onOpenApp() {}
     fun onWait(ms: Long) {}
 
+    /** Read tools (phone_get_tree / phone_get_notifications) put the character in READING mode. */
+    fun onRead(tool: String) {}
+
     companion object {
         val NONE: PulseOrbSink = object : PulseOrbSink {}
     }

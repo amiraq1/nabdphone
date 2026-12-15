@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="orb_state_idle">جاهز</string>
+    <string name="orb_state_reading">يقرأ الشاشة</string>
+    <string name="orb_state_control">ينفّذ: %1$s</string>
+    <string name="orb_state_paused">متوقف مؤقتًا</string>
+    <string name="orb_action_pause">إيقاف</string>
+    <string name="orb_action_resume">استئناف</string>
+    <string name="orb_action_approve">موافقة</string>
+    <string name="orb_action_deny">رفض</string>
+    <string name="orb_approval_title_default">طلب موافقة</string>
+
+    <string name="orb_cd_body_idle">كرة النبض: جاهزة. انقر لعرض لوحة التحكم، واضغط مطولًا لفتح التطبيق</string>
+    <string name="orb_cd_body_reading">كرة النبض: تقرأ الشاشة</string>
+    <string name="orb_cd_body_control">كرة النبض: تنفّذ %1$s. انقر لعرض لوحة التحكم</string>
+    <string name="orb_cd_body_paused">كرة النبض: متوقف مؤقتًا. انقر لعرض خيار الاستئناف</string>
+    <string name="orb_cd_body_expanded">لوحة التحكم: %1$s</string>
+    <string name="orb_cd_body_approval">طلب موافقة: %1$s. %2$s. متبقٍ %3$d ثانية</string>
+    <string name="orb_cd_body_approval_nodetail">طلب موافقة: %1$s. متبقٍ %2$d ثانية</string>
+    <string name="orb_cd_pause_button">إيقاف مؤقت</string>
+    <string name="orb_cd_resume_button">استئناف التشغيل</string>
+    <string name="orb_cd_approve_button">موافقة على الطلب</string>
+    <string name="orb_cd_deny_button">رفض الطلب</string>
+</resources>

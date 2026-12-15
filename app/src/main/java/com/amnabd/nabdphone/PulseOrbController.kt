@@ -1,0 +1,786 @@
+package com.amnabd.nabdphone
+
+import android.accessibilityservice.AccessibilityService
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PathMeasure
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.util.Log
+import android.view.Choreographer
+import android.view.Gravity
+import android.view.View
+import android.view.WindowManager
+import com.amnabd.nabdphone.motion.Motion
+import com.amnabd.nabdphone.motion.MotionPresets
+import com.amnabd.nabdphone.motion.SpringAnimator
+import com.amnabd.nabdphone.motion.SpringValue
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+
+internal class PulseOrbView(context: Context) : View(context) {
+    var animation: OrbAnimation = OrbAnimation.WAIT
+    var reducedMotion: Boolean = false
+    var direction: ScrollDirection? = null
+    var phaseMs: Float = 0f
+    var armPress: Float = 0f
+    var pulseScale: Float = 1f
+    var rtl: Boolean = false
+
+    private val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val highlightPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x66FFFFFF.toInt()
+    }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = 0x55FFFFFF.toInt()
+    }
+    private val armPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = 0xFF234033.toInt()
+    }
+    private val shadowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = 0x332F4F3F
+    }
+    private val ripplePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = AMBER
+    }
+    private val heartbeatGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = AMBER_LIGHT
+    }
+    private val heartbeatPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+        color = AMBER_LIGHT
+    }
+    private val arcPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = AMBER
+    }
+    private val clipPath = Path()
+    private val heartbeatPath = Path()
+    private val arcSourcePath = Path()
+    private val arcSegmentPath = Path()
+    private val arcMeasure = PathMeasure()
+    private val rect = RectF()
+    private var bodyCenterX = 0f
+    private var bodyCenterY = 0f
+    private var bodyRadius = 0f
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val size = min(w, h).toFloat().coerceAtLeast(1f)
+        bodyRadius = size * 0.275f
+        bodyCenterX = w / 2f
+        bodyCenterY = h / 2f
+        bodyPaint.shader = RadialGradient(
+            bodyCenterX - bodyRadius * 0.35f,
+            bodyCenterY - bodyRadius * 0.38f,
+            bodyRadius * 1.55f,
+            intArrayOf(ORB_LIGHT, ORB_MID, ORB_DEEP),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP
+        )
+        rimPaint.strokeWidth = size * 0.012f
+        armPaint.strokeWidth = size * 0.075f
+        ripplePaint.strokeWidth = size * 0.035f
+        heartbeatPaint.strokeWidth = size * 0.035f
+        heartbeatGlowPaint.strokeWidth = size * 0.07f
+        arcPaint.strokeWidth = size * 0.03f
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (bodyRadius <= 0f) onSizeChanged(width, height, 0, 0)
+        val size = min(w, h)
+        if (size <= 0f || bodyRadius <= 0f) return
+        val animated = !reducedMotion
+        var bob = 0f
+        var hop = 0f
+        val scale = if (animated) pulseScale.coerceIn(0.75f, 1.25f) else 1f
+        if (animated) {
+            when (animation) {
+                OrbAnimation.WAIT -> bob = sin(phaseMs / 650f * TWO_PI).toFloat() * size * 0.03f
+                OrbAnimation.OPEN_APP -> {
+                    val p = ((phaseMs % 650f) / 650f).coerceIn(0f, 1f)
+                    hop = -sin(p * PI.toFloat()).toFloat() * size * 0.13f
+                }
+                else -> {}
+            }
+        }
+        val cx = bodyCenterX
+        val cy = bodyCenterY + bob + hop
+        canvas.save()
+        canvas.scale(scale, scale, cx, cy)
+
+        canvas.drawOval(
+            rect.apply { set(cx - bodyRadius * 0.85f, bodyCenterY + bodyRadius * 0.95f, cx + bodyRadius * 0.85f, bodyCenterY + bodyRadius * 1.16f) },
+            shadowPaint
+        )
+        if (animated) {
+            when (animation) {
+                OrbAnimation.TAP -> {
+                    val p = ((phaseMs % 700f) / 700f).coerceIn(0f, 1f)
+                    drawRipple(canvas, cx, cy, bodyRadius * (1.0f + p * 0.65f), (1f - p) * 0.75f)
+                }
+                OrbAnimation.OPEN_APP -> {
+                    for (i in 0 until 2) {
+                        val p = ((phaseMs + i * 325f) % 650f) / 650f
+                        drawRipple(canvas, cx, cy, bodyRadius * (1.0f + p * 0.6f), (1f - p) * 0.6f)
+                    }
+                }
+                else -> {}
+            }
+        }
+        drawArms(canvas, cx, cy, size, animated)
+        canvas.drawCircle(cx, cy, bodyRadius, bodyPaint)
+        canvas.drawCircle(cx, cy, bodyRadius, rimPaint)
+        canvas.drawOval(
+            rect.apply { set(cx - bodyRadius * 0.55f, cy - bodyRadius * 0.74f, cx - bodyRadius * 0.02f, cy - bodyRadius * 0.22f) },
+            highlightPaint
+        )
+        drawHeartbeat(canvas, cx, cy, animated)
+        if (animated && animation == OrbAnimation.SCROLL) drawScrollArc(canvas, cx, cy)
+        canvas.restore()
+    }
+
+    private fun drawRipple(canvas: Canvas, cx: Float, cy: Float, radius: Float, alpha: Float) {
+        ripplePaint.alpha = (alpha * 255f).toInt().coerceIn(0, 255)
+        canvas.drawCircle(cx, cy, radius, ripplePaint)
+    }
+
+    private fun drawArms(canvas: Canvas, cx: Float, cy: Float, size: Float, animated: Boolean) {
+        var leftDx = 0f
+        var leftDy = 0f
+        var rightDx = 0f
+        var rightDy = 0f
+        if (animated) {
+            when (animation) {
+                OrbAnimation.TYPE -> {
+                    val p = phaseMs / 110f * TWO_PI
+                    leftDy = sin(p).toFloat() * size * 0.04f
+                    rightDy = sin(p + PI.toFloat()).toFloat() * size * 0.04f
+                }
+                OrbAnimation.TAP -> {
+                    val press = armPress.coerceIn(0f, 1.2f)
+                    rightDy = press * size * 0.09f
+                    rightDx = press * size * 0.025f
+                }
+                OrbAnimation.SCROLL -> {
+                    val p = ((phaseMs % 600f) / 600f).coerceIn(0f, 1f)
+                    val travel = sin(p * PI.toFloat()).toFloat() * size * 0.11f
+                    when (direction ?: ScrollDirection.DOWN) {
+                        ScrollDirection.DOWN -> { leftDy = -travel; rightDy = -travel }
+                        ScrollDirection.UP -> { leftDy = travel; rightDy = travel }
+                        ScrollDirection.RIGHT -> { leftDx = travel; rightDx = travel }
+                        ScrollDirection.LEFT -> { leftDx = -travel; rightDx = -travel }
+                    }
+                }
+                OrbAnimation.WAIT -> {
+                    val p = sin(phaseMs / 650f * TWO_PI).toFloat() * size * 0.015f
+                    leftDy = p
+                    rightDy = p
+                }
+                else -> {}
+            }
+        }
+        val armLen = bodyRadius * 0.55f
+        val shoulderLeftX = cx - bodyRadius * 0.92f
+        val shoulderRightX = cx + bodyRadius * 0.92f
+        val handLeftX = shoulderLeftX - armLen * 0.65f + leftDx
+        val handLeftY = cy + armLen * 0.16f + leftDy
+        val handRightX = shoulderRightX + armLen * 0.65f + rightDx
+        val handRightY = cy + armLen * 0.16f + rightDy
+        canvas.drawLine(shoulderLeftX, cy, handLeftX, handLeftY, armPaint)
+        canvas.drawLine(shoulderRightX, cy, handRightX, handRightY, armPaint)
+        val handRadius = armPaint.strokeWidth * 0.62f
+        canvas.drawCircle(handLeftX, handLeftY, handRadius, armPaint)
+        canvas.drawCircle(handRightX, handRightY, handRadius, armPaint)
+    }
+
+    private fun drawHeartbeat(canvas: Canvas, cx: Float, cy: Float, animated: Boolean) {
+        val baseY = cy + bodyRadius * 0.12f
+        val pulseW = bodyRadius * 0.68f
+        val travel = if (animated) ((phaseMs % 1100f) / 1100f).coerceIn(0f, 1f) else 0.5f
+        val leftEdge = cx - bodyRadius * 0.88f
+        val span = bodyRadius * 1.76f
+        val progress = if (rtl) 1f - travel else travel
+        val x0 = leftEdge + span * progress - pulseW * 0.5f
+        heartbeatPath.reset()
+        heartbeatPath.moveTo(x0, baseY)
+        heartbeatPath.lineTo(x0 + pulseW * 0.18f, baseY)
+        heartbeatPath.lineTo(x0 + pulseW * 0.30f, baseY - bodyRadius * 0.22f)
+        heartbeatPath.lineTo(x0 + pulseW * 0.42f, baseY + bodyRadius * 0.28f)
+        heartbeatPath.lineTo(x0 + pulseW * 0.55f, baseY - bodyRadius * 0.38f)
+        heartbeatPath.lineTo(x0 + pulseW * 0.68f, baseY + bodyRadius * 0.12f)
+        heartbeatPath.lineTo(x0 + pulseW * 0.80f, baseY)
+        heartbeatPath.lineTo(x0 + pulseW, baseY)
+        canvas.save()
+        // Follow the bobbing body; the static bodyPath would clip in the wrong place while WAIT/OPEN_APP move.
+        clipPath.reset()
+        clipPath.addCircle(cx, cy, bodyRadius, Path.Direction.CW)
+        canvas.clipPath(clipPath)
+        heartbeatGlowPaint.alpha = 70
+        canvas.drawPath(heartbeatPath, heartbeatGlowPaint)
+        heartbeatPaint.alpha = 255
+        canvas.drawPath(heartbeatPath, heartbeatPaint)
+        canvas.restore()
+    }
+
+    private fun drawScrollArc(canvas: Canvas, cx: Float, cy: Float) {
+        val reach = bodyRadius * 1.28f
+        val dx = bodyRadius * 0.6f
+        arcSourcePath.reset()
+        when (direction ?: ScrollDirection.DOWN) {
+            ScrollDirection.DOWN -> {
+                arcSourcePath.moveTo(cx + reach, cy - dx)
+                arcSourcePath.quadTo(cx + reach + bodyRadius * 0.22f, cy, cx + reach, cy + dx)
+            }
+            ScrollDirection.UP -> {
+                arcSourcePath.moveTo(cx - reach, cy + dx)
+                arcSourcePath.quadTo(cx - reach - bodyRadius * 0.22f, cy, cx - reach, cy - dx)
+            }
+            ScrollDirection.RIGHT -> {
+                arcSourcePath.moveTo(cx - dx, cy - reach)
+                arcSourcePath.quadTo(cx, cy - reach - bodyRadius * 0.22f, cx + dx, cy - reach)
+            }
+            ScrollDirection.LEFT -> {
+                arcSourcePath.moveTo(cx + dx, cy + reach)
+                arcSourcePath.quadTo(cx, cy + reach + bodyRadius * 0.22f, cx - dx, cy + reach)
+            }
+        }
+        val p = ((phaseMs % 600f) / 600f).coerceIn(0f, 1f)
+        arcMeasure.setPath(arcSourcePath, false)
+        val len = arcMeasure.length
+        if (len <= 0f) return
+        val segLen = len * 0.35f
+        val start = (p * (len - segLen)).coerceIn(0f, (len - segLen).coerceAtLeast(0f))
+        arcSegmentPath.reset()
+        arcMeasure.getSegment(start, (start + segLen).coerceAtMost(len), arcSegmentPath, true)
+        arcPaint.alpha = ((1f - abs(p - 0.5f) * 1.2f) * 220f).toInt().coerceIn(40, 220)
+        canvas.drawPath(arcSegmentPath, arcPaint)
+    }
+
+    private companion object {
+        val TWO_PI = (PI * 2.0).toFloat()
+        val AMBER = 0xFFC88A2B.toInt()
+        val AMBER_LIGHT = 0xFFFFC66B.toInt()
+        val ORB_LIGHT = 0xFFFFE6B8.toInt()
+        val ORB_MID = 0xFF4E7A63.toInt()
+        val ORB_DEEP = 0xFF234033.toInt()
+    }
+}
+
+/**
+ * Canvas-drawn pulse orb overlay. Every entry point is fire-and-forget on the main looper and
+ * swallowed on failure, so a broken animation can never delay, reorder or block a control action.
+ */
+internal class PulseOrbController(
+    private val service: AccessibilityService,
+    private val foregroundPackage: () -> String?
+) : PulseOrbSink {
+    private companion object {
+        const val TAG = "PulseOrb"
+        const val BASE_ACTION_MS = 650L
+        const val OPEN_APP_MS = 750L
+        const val WAIT_TAIL_MS = 250L
+        const val EDGE_MARGIN_DP = 6f
+        const val MIN_DISPLAY_MS = 150L
+    }
+
+    private val main = Handler(Looper.getMainLooper())
+    private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private var view: PulseOrbView? = null
+    private var params: WindowManager.LayoutParams? = null
+    private var travelAnim: SpringAnimator? = null
+    private var fadeAnim: SpringAnimator? = null
+    private var autoHide: Runnable? = null
+    private var state = OrbState()
+    private var centerX = 0f
+    private var centerY = 0f
+    private var tickerRunning = false
+    private var lastFrameNs = 0L
+    private var phaseMs = 0.0
+    private var generation = 0
+    @Volatile
+    private var destroyed = false
+    private val armPress = SpringValue(0.0, MotionPresets.follow)
+    private val pulseScale = SpringValue(1.0, MotionPresets.pop)
+
+    @Volatile
+    var showing = false
+        private set
+
+    override fun onTap(x: Int, y: Int) {
+        trigger("phone_click", OrbPoint(x.toFloat(), y.toFloat()), null, -1L)
+    }
+
+    override fun onType(x: Int, y: Int) {
+        trigger("phone_type", OrbPoint(x.toFloat(), y.toFloat()), null, -1L)
+    }
+
+    override fun onScroll(direction: ScrollDirection, x: Int?, y: Int?) {
+        trigger("phone_scroll", if (x != null && y != null) OrbPoint(x.toFloat(), y.toFloat()) else null, direction, -1L)
+    }
+
+    override fun onOpenApp() {
+        trigger("phone_open_app", null, null, -1L)
+    }
+
+    override fun onWait(ms: Long) {
+        trigger("phone_wait", null, null, ms)
+    }
+
+    private fun trigger(tool: String, target: OrbPoint?, direction: ScrollDirection?, waitMs: Long) {
+        if (destroyed) return
+        try {
+            main.post {
+                try {
+                    if (!destroyed) onTriggerMain(tool, target, direction, waitMs)
+                } catch (_: Exception) {
+                    failAndHide()
+                }
+            }
+        } catch (_: Exception) {
+            // Animation is best effort; the control action continues regardless.
+        }
+    }
+
+    private fun onTriggerMain(tool: String, target: OrbPoint?, direction: ScrollDirection?, waitMs: Long) {
+        val reason = PulseOrbStateMachine.hideReason(currentConditions())
+        if (reason != null) {
+            teardown(reason)
+            return
+        }
+        val scale = currentAnimatorScale()
+        val reduced = PulseOrbStateMachine.reducedMotionFor(scale) || safeReducedMotion()
+        val animation = PulseOrbStateMachine.animationFor(tool)
+        val dm = service.resources.displayMetrics
+        val sw = dm.widthPixels
+        val sh = dm.heightPixels
+        val density = if (dm.density > 0f && !dm.density.isNaN()) dm.density else 1f
+        val size = PulseOrbStateMachine.orbSizePx(density, sw, sh)
+        val margin = EDGE_MARGIN_DP * density
+        val targetPoint = PulseOrbStateMachine.resolveCenter(animation, target, sw, sh, size, margin)
+        val clamped = PulseOrbStateMachine.clampCenter(targetPoint.x, targetPoint.y, size, sw, sh, margin)
+        val rtl = service.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        state = PulseOrbStateMachine.start(animation, reduced, clamped, direction)
+        generation++
+        val v = ensureView(size, rtl)
+        if (v == null) {
+            failAndHide()
+            return
+        }
+        val wasShowing = showing
+        val start = if (wasShowing && view != null) {
+            OrbPoint(centerX, centerY)
+        } else {
+            PulseOrbStateMachine.defaultCenter(sw, sh, size, margin)
+        }
+
+        travelAnim?.let { safeCancel(it) }
+        travelAnim = null
+        fadeAnim?.let { safeCancel(it) }
+        fadeAnim = null
+        cancelAutoHide()
+        stopTicker()
+
+        v.animation = animation
+        v.reducedMotion = reduced
+        v.direction = direction
+        v.rtl = rtl
+        v.phaseMs = 0f
+        v.armPress = 0f
+        v.pulseScale = 1f
+        v.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        centerX = start.x
+        centerY = start.y
+        phaseMs = 0.0
+        positionView(centerX, centerY, size, sw, rtl)
+
+        if (reduced) {
+            if (!wasShowing) v.alpha = 1f
+            centerX = clamped.x
+            centerY = clamped.y
+            positionView(centerX, centerY, size, sw, rtl)
+            v.alpha = 1f
+            v.reducedMotion = true
+            v.invalidate()
+        } else {
+            if (!wasShowing) v.alpha = 0f
+            val tx = SpringValue(centerX.toDouble(), MotionPresets.settle).apply { setTarget(clamped.x.toDouble()) }
+            val ty = SpringValue(centerY.toDouble(), MotionPresets.settle).apply { setTarget(clamped.y.toDouble()) }
+            val alpha = SpringValue(if (wasShowing) v.alpha.toDouble() else 0.0, MotionPresets.fade).apply { setTarget(1.0) }
+            val anim = SpringAnimator(
+                listOf(tx, ty, alpha),
+                onUpdate = {
+                    try {
+                        centerX = tx.value.toFloat()
+                        centerY = ty.value.toFloat()
+                        v.alpha = alpha.value.toFloat().coerceIn(0f, 1f)
+                        positionView(centerX, centerY, size, sw, rtl)
+                    } catch (_: Exception) {
+                        failAndHide()
+                    }
+                }
+            )
+            travelAnim = anim
+            try {
+                anim.start()
+            } catch (_: Exception) {
+                failAndHide()
+                return
+            }
+            armPress.snap(0.0)
+            pulseScale.snap(1.0)
+            when (animation) {
+                OrbAnimation.TAP -> {
+                    armPress.setTarget(1.0, MotionPresets.follow)
+                    val releaseGen = generation
+                    val releaseDelay = PulseOrbStateMachine.scaledDurationMs(160L, scale).coerceAtLeast(1L)
+                    main.postDelayed({
+                        try {
+                            if (releaseGen == generation && !state.reducedMotion) {
+                                armPress.setTarget(0.0, MotionPresets.settle)
+                            }
+                        } catch (_: Exception) {
+                            failAndHide()
+                        }
+                    }, releaseDelay)
+                }
+                OrbAnimation.OPEN_APP -> {
+                    pulseScale.snap(0.82)
+                    pulseScale.setTarget(1.0, MotionPresets.pop)
+                }
+                else -> {}
+            }
+            startTicker()
+        }
+
+        showing = true
+        val baseMs = when {
+            animation == OrbAnimation.WAIT && waitMs > 0L -> waitMs + WAIT_TAIL_MS
+            animation == OrbAnimation.OPEN_APP -> OPEN_APP_MS
+            else -> BASE_ACTION_MS
+        }
+        val displayMs = when {
+            animation == OrbAnimation.WAIT && waitMs > 0L -> baseMs
+            reduced -> baseMs
+            else -> PulseOrbStateMachine.scaledDurationMs(baseMs, scale).coerceAtLeast(MIN_DISPLAY_MS)
+        }
+        scheduleAutoHide(displayMs)
+    }
+
+    private fun ensureView(size: Float, rtl: Boolean): PulseOrbView? {
+        val existing = view
+        val existingParams = params
+        if (existing != null && existingParams != null) {
+            val px = size.toInt().coerceAtLeast(1)
+            if (existingParams.width != px || existingParams.height != px) {
+                existingParams.width = px
+                existingParams.height = px
+                try {
+                    wm.updateViewLayout(existing, existingParams)
+                } catch (e: Exception) {
+                    Log.w(TAG, "updateViewLayout failed: ${e.javaClass.simpleName}")
+                    removeViewOnly()
+                    return null
+                }
+            }
+            existing.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            return existing
+        }
+        return try {
+            val px = size.toInt().coerceAtLeast(1)
+            val v = PulseOrbView(service)
+            v.alpha = 0f
+            v.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+            v.rtl = rtl
+            val lp = WindowManager.LayoutParams(
+                px,
+                px,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = 0
+                y = 0
+            }
+            wm.addView(v, lp)
+            view = v
+            params = lp
+            v
+        } catch (e: Exception) {
+            Log.w(TAG, "addView failed: ${e.javaClass.simpleName}")
+            removeViewOnly()
+            null
+        }
+    }
+
+    private fun positionView(cx: Float, cy: Float, size: Float, screenW: Int, rtl: Boolean) {
+        val p = params ?: return
+        val v = view ?: return
+        val left = cx - size / 2f
+        val top = cy - size / 2f
+        p.x = PulseOrbStateMachine.layoutOffsetX(left, size, screenW, rtl)
+        p.y = top.roundToInt()
+        try {
+            wm.updateViewLayout(v, p)
+        } catch (_: Exception) {
+            failAndHide()
+        }
+    }
+
+    private fun startTicker() {
+        if (tickerRunning) return
+        tickerRunning = true
+        lastFrameNs = 0L
+        try {
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        } catch (_: Exception) {
+            tickerRunning = false
+            failAndHide()
+        }
+    }
+
+    private fun stopTicker() {
+        if (!tickerRunning) return
+        tickerRunning = false
+        try {
+            Choreographer.getInstance().removeFrameCallback(frameCallback)
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
+    private val frameCallback = object : Choreographer.FrameCallback {
+        override fun doFrame(frameTimeNanos: Long) {
+            if (!tickerRunning) return
+            try {
+                val v = view
+                if (v == null) {
+                    tickerRunning = false
+                    return
+                }
+                val scale = currentAnimatorScale()
+                if (state.reducedMotion || PulseOrbStateMachine.reducedMotionFor(scale)) {
+                    tickerRunning = false
+                    v.reducedMotion = true
+                    v.invalidate()
+                    return
+                }
+                val dtMs = if (lastFrameNs == 0L) {
+                    16.0
+                } else {
+                    ((frameTimeNanos - lastFrameNs) / 1_000_000.0).coerceIn(1.0, 50.0)
+                }
+                lastFrameNs = frameTimeNanos
+                val visualDt = dtMs / scale
+                phaseMs = (phaseMs + visualDt) % 60_000.0
+                val dtSeconds = (visualDt / 1000.0).coerceIn(0.0, 0.05)
+                armPress.step(dtSeconds)
+                pulseScale.step(dtSeconds)
+                v.phaseMs = phaseMs.toFloat()
+                v.armPress = armPress.value.toFloat().coerceIn(0f, 1.2f)
+                v.pulseScale = pulseScale.value.toFloat().coerceIn(0.75f, 1.25f)
+                v.invalidate()
+                Choreographer.getInstance().postFrameCallback(this)
+            } catch (_: Exception) {
+                failAndHide()
+            }
+        }
+    }
+
+    private fun scheduleAutoHide(delayMs: Long) {
+        cancelAutoHide()
+        val gen = generation
+        val r = Runnable {
+            try {
+                if (gen == generation) fadeOutAndHide()
+            } catch (_: Exception) {
+                failAndHide()
+            }
+        }
+        autoHide = r
+        main.postDelayed(r, delayMs.coerceAtLeast(1L))
+    }
+
+    private fun cancelAutoHide() {
+        autoHide?.let { main.removeCallbacks(it) }
+        autoHide = null
+    }
+
+    private fun fadeOutAndHide() {
+        val v = view
+        if (v == null) {
+            teardown(OrbHideReason.ACTION_COMPLETE)
+            return
+        }
+        if (state.reducedMotion || isReducedNow()) {
+            teardown(OrbHideReason.ACTION_COMPLETE)
+            return
+        }
+        stopTicker()
+        travelAnim?.let { safeCancel(it) }
+        travelAnim = null
+        val alpha = SpringValue(v.alpha.toDouble().coerceIn(0.0, 1.0), MotionPresets.fade).apply { setTarget(0.0) }
+        val anim = SpringAnimator(
+            alpha,
+            onUpdate = {
+                try {
+                    v.alpha = alpha.value.toFloat().coerceIn(0f, 1f)
+                } catch (_: Exception) {
+                    failAndHide()
+                }
+            },
+            onEnd = { teardown(OrbHideReason.ACTION_COMPLETE) }
+        )
+        fadeAnim = anim
+        try {
+            anim.start()
+        } catch (_: Exception) {
+            failAndHide()
+        }
+    }
+
+    fun hideImmediately(reason: OrbHideReason) {
+        try {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                teardown(reason)
+            } else {
+                main.post {
+                    try {
+                        teardown(reason)
+                    } catch (_: Throwable) {
+                        // ignore
+                    }
+                }
+            }
+        } catch (_: Throwable) {
+            // ignore
+        }
+    }
+
+    fun hideIfUnsafe(foregroundPkg: String?, guardTriggered: Boolean = false) {
+        if (!showing) return
+        val conditions = currentConditions().copy(foregroundPackage = foregroundPkg, guardTriggered = guardTriggered)
+        val reason = PulseOrbStateMachine.hideReason(conditions) ?: return
+        hideImmediately(reason)
+    }
+
+    fun destroy() {
+        destroyed = true
+        hideImmediately(OrbHideReason.DETACH)
+    }
+
+    private fun currentConditions(): OrbConditions = OrbConditions(
+        paused = Prefs.pauseOn(service),
+        controlEnabled = Prefs.controlEnabled(service),
+        orbOn = Prefs.pulseOrbOn(service),
+        foregroundPackage = safeForeground(),
+        extraSensitive = Prefs.extraSensitive(service),
+        guardTriggered = false
+    )
+
+    private fun safeForeground(): String? = try {
+        foregroundPackage()
+    } catch (_: Exception) {
+        null
+    }
+
+    private fun currentAnimatorScale(): Float = try {
+        Settings.Global.getFloat(service.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f)
+    } catch (_: Exception) {
+        1f
+    }
+
+    private fun isReducedNow(): Boolean = try {
+        Motion.reducedMotion(service) || PulseOrbStateMachine.reducedMotionFor(currentAnimatorScale())
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun safeReducedMotion(): Boolean = try {
+        Motion.reducedMotion(service)
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun safeCancel(anim: SpringAnimator) {
+        try {
+            anim.cancel()
+        } catch (_: Exception) {
+            // ignore
+        }
+    }
+
+    private fun failAndHide() {
+        try {
+            teardown(OrbHideReason.ANIMATION_FAILED)
+        } catch (_: Throwable) {
+            removeViewOnly()
+            showing = false
+        }
+    }
+
+    private fun teardown(reason: OrbHideReason) {
+        showing = false
+        state = PulseOrbStateMachine.hide(state, reason)
+        generation++
+        val travel = travelAnim
+        travelAnim = null
+        val fade = fadeAnim
+        fadeAnim = null
+        cancelAutoHide()
+        stopTicker()
+        val v = view
+        view = null
+        params = null
+        if (travel != null) safeCancel(travel)
+        if (fade != null) safeCancel(fade)
+        if (v != null) {
+            try {
+                wm.removeView(v)
+            } catch (e: Exception) {
+                Log.w(TAG, "removeView failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun removeViewOnly() {
+        val v = view
+        view = null
+        params = null
+        if (v != null) {
+            try {
+                wm.removeView(v)
+            } catch (_: Exception) {
+                // ignore
+            }
+        }
+    }
+}

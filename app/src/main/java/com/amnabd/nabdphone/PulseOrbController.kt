@@ -294,7 +294,7 @@ internal class PulseOrbController(
         const val BASE_ACTION_MS = 650L
         const val OPEN_APP_MS = 750L
         const val WAIT_TAIL_MS = 250L
-        const val TOP_MARGIN_DP = 32f
+        const val TOP_MARGIN_DP = 4f
         const val MIN_DISPLAY_MS = 150L
     }
 

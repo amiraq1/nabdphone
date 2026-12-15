@@ -155,6 +155,22 @@ class PulseOrbStateMachineTest {
         assertEquals(60f, small.y, 0.001f)
     }
 
+    @Test fun anchorTopEdgeSitsAtSmallTopMargin() {
+        val density = 3f
+        val margin = 4f * density
+        val normalSize = PulseOrbStateMachine.orbSizePx(density, 1080, 1920)
+        val normal = PulseOrbStateMachine.anchorCenter(1080, 1920, normalSize, margin)
+        assertEquals(540f, normal.x, 0.001f)
+        assertEquals(normalSize / 2f + margin, normal.y, 0.001f)
+        assertEquals(margin, normal.y - normalSize / 2f, 0.001f)
+
+        val smallSize = PulseOrbStateMachine.orbSizePx(density, 400, 300)
+        val small = PulseOrbStateMachine.anchorCenter(400, 300, smallSize, margin)
+        assertEquals(200f, small.x, 0.001f)
+        assertEquals(smallSize / 2f + margin, small.y, 0.001f)
+        assertEquals(margin, small.y - smallSize / 2f, 0.001f)
+    }
+
     @Test fun anchorClampsWhenOrbIsWiderThanDisplay() {
         val wider = PulseOrbStateMachine.anchorCenter(80, 1000, 120f, 10f)
         assertEquals(40f, wider.x, 0.001f)

@@ -157,6 +157,9 @@ class HoldToConfirmHelper(
             }
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    // Keep the surrounding ScrollView from stealing the gesture on a slight finger drift:
+                    // a hold is cancelled by lifting, leaving the button bounds, or pausing — not by jitter.
+                    v.parent?.requestDisallowInterceptTouchEvent(true)
                     springAnim.cancel()
                     machine.onPress(System.currentTimeMillis())
                     v.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -167,11 +170,13 @@ class HoldToConfirmHelper(
                 MotionEvent.ACTION_MOVE -> {
                     if (ticking && !isInsideBounds(event.x, event.y, v.width, v.height)) {
                         cancelHold()
+                        v.parent?.requestDisallowInterceptTouchEvent(false)
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     cancelHold()
+                    v.parent?.requestDisallowInterceptTouchEvent(false)
                     true
                 }
                 else -> false
@@ -207,12 +212,14 @@ class HoldToConfirmHelper(
         machine.reset()
         springAnim.cancel()
         renderProgress(0f)
+        button.parent?.requestDisallowInterceptTouchEvent(false)
     }
 
     private fun resetVisual() {
         machine.reset()
         progressSpring.snap(0.0)
         renderProgress(0f)
+        button.parent?.requestDisallowInterceptTouchEvent(false)
     }
 
     private fun renderProgress(progress: Float) {

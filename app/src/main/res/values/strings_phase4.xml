@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="control_section_title">التحكم بالهاتف</string>
     <string name="control_enabled_title">السماح بالتحكم</string>
     <string name="control_enabled_detail">معطّل افتراضياً. عند تفعيله يستطيع عميل يملك نطاق phone:control النقر والكتابة والتمرير وفتح التطبيقات. التطبيقات الحساسة وهذا التطبيق محظورة دائماً.</string>
     <string name="pulse_orb_title">كرة النبض المتحركة</string>

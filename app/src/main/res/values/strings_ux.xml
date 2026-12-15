@@ -1,0 +1,167 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Bottom navigation -->
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_connect">الربط</string>
+    <string name="nav_protection">الحماية</string>
+    <string name="nav_log">السجل</string>
+
+    <!-- Home: hero card -->
+    <string name="hero_label">حالة التطبيق</string>
+    <string name="hero_not_ready_title">غير مهيأ</string>
+    <string name="hero_not_ready_sub">فعّل خدمة «نبض فون» من إعدادات الجهاز لتبدأ.</string>
+    <string name="hero_not_ready_action">فتح إعدادات إمكانية الوصول</string>
+    <string name="hero_ready_title">جاهز</string>
+    <string name="hero_ready_sub">الخدمة مفعّلة. شغّل الجسر ليصبح الهاتف متاحًا لعميلك.</string>
+    <string name="hero_ready_action">تشغيل الجسر</string>
+    <string name="hero_running_title">يعمل</string>
+    <string name="hero_running_sub">يمكن لعميلك الاتصال بهذا الهاتف الآن.</string>
+    <string name="hero_running_action">عرض رمز الاقتران</string>
+    <string name="hero_paused_title">متوقف مؤقتًا</string>
+    <string name="hero_paused_sub">القراءة والتحكم متوقفان. استأنف عندما تكون جاهزًا.</string>
+    <string name="hero_paused_action">استئناف</string>
+    <string name="hero_remote_title">وصول عن بُعد</string>
+    <string name="hero_remote_sub">الهاتف متاح عبر الشبكة الخارجية. راجع إعدادات الوصول.</string>
+    <string name="hero_remote_action">إدارة الوصول عن بُعد</string>
+
+    <!-- Home: setup checklist -->
+    <string name="setup_title">خطوات البدء</string>
+    <string name="setup_progress">%1$d من %2$d</string>
+    <string name="setup_step_service">تفعيل خدمة إمكانية الوصول</string>
+    <string name="setup_step_service_action">فتح الإعدادات</string>
+    <string name="setup_step_bridge">تشغيل الجسر</string>
+    <string name="setup_step_pair">اقتران عميل</string>
+    <string name="setup_step_pair_action">فتح الربط</string>
+    <string name="setup_step_done_a11y">%1$s — مكتملة</string>
+    <string name="setup_step_pending_a11y">%1$s — غير مكتملة</string>
+    <string name="step_done_mark">✓</string>
+
+    <!-- Home: quick controls and clients -->
+    <string name="quick_controls_title">التحكم السريع</string>
+    <string name="bridge_running_ux">الخادم المحلي يعمل الآن.</string>
+    <string name="bridge_stopped_ux">الخادم المحلي متوقف.</string>
+    <string name="home_clients_title">العملاء المقترنون</string>
+    <string name="home_clients_count">المقترنون: %1$d</string>
+    <string name="home_clients_hint">اضغط لإدارة العملاء والوصول</string>
+
+    <!-- Connect screen -->
+    <string name="connect_title">الربط</string>
+    <string name="connect_subtitle">أنشئ رمزًا وشاركه مع عميلك ليرتبط بهذا الهاتف.</string>
+    <string name="pairing_new_code_created">تم إنشاء رمز اقتران جديد.</string>
+    <string name="pairing_how_title">كيف يرتبط العميل؟</string>
+    <string name="step_number_1">1</string>
+    <string name="step_number_2">2</string>
+    <string name="step_number_3">3</string>
+    <string name="pairing_step_1">انسخ تعليمات الإعداد وأرسلها إلى العميل الذي تستخدمه.</string>
+    <string name="pairing_step_2">سيفتح العميل صفحة الموافقة على هذا الهاتف؛ أدخل رمز الاقتران هناك واضغط «موافقة».</string>
+    <string name="pairing_step_3">بعد الموافقة يتصل العميل بهذا الهاتف، وتظهر عملياته في شاشة السجل.</string>
+    <string name="connect_link_title">رابط الاتصال بالهاتف</string>
+    <string name="connect_link_detail">يستخدمه العميل للاتصال بهذا التطبيق، ويُعرف ببروتوكول MCP.</string>
+
+    <!-- Protection screen -->
+    <string name="protection_title">الحماية</string>
+    <string name="protection_subtitle">تحكم في الخصوصية وما يستطيع العميل فعله.</string>
+    <string name="protection_service_title">خدمة إمكانية الوصول</string>
+    <string name="protection_privacy_title">الخصوصية</string>
+    <string name="protection_control_title">التحكم بالهاتف</string>
+    <string name="control_confirm_title">تشغيل التحكم بالهاتف؟</string>
+    <string name="control_confirm_message">سيتمكن العميل المرتبط من النقر والكتابة والتمرير وفتح التطبيقات على هذا الهاتف. التطبيقات الحساسة وهذا التطبيق تبقى محظورة دائمًا، ويمكنك إيقاف ذلك في أي لحظة.</string>
+    <string name="control_confirm_ok">تشغيل التحكم</string>
+    <string name="packages_empty_ux">لا توجد تطبيقات إضافية محمية.</string>
+    <string name="add_package_ux">إضافة</string>
+    <string name="package_chip_a11y">تطبيق محمي: %1$s</string>
+    <string name="package_added_ux">تمت إضافة التطبيق إلى قائمة الحماية.</string>
+    <string name="package_removed_ux">تم حذف التطبيق من قائمة الحماية.</string>
+    <string name="undo_action">تراجع</string>
+    <string name="clients_section_title">العملاء والوصول</string>
+    <string name="client_created_line">أُنشئ في %1$s</string>
+    <string name="client_row_a11y">العميل %1$s، %2$s</string>
+
+    <!-- Protection: remote access (collapsed by default) -->
+    <string name="remote_summary_local">محلي فقط — لا حاجة لتغييره عادةً</string>
+    <string name="remote_summary_tailnet">شبكة Tailnet الخاصة</string>
+    <string name="remote_summary_funnel">إنترنت عام (Funnel)</string>
+    <string name="remote_expanded">موسّع</string>
+    <string name="remote_collapsed">مطويّ</string>
+    <string name="remote_header_a11y">%1$s، %2$s، %3$s</string>
+    <string name="remote_help">يتيح هذا القسم الوصول من خارج الهاتف عبر Tailscale. اتركه على «محلي فقط» إن لم تكن تحتاجه.</string>
+    <string name="funnel_confirm_title">تشغيل الوصول من الإنترنت العام؟</string>
+    <string name="funnel_confirm_ok">متابعة</string>
+
+    <!-- Log screen -->
+    <string name="log_title">السجل</string>
+    <string name="log_subtitle">آخر العمليات التي نفذها عملاؤك على هذا الهاتف.</string>
+    <string name="log_filter_all">الكل</string>
+    <string name="log_filter_read">قراءة</string>
+    <string name="log_filter_control">تحكم</string>
+    <string name="log_filter_errors">أخطاء</string>
+    <string name="log_empty_title">لا توجد عمليات بعد</string>
+    <string name="log_empty_detail">ستظهر هنا العمليات التي ينفذها عملاؤك على هذا الهاتف، دون أي محتوى من شاشتك.</string>
+    <string name="log_empty_filtered_title">لا توجد عمليات في هذا التصنيف</string>
+    <string name="log_empty_filtered_detail">جرّب تصنيفًا آخر لرؤية المزيد من العمليات.</string>
+    <string name="log_show_all">عرض الكل</string>
+    <string name="log_result_ok">تمّت بنجاح</string>
+    <string name="log_result_refused">مرفوضة</string>
+    <string name="log_result_refused_reason">مرفوضة — %1$s</string>
+    <string name="log_result_error">تعذّرت العملية</string>
+    <string name="log_result_other">نتيجة أخرى</string>
+    <string name="log_reason_paused">التطبيق متوقف مؤقتًا</string>
+    <string name="log_reason_control_disabled">التحكم بالهاتف غير مفعّل</string>
+    <string name="log_reason_accessibility">خدمة إمكانية الوصول غير مفعّلة</string>
+    <string name="log_reason_approval_denied">رفضتَ الطلب</string>
+    <string name="log_reason_approval_timeout">انتهت مهلة الموافقة</string>
+    <string name="log_reason_approval_flood">طلبات موافقة كثيرة متتالية</string>
+    <string name="log_reason_sensitive">التطبيق محمي</string>
+    <string name="log_reason_system_ui">واجهة النظام نشطة</string>
+    <string name="log_reason_unknown_foreground">التطبيق الأمامي غير معروف</string>
+    <string name="log_reason_scope">صلاحية العميل لا تسمح بذلك</string>
+    <string name="log_reason_invalid_tool">أداة غير معروفة</string>
+    <string name="log_reason_invalid_arguments">بيانات الطلب غير صالحة</string>
+    <string name="log_reason_overlay">نافذة أخرى تغطي الشاشة</string>
+    <string name="log_tool_status">قراءة حالة الهاتف</string>
+    <string name="log_tool_get_tree">قراءة محتوى الشاشة</string>
+    <string name="log_tool_screenshot">التقاط لقطة شاشة</string>
+    <string name="log_tool_list_apps">عرض قائمة التطبيقات</string>
+    <string name="log_tool_list_commands">عرض الأوامر المتاحة</string>
+    <string name="log_tool_get_notifications">قراءة الإشعارات</string>
+    <string name="log_tool_click">نقر على الشاشة</string>
+    <string name="log_tool_type">كتابة نص</string>
+    <string name="log_tool_scroll">تمرير الشاشة</string>
+    <string name="log_tool_global_action">إجراء عام (رجوع أو رئيسية أو مهام)</string>
+    <string name="log_tool_open_app">فتح تطبيق</string>
+    <string name="log_tool_open_url">فتح رابط</string>
+    <string name="log_tool_wait">انتظار</string>
+    <string name="log_tool_run_command">تشغيل أمر مسجّل</string>
+    <string name="log_tool_reply_notification">الرد على إشعار</string>
+    <string name="log_tool_unknown">عملية أخرى</string>
+    <string name="log_row_a11y">%1$s، %2$s، %3$s</string>
+    <string name="log_meta_with_client">%1$s · %2$s</string>
+    <string name="log_time_now">الآن</string>
+    <string name="log_time_minute_one">قبل دقيقة</string>
+    <string name="log_time_minute_two">قبل دقيقتين</string>
+    <string name="log_time_minutes_few">قبل %1$d دقائق</string>
+    <string name="log_time_minutes_many">قبل %1$d دقيقة</string>
+    <string name="log_time_hour_one">قبل ساعة</string>
+    <string name="log_time_hour_two">قبل ساعتين</string>
+    <string name="log_time_hours_few">قبل %1$d ساعات</string>
+    <string name="log_time_hours_many">قبل %1$d ساعة</string>
+    <string name="log_time_day_one">قبل يوم</string>
+    <string name="log_time_day_two">قبل يومين</string>
+    <string name="log_time_days_few">قبل %1$d أيام</string>
+    <string name="log_time_days_many">قبل %1$d يوم</string>
+
+    <!-- Onboarding -->
+    <string name="onboarding_welcome_title">مرحبًا بك في نبض فون</string>
+    <string name="onboarding_welcome_sub">هاتفك كخادم محلي آمن لعميلك.</string>
+    <string name="onboarding_page1_title">ماذا يفعل التطبيق؟</string>
+    <string name="onboarding_page1_body">يتيح لعميلك قراءة ما يظهر على شاشتك وإشعاراتك، والتحكم بهاتفك عند السماح بذلك، عبر اتصال محلي آمن. أنت تتحكم بكل شيء من هذه الشاشات.</string>
+    <string name="onboarding_page2_title">ما الذي تحتاجه؟</string>
+    <string name="onboarding_page2_body">تفعيل خدمة «نبض فون» من إعدادات إمكانية الوصول في الجهاز. لا يحتاج التطبيق إلى أي إعداد آخر ليعمل محليًا.</string>
+    <string name="onboarding_page3_title">كيف تربط عميلك؟</string>
+    <string name="onboarding_page3_body">شغّل الجسر، ثم أنشئ رمز اقتران وأدخله في صفحة الموافقة على هذا الهاتف. بعدها تابع كل عملية من شاشة السجل.</string>
+    <string name="onboarding_progress">%1$d من %2$d</string>
+    <string name="onboarding_next">التالي</string>
+    <string name="onboarding_start">ابدأ الإعداد</string>
+    <string name="onboarding_back">السابق</string>
+    <string name="onboarding_skip">تخطي الآن</string>
+</resources>

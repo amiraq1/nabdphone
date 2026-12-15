@@ -3,4 +3,6 @@
     <color name="accent">#C88A2B</color><color name="card">#FFFCF6</color>
     <color name="muted">#506057</color><color name="stroke">#D9D2C4</color>
     <color name="status_connected">#2E7D5B</color><color name="danger">#9B2226</color>
+    <!-- Soft tint of the brand amber, used only for selected/active containers (nav indicator, chips). -->
+    <color name="accent_soft">#F5E7CC</color>
 </resources>

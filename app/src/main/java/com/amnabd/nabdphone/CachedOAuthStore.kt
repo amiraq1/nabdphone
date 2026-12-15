@@ -149,15 +149,17 @@ class CachedOAuthStore(
             revoked && durable
         }
 
-    override fun revokeAll() = synchronized(lock) {
-        val s = store()
-        s.revokeAll()
-        if (storage.clear() && (!storageLockdown || storage.setLockdown(false))) {
-            lastBlob = null
-            storageLockdown = false
-            pendingLockdownPersist = false
-        } else {
-            enterLockdown()
+    override fun revokeAll() {
+        synchronized(lock) {
+            val s = store()
+            s.revokeAll()
+            if (storage.clear() && (!storageLockdown || storage.setLockdown(false))) {
+                lastBlob = null
+                storageLockdown = false
+                pendingLockdownPersist = false
+            } else {
+                enterLockdown()
+            }
         }
     }
 

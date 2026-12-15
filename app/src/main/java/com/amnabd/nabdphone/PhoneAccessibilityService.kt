@@ -181,6 +181,15 @@ class PhoneAccessibilityService : AccessibilityService() {
         orbController?.hideImmediately(OrbHideReason.REVOKE)
     }
 
+    /** UI-only hook: a read tool is running, so the orb can show its READING state. Never throws. */
+    internal fun notifyOrbRead(tool: String) {
+        try {
+            orbController?.onRead(tool)
+        } catch (_: Exception) {
+            // Animation is best effort and never affects the read itself.
+        }
+    }
+
     internal fun rootNode(): AccessibilityNodeInfo? = try { rootInActiveWindow } catch (_: Exception) { null }
     internal fun foregroundPackage(): String? = currentForegroundPackage()
     internal fun dispatch(gesture: android.accessibilityservice.GestureDescription): Boolean {
@@ -224,6 +233,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         denied(pkg)?.let { onResult(refusal(it)); return }
         windowsRefusal()?.let { onResult(refusal(it.reason, it.detail)); return }
         val revision = windowRevision.get()
+        // The orb must never appear in the captured frame: hide it synchronously and restore it
+        // when the capture callback returns (or after the controller's own safety timeout).
+        val orb = orbController
+        orb?.suppressForScreenshot()
         try {
             takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                 override fun onSuccess(screenshot: ScreenshotResult) {
@@ -257,12 +270,19 @@ class PhoneAccessibilityService : AccessibilityService() {
                         software?.recycle()
                         hardware?.recycle()
                         screenshot.hardwareBuffer.close()
+                        orb?.resumeAfterScreenshot()
                     }
                     onResult(result)
                 }
-                override fun onFailure(errorCode: Int) { onResult(refusal("capture_failed")) }
+                override fun onFailure(errorCode: Int) {
+                    orb?.resumeAfterScreenshot()
+                    onResult(refusal("capture_failed"))
+                }
             })
-        } catch (_: Exception) { onResult(refusal("capture_failed")) }
+        } catch (_: Exception) {
+            orb?.resumeAfterScreenshot()
+            onResult(refusal("capture_failed"))
+        }
     }
 
     private fun buildNode(info: AccessibilityNodeInfo): ScreenNode? = ScreenTreeBuilder.build(InfoSource(info))

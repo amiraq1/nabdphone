@@ -1,15 +1,19 @@
 package com.amnabd.nabdphone
 
 import android.accessibilityservice.AccessibilityService
+import android.content.ComponentCallbacks
 import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PixelFormat
+import android.graphics.Point
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
@@ -116,21 +120,12 @@ internal class PulseOrbView(context: Context) : View(context) {
         val size = min(w, h)
         if (size <= 0f || bodyRadius <= 0f) return
         val animated = !reducedMotion
-        var bob = 0f
-        var hop = 0f
-        val scale = if (animated) pulseScale.coerceIn(0.75f, 1.25f) else 1f
-        if (animated) {
-            when (animation) {
-                OrbAnimation.WAIT -> bob = sin(phaseMs / 650f * TWO_PI).toFloat() * size * 0.03f
-                OrbAnimation.OPEN_APP -> {
-                    val p = ((phaseMs % 650f) / 650f).coerceIn(0f, 1f)
-                    hop = -sin(p * PI.toFloat()).toFloat() * size * 0.13f
-                }
-                else -> {}
-            }
+        var scale = if (animated) pulseScale.coerceIn(0.75f, 1.25f) else 1f
+        if (animated && animation == OrbAnimation.WAIT) {
+            scale *= 1f + sin(phaseMs / 650f * TWO_PI).toFloat() * 0.02f
         }
         val cx = bodyCenterX
-        val cy = bodyCenterY + bob + hop
+        val cy = bodyCenterY
         canvas.save()
         canvas.scale(scale, scale, cx, cy)
 
@@ -197,11 +192,6 @@ internal class PulseOrbView(context: Context) : View(context) {
                         ScrollDirection.LEFT -> { leftDx = -travel; rightDx = -travel }
                     }
                 }
-                OrbAnimation.WAIT -> {
-                    val p = sin(phaseMs / 650f * TWO_PI).toFloat() * size * 0.015f
-                    leftDy = p
-                    rightDy = p
-                }
                 else -> {}
             }
         }
@@ -237,7 +227,6 @@ internal class PulseOrbView(context: Context) : View(context) {
         heartbeatPath.lineTo(x0 + pulseW * 0.80f, baseY)
         heartbeatPath.lineTo(x0 + pulseW, baseY)
         canvas.save()
-        // Follow the bobbing body; the static bodyPath would clip in the wrong place while WAIT/OPEN_APP move.
         clipPath.reset()
         clipPath.addCircle(cx, cy, bodyRadius, Path.Direction.CW)
         canvas.clipPath(clipPath)
@@ -305,7 +294,7 @@ internal class PulseOrbController(
         const val BASE_ACTION_MS = 650L
         const val OPEN_APP_MS = 750L
         const val WAIT_TAIL_MS = 250L
-        const val EDGE_MARGIN_DP = 6f
+        const val TOP_MARGIN_DP = 32f
         const val MIN_DISPLAY_MS = 150L
     }
 
@@ -313,12 +302,9 @@ internal class PulseOrbController(
     private val wm = service.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private var view: PulseOrbView? = null
     private var params: WindowManager.LayoutParams? = null
-    private var travelAnim: SpringAnimator? = null
     private var fadeAnim: SpringAnimator? = null
     private var autoHide: Runnable? = null
     private var state = OrbState()
-    private var centerX = 0f
-    private var centerY = 0f
     private var tickerRunning = false
     private var lastFrameNs = 0L
     private var phaseMs = 0.0
@@ -328,36 +314,62 @@ internal class PulseOrbController(
     private val armPress = SpringValue(0.0, MotionPresets.follow)
     private val pulseScale = SpringValue(1.0, MotionPresets.pop)
 
+    private val configCallbacks = object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+            try {
+                main.post {
+                    try {
+                        if (!destroyed) repositionAtAnchor()
+                    } catch (_: Exception) {
+                        failAndHide()
+                    }
+                }
+            } catch (_: Exception) {
+                // Animation is best effort; configuration changes never affect control actions.
+            }
+        }
+
+        override fun onLowMemory() {}
+    }
+
+    init {
+        try {
+            service.registerComponentCallbacks(configCallbacks)
+        } catch (_: Exception) {
+            // ignore: the orb still positions itself on every trigger
+        }
+    }
+
     @Volatile
     var showing = false
         private set
 
     override fun onTap(x: Int, y: Int) {
-        trigger("phone_click", OrbPoint(x.toFloat(), y.toFloat()), null, -1L)
+        trigger("phone_click", null, -1L)
     }
 
     override fun onType(x: Int, y: Int) {
-        trigger("phone_type", OrbPoint(x.toFloat(), y.toFloat()), null, -1L)
+        trigger("phone_type", null, -1L)
     }
 
     override fun onScroll(direction: ScrollDirection, x: Int?, y: Int?) {
-        trigger("phone_scroll", if (x != null && y != null) OrbPoint(x.toFloat(), y.toFloat()) else null, direction, -1L)
+        trigger("phone_scroll", direction, -1L)
     }
 
     override fun onOpenApp() {
-        trigger("phone_open_app", null, null, -1L)
+        trigger("phone_open_app", null, -1L)
     }
 
     override fun onWait(ms: Long) {
-        trigger("phone_wait", null, null, ms)
+        trigger("phone_wait", null, ms)
     }
 
-    private fun trigger(tool: String, target: OrbPoint?, direction: ScrollDirection?, waitMs: Long) {
+    private fun trigger(tool: String, direction: ScrollDirection?, waitMs: Long) {
         if (destroyed) return
         try {
             main.post {
                 try {
-                    if (!destroyed) onTriggerMain(tool, target, direction, waitMs)
+                    if (!destroyed) onTriggerMain(tool, direction, waitMs)
                 } catch (_: Exception) {
                     failAndHide()
                 }
@@ -367,7 +379,7 @@ internal class PulseOrbController(
         }
     }
 
-    private fun onTriggerMain(tool: String, target: OrbPoint?, direction: ScrollDirection?, waitMs: Long) {
+    private fun onTriggerMain(tool: String, direction: ScrollDirection?, waitMs: Long) {
         val reason = PulseOrbStateMachine.hideReason(currentConditions())
         if (reason != null) {
             teardown(reason)
@@ -376,16 +388,12 @@ internal class PulseOrbController(
         val scale = currentAnimatorScale()
         val reduced = PulseOrbStateMachine.reducedMotionFor(scale) || safeReducedMotion()
         val animation = PulseOrbStateMachine.animationFor(tool)
-        val dm = service.resources.displayMetrics
-        val sw = dm.widthPixels
-        val sh = dm.heightPixels
-        val density = if (dm.density > 0f && !dm.density.isNaN()) dm.density else 1f
+        val (sw, sh) = displaySize()
+        val density = displayDensity()
         val size = PulseOrbStateMachine.orbSizePx(density, sw, sh)
-        val margin = EDGE_MARGIN_DP * density
-        val targetPoint = PulseOrbStateMachine.resolveCenter(animation, target, sw, sh, size, margin)
-        val clamped = PulseOrbStateMachine.clampCenter(targetPoint.x, targetPoint.y, size, sw, sh, margin)
+        val anchor = PulseOrbStateMachine.anchorCenter(sw, sh, size, TOP_MARGIN_DP * density)
         val rtl = service.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-        state = PulseOrbStateMachine.start(animation, reduced, clamped, direction)
+        state = PulseOrbStateMachine.start(animation, reduced, direction)
         generation++
         val v = ensureView(size, rtl)
         if (v == null) {
@@ -393,14 +401,7 @@ internal class PulseOrbController(
             return
         }
         val wasShowing = showing
-        val start = if (wasShowing && view != null) {
-            OrbPoint(centerX, centerY)
-        } else {
-            PulseOrbStateMachine.defaultCenter(sw, sh, size, margin)
-        }
 
-        travelAnim?.let { safeCancel(it) }
-        travelAnim = null
         fadeAnim?.let { safeCancel(it) }
         fadeAnim = null
         cancelAutoHide()
@@ -414,38 +415,27 @@ internal class PulseOrbController(
         v.armPress = 0f
         v.pulseScale = 1f
         v.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
-        centerX = start.x
-        centerY = start.y
         phaseMs = 0.0
-        positionView(centerX, centerY, size, sw, rtl)
+        positionView(anchor.x, anchor.y, size, sw, rtl)
 
         if (reduced) {
-            if (!wasShowing) v.alpha = 1f
-            centerX = clamped.x
-            centerY = clamped.y
-            positionView(centerX, centerY, size, sw, rtl)
             v.alpha = 1f
             v.reducedMotion = true
             v.invalidate()
         } else {
             if (!wasShowing) v.alpha = 0f
-            val tx = SpringValue(centerX.toDouble(), MotionPresets.settle).apply { setTarget(clamped.x.toDouble()) }
-            val ty = SpringValue(centerY.toDouble(), MotionPresets.settle).apply { setTarget(clamped.y.toDouble()) }
             val alpha = SpringValue(if (wasShowing) v.alpha.toDouble() else 0.0, MotionPresets.fade).apply { setTarget(1.0) }
             val anim = SpringAnimator(
-                listOf(tx, ty, alpha),
+                alpha,
                 onUpdate = {
                     try {
-                        centerX = tx.value.toFloat()
-                        centerY = ty.value.toFloat()
                         v.alpha = alpha.value.toFloat().coerceIn(0f, 1f)
-                        positionView(centerX, centerY, size, sw, rtl)
                     } catch (_: Exception) {
                         failAndHide()
                     }
                 }
             )
-            travelAnim = anim
+            fadeAnim = anim
             try {
                 anim.start()
             } catch (_: Exception) {
@@ -490,6 +480,43 @@ internal class PulseOrbController(
             else -> PulseOrbStateMachine.scaledDurationMs(baseMs, scale).coerceAtLeast(MIN_DISPLAY_MS)
         }
         scheduleAutoHide(displayMs)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun displaySize(): Pair<Int, Int> = try {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val bounds = wm.currentWindowMetrics.bounds
+            bounds.width() to bounds.height()
+        } else {
+            val point = Point()
+            wm.defaultDisplay.getRealSize(point)
+            point.x to point.y
+        }
+    } catch (_: Exception) {
+        val dm = service.resources.displayMetrics
+        dm.widthPixels to dm.heightPixels
+    }
+
+    private fun displayDensity(): Float {
+        val density = service.resources.displayMetrics.density
+        return if (density > 0f && !density.isNaN()) density else 1f
+    }
+
+    private fun repositionAtAnchor() {
+        if (destroyed || !showing) return
+        val (sw, sh) = displaySize()
+        val density = displayDensity()
+        val size = PulseOrbStateMachine.orbSizePx(density, sw, sh)
+        val rtl = service.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
+        val v = ensureView(size, rtl)
+        if (v == null) {
+            failAndHide()
+            return
+        }
+        v.rtl = rtl
+        v.layoutDirection = if (rtl) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        val anchor = PulseOrbStateMachine.anchorCenter(sw, sh, size, TOP_MARGIN_DP * density)
+        positionView(anchor.x, anchor.y, size, sw, rtl)
     }
 
     private fun ensureView(size: Float, rtl: Boolean): PulseOrbView? {
@@ -645,8 +672,6 @@ internal class PulseOrbController(
             return
         }
         stopTicker()
-        travelAnim?.let { safeCancel(it) }
-        travelAnim = null
         val alpha = SpringValue(v.alpha.toDouble().coerceIn(0.0, 1.0), MotionPresets.fade).apply { setTarget(0.0) }
         val anim = SpringAnimator(
             alpha,
@@ -694,6 +719,11 @@ internal class PulseOrbController(
 
     fun destroy() {
         destroyed = true
+        try {
+            service.unregisterComponentCallbacks(configCallbacks)
+        } catch (_: Exception) {
+            // ignore
+        }
         hideImmediately(OrbHideReason.DETACH)
     }
 
@@ -751,8 +781,6 @@ internal class PulseOrbController(
         showing = false
         state = PulseOrbStateMachine.hide(state, reason)
         generation++
-        val travel = travelAnim
-        travelAnim = null
         val fade = fadeAnim
         fadeAnim = null
         cancelAutoHide()
@@ -760,7 +788,6 @@ internal class PulseOrbController(
         val v = view
         view = null
         params = null
-        if (travel != null) safeCancel(travel)
         if (fade != null) safeCancel(fade)
         if (v != null) {
             try {

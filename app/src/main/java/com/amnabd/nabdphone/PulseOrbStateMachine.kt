@@ -35,7 +35,6 @@ data class OrbState(
     val animation: OrbAnimation = OrbAnimation.HIDDEN,
     val reducedMotion: Boolean = false,
     val hideReason: OrbHideReason? = null,
-    val target: OrbPoint? = null,
     val direction: ScrollDirection? = null
 ) {
     val animates: Boolean get() = visible && !reducedMotion
@@ -44,7 +43,6 @@ data class OrbState(
 sealed interface OrbEvent {
     data class Action(
         val tool: String,
-        val target: OrbPoint? = null,
         val direction: ScrollDirection? = null,
         val reducedMotion: Boolean? = null
     ) : OrbEvent
@@ -80,14 +78,12 @@ object PulseOrbStateMachine {
     fun start(
         animation: OrbAnimation,
         reducedMotion: Boolean,
-        target: OrbPoint?,
         direction: ScrollDirection? = null
     ): OrbState = OrbState(
         visible = animation != OrbAnimation.HIDDEN,
         animation = animation,
         reducedMotion = reducedMotion,
         hideReason = null,
-        target = target,
         direction = direction
     )
 
@@ -96,7 +92,6 @@ object PulseOrbStateMachine {
         animation = OrbAnimation.HIDDEN,
         reducedMotion = state.reducedMotion,
         hideReason = reason,
-        target = null,
         direction = null
     )
 
@@ -104,7 +99,6 @@ object PulseOrbStateMachine {
         is OrbEvent.Action -> start(
             animationFor(event.tool),
             event.reducedMotion ?: state.reducedMotion,
-            event.target,
             event.direction
         )
         is OrbEvent.Check -> hideReason(event.conditions)?.let { hide(state, it) } ?: state
@@ -132,23 +126,16 @@ object PulseOrbStateMachine {
         return base.coerceAtMost(bound).coerceAtLeast(1f)
     }
 
-    fun defaultCenter(screenWidth: Int, screenHeight: Int, size: Float, margin: Float): OrbPoint =
-        clampCenter(screenWidth / 2f, screenHeight * 0.18f, size, screenWidth, screenHeight, margin)
-
-    fun resolveCenter(
-        animation: OrbAnimation,
-        requested: OrbPoint?,
-        screenWidth: Int,
-        screenHeight: Int,
-        size: Float,
-        margin: Float
-    ): OrbPoint {
-        val raw = when (animation) {
-            OrbAnimation.OPEN_APP -> OrbPoint(screenWidth / 2f, screenHeight / 2f)
-            OrbAnimation.WAIT -> requested ?: defaultCenter(screenWidth, screenHeight, size, margin)
-            else -> requested ?: defaultCenter(screenWidth, screenHeight, size, margin)
-        }
-        return clampCenter(raw.x, raw.y, size, screenWidth, screenHeight, margin)
+    /**
+     * Fixed physical anchor: horizontally centered on the display, top edge a small margin below
+     * the top edge. Independent of animation, tap target and layout direction. Clamped so the whole
+     * window stays inside the display, falling back to the display center when it cannot fit.
+     */
+    fun anchorCenter(screenWidth: Int, screenHeight: Int, size: Float, topMargin: Float): OrbPoint {
+        val sw = screenWidth.coerceAtLeast(1).toFloat()
+        val half = size.coerceAtLeast(1f) / 2f
+        val margin = if (topMargin.isFinite()) topMargin.coerceAtLeast(0f) else 0f
+        return clampCenter(sw / 2f, half + margin, size, screenWidth, screenHeight, margin)
     }
 
     /** Clamps the orb center (physical screen coordinates) so the whole window stays inside the display. */

@@ -20,20 +20,18 @@ class PulseOrbStateMachineTest {
     }
 
     @Test fun reducerStartsActionAndHidesOnComplete() {
-        val target = OrbPoint(120f, 300f)
         val started = PulseOrbStateMachine.reduce(
             OrbState(),
-            OrbEvent.Action("phone_click", target = target, reducedMotion = false)
+            OrbEvent.Action("phone_click", reducedMotion = false)
         )
         assertTrue(started.visible)
         assertEquals(OrbAnimation.TAP, started.animation)
         assertNull(started.hideReason)
-        assertEquals(target, started.target)
         assertTrue(started.animates)
 
         val scroll = PulseOrbStateMachine.reduce(
             started,
-            OrbEvent.Action("phone_scroll", target = OrbPoint(50f, 60f), direction = ScrollDirection.LEFT)
+            OrbEvent.Action("phone_scroll", direction = ScrollDirection.LEFT)
         )
         assertEquals(OrbAnimation.SCROLL, scroll.animation)
         assertEquals(ScrollDirection.LEFT, scroll.direction)
@@ -78,7 +76,7 @@ class PulseOrbStateMachineTest {
 
     @Test fun reducerCheckAndHideEventsHideImmediately() {
         val visible = PulseOrbStateMachine.start(
-            OrbAnimation.TYPE, reducedMotion = false, target = OrbPoint(10f, 10f)
+            OrbAnimation.TYPE, reducedMotion = false
         )
         val hiddenByCheck = PulseOrbStateMachine.reduce(
             visible,
@@ -109,7 +107,7 @@ class PulseOrbStateMachineTest {
 
         val started = PulseOrbStateMachine.reduce(
             OrbState(),
-            OrbEvent.Action("phone_click", target = OrbPoint(200f, 400f), reducedMotion = true)
+            OrbEvent.Action("phone_click", reducedMotion = true)
         )
         assertTrue(started.visible)
         assertTrue(started.reducedMotion)
@@ -143,21 +141,60 @@ class PulseOrbStateMachineTest {
         assertEquals(30f, tiny.y, 0.001f)
     }
 
-    @Test fun resolveCenterAndOrbSizeAreBounded() {
-        val center = PulseOrbStateMachine.resolveCenter(
-            OrbAnimation.OPEN_APP, OrbPoint(0f, 0f), 1080, 1920, 100f, 10f
-        )
-        assertEquals(540f, center.x, 0.001f)
-        assertEquals(960f, center.y, 0.001f)
-        val clampedTarget = PulseOrbStateMachine.resolveCenter(
-            OrbAnimation.TAP, OrbPoint(-10f, 5000f), 1080, 1920, 100f, 10f
-        )
-        assertEquals(60f, clampedTarget.x, 0.001f)
-        assertEquals(1860f, clampedTarget.y, 0.001f)
-        val wait = PulseOrbStateMachine.resolveCenter(OrbAnimation.WAIT, null, 400, 300, 100f, 10f)
-        assertTrue(wait.x >= 60f && wait.x <= 340f)
-        assertTrue(wait.y >= 60f && wait.y <= 240f)
+    @Test fun anchorIsTopCenterForDisplayAndOrbWidths() {
+        val anchor = PulseOrbStateMachine.anchorCenter(1080, 1920, 100f, 30f)
+        assertEquals(540f, anchor.x, 0.001f)
+        assertEquals(80f, anchor.y, 0.001f)
 
+        val wide = PulseOrbStateMachine.anchorCenter(2560, 1600, 216f, 64f)
+        assertEquals(1280f, wide.x, 0.001f)
+        assertEquals(172f, wide.y, 0.001f)
+
+        val small = PulseOrbStateMachine.anchorCenter(400, 300, 100f, 10f)
+        assertEquals(200f, small.x, 0.001f)
+        assertEquals(60f, small.y, 0.001f)
+    }
+
+    @Test fun anchorClampsWhenOrbIsWiderThanDisplay() {
+        val wider = PulseOrbStateMachine.anchorCenter(80, 1000, 120f, 10f)
+        assertEquals(40f, wider.x, 0.001f)
+        assertEquals(70f, wider.y, 0.001f)
+
+        val tooBigForBoth = PulseOrbStateMachine.anchorCenter(80, 60, 100f, 10f)
+        assertEquals(40f, tooBigForBoth.x, 0.001f)
+        assertEquals(30f, tooBigForBoth.y, 0.001f)
+
+        val negativeMargin = PulseOrbStateMachine.anchorCenter(1000, 2000, 100f, -50f)
+        assertEquals(500f, negativeMargin.x, 0.001f)
+        assertEquals(50f, negativeMargin.y, 0.001f)
+
+        val nanMargin = PulseOrbStateMachine.anchorCenter(1000, 2000, 100f, Float.NaN)
+        assertEquals(50f, nanMargin.y, 0.001f)
+    }
+
+    @Test fun anchorRecomputesCenteredXAfterRotation() {
+        val portrait = PulseOrbStateMachine.anchorCenter(1080, 2400, 216f, 96f)
+        val landscape = PulseOrbStateMachine.anchorCenter(2400, 1080, 216f, 96f)
+        assertEquals(540f, portrait.x, 0.001f)
+        assertEquals(1200f, landscape.x, 0.001f)
+        assertEquals(204f, portrait.y, 0.001f)
+        assertEquals(204f, landscape.y, 0.001f)
+
+        val portraitOffset = PulseOrbStateMachine.layoutOffsetX(portrait.x - 108f, 216f, 1080, rtl = false)
+        val landscapeOffset = PulseOrbStateMachine.layoutOffsetX(landscape.x - 108f, 216f, 2400, rtl = false)
+        assertEquals(432, portraitOffset)
+        assertEquals(1092, landscapeOffset)
+    }
+
+    @Test fun anchorStaysPhysicallyCenteredInRtl() {
+        val anchor = PulseOrbStateMachine.anchorCenter(1000, 2000, 80f, 20f)
+        val left = anchor.x - 40f
+        assertEquals(460f, left, 0.001f)
+        assertEquals(460, PulseOrbStateMachine.layoutOffsetX(left, 80f, 1000, rtl = false))
+        assertEquals(460, PulseOrbStateMachine.layoutOffsetX(left, 80f, 1000, rtl = true))
+    }
+
+    @Test fun orbSizeIsBounded() {
         val normal = PulseOrbStateMachine.orbSizePx(3f, 1080, 1920)
         assertEquals(216f, normal, 0.001f)
         val small = PulseOrbStateMachine.orbSizePx(3f, 120, 160)
@@ -198,14 +235,13 @@ class PulseOrbStateMachineTest {
     }
 
     @Test fun hidePreservesReducedMotionAndStartOfHiddenIsInvisible() {
-        val reduced = PulseOrbStateMachine.start(OrbAnimation.TYPE, reducedMotion = true, target = OrbPoint(1f, 2f))
+        val reduced = PulseOrbStateMachine.start(OrbAnimation.TYPE, reducedMotion = true)
         val hidden = PulseOrbStateMachine.hide(reduced, OrbHideReason.PAUSE)
         assertFalse(hidden.visible)
         assertTrue(hidden.reducedMotion)
         assertEquals(OrbHideReason.PAUSE, hidden.hideReason)
-        assertNull(hidden.target)
 
-        val hiddenStart = PulseOrbStateMachine.start(OrbAnimation.HIDDEN, reducedMotion = false, target = null)
+        val hiddenStart = PulseOrbStateMachine.start(OrbAnimation.HIDDEN, reducedMotion = false)
         assertFalse(hiddenStart.visible)
         assertEquals(OrbAnimation.HIDDEN, hiddenStart.animation)
 

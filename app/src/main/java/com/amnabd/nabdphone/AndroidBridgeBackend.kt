@@ -52,7 +52,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean {
         val revoked = oauth.revokeToken(token, clientId, clientSecret)
-        if (revoked) PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
+        if (revoked) {
+            OneTaskAllow.get(appCtx).onClientAccessRevoked()
+            PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
+        }
         return revoked
     }
 
@@ -61,7 +64,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         oauth.revokeAll()
         synchronized(pairingLock) { clearPairing() }
         window.close()
-        // Pending approvals die with the access they were asked for.
+        // Pending approvals and any temporary one-task allow die with the access they were asked for.
+        OneTaskAllow.get(appCtx).onClientAccessRevoked()
         ApprovalGate.queue.cancelAll()
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
@@ -173,7 +177,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         extraSensitive = Prefs.extraSensitive(appCtx),
         approve = approver(call),
         approveEveryAction = { Prefs.approveEachControl(appCtx) },
-        policyDetail = { service.controlRefusalWithDetail(call.scopes) }
+        policyDetail = { service.controlRefusalWithDetail(call.scopes) },
+        oneTaskAllow = OneTaskAllow.get(appCtx)
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {

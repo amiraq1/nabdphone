@@ -15,11 +15,25 @@ object ReadPolicy {
     fun isSelf(packageName: String?): Boolean =
         packageName != null && (packageName == SELF_PACKAGE || packageName.startsWith("$SELF_PACKAGE."))
 
-    fun refusal(paused: Boolean, guard: Boolean, packageName: String?, extras: List<String>): String? = when {
+    /**
+     * [allow] is the in-memory One-Task Allow. When supplied, a protected app is permitted only while
+     * an active, unexpired allow matches it; otherwise the structured reason is `sensitive_app_blocked`.
+     * The self app and hard-blocked packages can never be permitted.
+     */
+    fun refusal(
+        paused: Boolean,
+        guard: Boolean,
+        packageName: String?,
+        extras: List<String>,
+        allow: OneTaskAllowManager? = null
+    ): String? = when {
         paused -> "paused"
         packageName.isNullOrBlank() -> "unknown_foreground"
         isSelf(packageName) -> "self_app"
-        guard && SensitiveApps.isSensitive(packageName, extras) -> "sensitive_app"
+        guard && SensitiveApps.isSensitive(packageName, extras) ->
+            if (allow != null) {
+                if (allow.permitsRead(packageName)) null else "sensitive_app_blocked"
+            } else "sensitive_app"
         else -> null
     }
 }

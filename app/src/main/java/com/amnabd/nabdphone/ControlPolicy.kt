@@ -5,7 +5,8 @@ package com.amnabd.nabdphone
  * Order: paused, control disabled, missing scope, ReadPolicy, WindowPolicy. The first failing check wins.
  *
  * Unlike reads, control never honours "guard off" for sensitive apps: the sensitive list is always enforced,
- * and this app itself is always refused.
+ * and this app itself is always refused. A sensitive app passes only with an active One-Task Allow whose
+ * scope is READ_AND_CONTROL; the human ApprovalGate still applies on top for risky actions.
  */
 object ControlPolicy {
     fun refusal(
@@ -16,9 +17,10 @@ object ControlPolicy {
         extras: List<String>,
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
-        approvalPending: Boolean = false
+        approvalPending: Boolean = false,
+        allow: OneTaskAllowManager? = null
     ): String? = refusalWithDetail(
-        paused, controlEnabled, scopes, foregroundPackage, extras, windows, allowOwnIndicator, approvalPending
+        paused, controlEnabled, scopes, foregroundPackage, extras, windows, allowOwnIndicator, approvalPending, allow
     )?.reason
 
     fun refusalWithDetail(
@@ -29,26 +31,57 @@ object ControlPolicy {
         extras: List<String>,
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
-        approvalPending: Boolean = false
+        approvalPending: Boolean = false,
+        allow: OneTaskAllowManager? = null
     ): WindowPolicy.Refusal? {
         if (paused) return WindowPolicy.Refusal("paused")
         if (!controlEnabled) return WindowPolicy.Refusal("control_disabled")
         if (Scope.CONTROL !in scopes) return WindowPolicy.Refusal("insufficient_scope")
         if (approvalPending) return WindowPolicy.Refusal("approval_pending")
         if (foregroundPackage == WindowPolicy.SYSTEM_UI_PACKAGE) return WindowPolicy.Refusal("system_ui_active")
-        ReadPolicy.refusal(false, true, foregroundPackage, extras)?.let { return WindowPolicy.Refusal(it) }
+        if (foregroundPackage.isNullOrBlank()) return WindowPolicy.Refusal("unknown_foreground")
+        if (ReadPolicy.isSelf(foregroundPackage)) return WindowPolicy.Refusal("self_app")
+        if (SensitiveApps.isSensitive(foregroundPackage, extras)) {
+            if (allow == null) return WindowPolicy.Refusal("sensitive_app")
+            if (!allow.permitsControl(foregroundPackage)) return WindowPolicy.Refusal("sensitive_app_blocked")
+        }
         // No window list means the screen could not be inspected: fail closed.
         if (windows == null) return WindowPolicy.Refusal("unknown_foreground")
-        return WindowPolicy.refusalWithDetail(windows, true, extras, allowOwnIndicator, allowIme = true)
+        return WindowPolicy.refusalWithDetail(
+            windowsForPolicy(windows, extras, allow), true, extras, allowOwnIndicator, allowIme = true
+        )
+    }
+
+    /**
+     * Keeps WindowPolicy unchanged: an allowed sensitive application window is presented to it as a
+     * neutral non-sensitive package, while every other sensitive window is still refused.
+     */
+    fun windowsForPolicy(
+        windows: List<WindowModel>,
+        extras: List<String>,
+        allow: OneTaskAllowManager?
+    ): List<WindowModel> {
+        if (allow == null) return windows
+        return windows.map { w ->
+            val pkg = w.packageName
+            if (w.type == WindowPolicy.TYPE_APPLICATION && !pkg.isNullOrBlank() &&
+                SensitiveApps.isSensitive(pkg, extras) && allow.permitsRead(pkg)
+            ) w.copy(packageName = "com.nabdphone.allowed")
+            else w
+        }
     }
 
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
-    /** Whether [pkg] may be opened by phone_open_app or a command's launch step. Never this app, never a sensitive one. */
-    fun launchRefusal(pkg: String?, extras: List<String>): String? = when {
+    /** Whether [pkg] may be opened by phone_open_app or a command's launch step. Never this app, never a sensitive one unless allowed. */
+    fun launchRefusal(pkg: String?, extras: List<String>, allow: OneTaskAllowManager? = null): String? = when {
         pkg.isNullOrBlank() || pkg.length > 255 || !packagePattern.matches(pkg) -> "invalid_package"
         ReadPolicy.isSelf(pkg) -> "self_app"
-        SensitiveApps.isSensitive(pkg, extras) -> "sensitive_app"
+        SensitiveApps.isSensitive(pkg, extras) -> when {
+            allow == null -> "sensitive_app"
+            allow.permitsControl(pkg) -> null
+            else -> "sensitive_app_blocked"
+        }
         else -> null
     }
 }

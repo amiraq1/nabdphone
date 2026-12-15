@@ -22,6 +22,7 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.RadioGroup
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -35,6 +36,7 @@ import com.amnabd.nabdphone.motion.SpringValue
 import com.amnabd.nabdphone.motion.StatusPillState
 import com.amnabd.nabdphone.motion.statusPillState
 import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.chip.Chip
@@ -147,6 +149,19 @@ class MainActivity : AppCompatActivity() {
     private lateinit var statusPillDot: View
     private lateinit var statusPillText: TextView
 
+    // Smart tools bottom sheet (smart checkup + one-task allow)
+    private var smartSheet: BottomSheetDialog? = null
+    private var sheetCheckupSummary: TextView? = null
+    private var sheetCheckupContainer: android.widget.LinearLayout? = null
+    private var sheetCheckupGuidance: TextView? = null
+    private var sheetAllowSelected: TextView? = null
+    private var sheetDurationGroup: RadioGroup? = null
+    private var sheetScopeGroup: RadioGroup? = null
+    private var sheetAllowBanner: MaterialCardView? = null
+    private var sheetAllowBannerText: TextView? = null
+    private var selectedAllowPackage: String? = null
+    private var lastAllowActivePackage: String? = null
+
     // ---- Runtime state (display only; refresh functions stay the source of truth) ----
     private var cachedCode: String? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -154,6 +169,7 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             refreshBridgeUi()
             showPendingApproval()
+            updateOneTaskBanner()
             handler.postDelayed(this, 1000)
         }
     }
@@ -381,6 +397,7 @@ class MainActivity : AppCompatActivity() {
                 ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
             } else {
                 // Pause: pause reads and stop the bridge (foreground service Pause action).
+                OneTaskAllow.get(this).onPause()
                 ApprovalGate.queue.cancelAll()
                 val pauseIntent = Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_PAUSE)
                 ContextCompat.startForegroundService(this, pauseIntent)
@@ -582,9 +599,16 @@ class MainActivity : AppCompatActivity() {
         pauseSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, checked).apply()
+            if (checked) {
+                OneTaskAllow.get(this).onPause()
+                ApprovalGate.queue.cancelAll()
+                refreshOpsLog()
+            }
+            updateOneTaskBanner()
             refreshBridgeUi()
         }
         findViewById<MaterialButton>(R.id.openAccessibility).setOnClickListener { openAccessibilitySettings() }
+        findViewById<MaterialButton>(R.id.openSmartTools).setOnClickListener { showSmartToolsSheet() }
 
         controlEnabledSwitch.isChecked = Prefs.controlEnabled(this)
         controlEnabledSwitch.setOnCheckedChangeListener { sw, checked ->
@@ -1018,6 +1042,190 @@ class MainActivity : AppCompatActivity() {
         selectTab(R.id.navHome)
     }
 
+    // ---- Smart tools bottom sheet (device checkup + one-task allow) ----
+
+    private fun showSmartToolsSheet() {
+        if (smartSheet?.isShowing == true) {
+            refreshCheckupUi()
+            updateOneTaskBanner()
+            return
+        }
+        val dialog = BottomSheetDialog(this)
+        val view = layoutInflater.inflate(R.layout.sheet_smart_tools, null)
+        dialog.setContentView(view)
+        smartSheet = dialog
+        sheetCheckupSummary = view.findViewById(R.id.deviceCheckupSummary)
+        sheetCheckupContainer = view.findViewById(R.id.deviceCheckupContainer)
+        sheetCheckupGuidance = view.findViewById(R.id.deviceCheckupGuidance)
+        sheetAllowSelected = view.findViewById(R.id.oneTaskAllowSelectedPackage)
+        sheetDurationGroup = view.findViewById(R.id.oneTaskDurationGroup)
+        sheetScopeGroup = view.findViewById(R.id.oneTaskScopeGroup)
+        sheetAllowBanner = view.findViewById(R.id.oneTaskAllowBanner)
+        sheetAllowBannerText = view.findViewById(R.id.oneTaskAllowBannerText)
+
+        view.findViewById<MaterialButton>(R.id.refreshCheckup).setOnClickListener { refreshCheckupUi() }
+        view.findViewById<MaterialButton>(R.id.selectProtectedApp).setOnClickListener { openProtectedAppPicker() }
+        view.findViewById<MaterialButton>(R.id.grantOneTaskAllow).setOnClickListener { grantSelectedOneTaskAllow() }
+        view.findViewById<MaterialButton>(R.id.cancelOneTaskAllow).setOnClickListener {
+            OneTaskAllow.get(this).revoke("manual")
+            updateOneTaskBanner()
+            refreshOpsLog()
+        }
+        dialog.setOnDismissListener {
+            smartSheet = null
+            sheetCheckupSummary = null
+            sheetCheckupContainer = null
+            sheetCheckupGuidance = null
+            sheetAllowSelected = null
+            sheetDurationGroup = null
+            sheetScopeGroup = null
+            sheetAllowBanner = null
+            sheetAllowBannerText = null
+        }
+        updateAllowSelectedLabel()
+        refreshCheckupUi()
+        updateOneTaskBanner()
+        dialog.show()
+    }
+
+    private fun updateAllowSelectedLabel() {
+        val pkg = selectedAllowPackage
+        sheetAllowSelected?.text = if (pkg == null) getString(R.string.one_task_no_app_selected)
+        else getString(R.string.one_task_selected_app, pkg)
+    }
+
+    private fun openProtectedAppPicker() {
+        val packages = (SensitiveApps.defaultPackages + Prefs.extraSensitive(this)).distinct()
+            .filter { !OneTaskAllowManager.isHardBlocked(it) }.sorted()
+        if (packages.isEmpty()) {
+            Toast.makeText(this, R.string.one_task_no_protected_apps, Toast.LENGTH_SHORT).show()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.one_task_pick_app)
+            .setItems(packages.toTypedArray()) { _, which ->
+                selectedAllowPackage = packages[which]
+                updateAllowSelectedLabel()
+            }
+            .show()
+    }
+
+    private fun grantSelectedOneTaskAllow() {
+        val pkg = selectedAllowPackage
+        if (pkg == null) {
+            Toast.makeText(this, R.string.one_task_pick_first, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val minutes = when (sheetDurationGroup?.checkedRadioButtonId) {
+            R.id.allowDuration2 -> 2
+            R.id.allowDuration5 -> 5
+            else -> 3
+        }
+        val scope = if (sheetScopeGroup?.checkedRadioButtonId == R.id.allowScopeControl) {
+            OneTaskAllowScope.READ_AND_CONTROL
+        } else OneTaskAllowScope.READ_ONLY
+        when (val result = OneTaskAllow.get(this).grant(pkg, minutes, scope)) {
+            is AllowGrantResult.Granted -> {
+                Toast.makeText(this, getString(R.string.one_task_granted_toast, pkg), Toast.LENGTH_SHORT).show()
+                updateOneTaskBanner()
+                refreshOpsLog()
+            }
+            is AllowGrantResult.Refused ->
+                Toast.makeText(this, getString(R.string.one_task_grant_refused, result.reason), Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun refreshCheckupUi() {
+        val summary = sheetCheckupSummary ?: return
+        val container = sheetCheckupContainer ?: return
+        val report = DeviceHealthChecker.check(DeviceHealthReader.snapshot(this))
+        summary.text = getString(R.string.device_checkup_summary, report.readyCount, report.totalCount)
+        container.removeAllViews()
+        for (item in report.items) {
+            val row = android.widget.LinearLayout(this).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(0, dp(8), 0, dp(8))
+            }
+            val titleRow = android.widget.LinearLayout(this).apply { orientation = android.widget.LinearLayout.HORIZONTAL }
+            val title = TextView(this).apply {
+                text = item.title
+                textSize = 15f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink))
+                layoutParams = android.widget.LinearLayout.LayoutParams(0, android.widget.LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val (statusRes, statusColor) = when (item.status) {
+                CheckStatus.OK -> R.string.check_status_ok to R.color.status_connected
+                CheckStatus.ACTION_REQUIRED -> R.string.check_status_action to R.color.danger
+                CheckStatus.OPTIONAL_OFF -> R.string.check_status_optional to R.color.muted
+            }
+            val badge = TextView(this).apply {
+                text = getString(statusRes)
+                textSize = 13f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@MainActivity, statusColor))
+            }
+            titleRow.addView(title)
+            titleRow.addView(badge)
+            row.addView(titleRow)
+            row.addView(TextView(this).apply {
+                text = item.detail
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.muted))
+                setPadding(0, dp(2), 0, 0)
+            })
+            if (item.status != CheckStatus.OK) {
+                val labelRes = if (item.id == CheckId.BRIDGE) R.string.check_action_start_bridge else R.string.check_action_open_settings
+                row.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                    text = getString(labelRes)
+                    minHeight = dp(48)
+                    setOnClickListener { onCheckupAction(item.id) }
+                })
+            }
+            container.addView(row)
+        }
+        val guidance = StringBuilder(getString(R.string.device_checkup_guidance_title))
+        for (line in report.oemGuidance) guidance.append("\n• ").append(line)
+        sheetCheckupGuidance?.text = guidance.toString()
+    }
+
+    private fun onCheckupAction(id: CheckId) {
+        if (id == CheckId.BRIDGE) {
+            if (!LocalServer.running) {
+                ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
+            }
+            handler.postDelayed({ if (!isFinishing) { refreshCheckupUi(); refreshBridgeUi() } }, 800)
+            return
+        }
+        val intent = SafeSettingsLauncher.intentFor(this, id)
+        val opened = intent != null && SafeSettingsLauncher.open(this, intent)
+        if (!opened) Toast.makeText(this, R.string.checkup_settings_unavailable, Toast.LENGTH_LONG).show()
+    }
+
+    private fun updateOneTaskBanner() {
+        val manager = OneTaskAllow.get(this)
+        val active = manager.current()
+        if (active?.packageName != lastAllowActivePackage) {
+            lastAllowActivePackage = active?.packageName
+            if (active == null) refreshOpsLog()
+        }
+        val banner = sheetAllowBanner ?: return
+        val bannerText = sheetAllowBannerText ?: return
+        if (active == null) {
+            banner.visibility = View.GONE
+            return
+        }
+        val secs = ((manager.remainingMs() + 999L) / 1000L).coerceAtLeast(0L)
+        val countdown = String.format(Locale.ROOT, "%d:%02d", secs / 60, secs % 60)
+        val scopeText = getString(
+            if (active.scope == OneTaskAllowScope.READ_AND_CONTROL) R.string.one_task_banner_scope_control
+            else R.string.one_task_banner_scope_read
+        )
+        bannerText.text = getString(
+            R.string.one_task_banner_active, active.packageName, scopeText, countdown
+        )
+        banner.visibility = View.VISIBLE
+    }
+
     // ---- Lifecycle ----
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1037,6 +1245,7 @@ class MainActivity : AppCompatActivity() {
         refreshClients()
         currentLogFilter = filterFromChip(logFilterGroup.checkedChipId)
         refreshOpsLog()
+        updateOneTaskBanner()
         showTab(bottomNav.selectedItemId)
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 1000)
@@ -1074,6 +1283,8 @@ class MainActivity : AppCompatActivity() {
         cachedCode = null
         refreshBridgeUi()
         refreshClients()
+        refreshOpsLog()
+        updateOneTaskBanner()
         showMessage(getString(R.string.revoked_all_toast))
     }
 

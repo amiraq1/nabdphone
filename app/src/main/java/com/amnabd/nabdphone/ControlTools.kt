@@ -13,7 +13,9 @@ class ControlEnv(
     val approveEveryAction: () -> Boolean,
     val allowHttp: Boolean = false,
     val policyDetail: (() -> WindowPolicy.Refusal?)? = null,
-    val resolveHost: (String) -> List<java.net.InetAddress> = SafeUrlPolicy::defaultResolve
+    val resolveHost: (String) -> List<java.net.InetAddress> = SafeUrlPolicy::defaultResolve,
+    /** In-memory One-Task Allow; lets a protected app pass only while an active allow matches. */
+    val oneTaskAllow: OneTaskAllowManager? = null
 )
 
 /**
@@ -189,7 +191,7 @@ object ControlTools {
 
     private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
         val pkg = str(a, "package_name") ?: str(a, "package")
-        ControlPolicy.launchRefusal(pkg, env.extraSensitive)?.let { return refuse(it) }
+        ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow)?.let { return refuse(it) }
         gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
         env.driver.launchApp(pkg)?.let { return refuse(it) }
         return ok("phone_open_app", JSONObject().put("package", pkg))

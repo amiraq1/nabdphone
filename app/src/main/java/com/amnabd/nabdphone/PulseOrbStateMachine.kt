@@ -35,7 +35,8 @@ data class OrbState(
     val animation: OrbAnimation = OrbAnimation.HIDDEN,
     val reducedMotion: Boolean = false,
     val hideReason: OrbHideReason? = null,
-    val direction: ScrollDirection? = null
+    val direction: ScrollDirection? = null,
+    val revoked: Boolean = false
 ) {
     val animates: Boolean get() = visible && !reducedMotion
 }
@@ -48,6 +49,18 @@ sealed interface OrbEvent {
     ) : OrbEvent
 
     data class Check(val conditions: OrbConditions) : OrbEvent
+
+    data class ShowIfSafe(
+        val conditions: OrbConditions,
+        val clearRevoke: Boolean = false,
+        val reducedMotion: Boolean? = null
+    ) : OrbEvent
+
+    data class ActionFinished(
+        val conditions: OrbConditions,
+        val reducedMotion: Boolean? = null
+    ) : OrbEvent
+
     data class Hide(val reason: OrbHideReason) : OrbEvent
     data class ReducedMotion(val reduced: Boolean) : OrbEvent
     data object Complete : OrbEvent
@@ -92,16 +105,54 @@ object PulseOrbStateMachine {
         animation = OrbAnimation.HIDDEN,
         reducedMotion = state.reducedMotion,
         hideReason = reason,
-        direction = null
+        direction = null,
+        revoked = state.revoked || reason == OrbHideReason.REVOKE
     )
+
+    fun idle(state: OrbState, reducedMotion: Boolean = state.reducedMotion): OrbState = OrbState(
+        visible = true,
+        animation = OrbAnimation.WAIT,
+        reducedMotion = reducedMotion,
+        hideReason = null,
+        direction = null,
+        revoked = false
+    )
+
+    /** True only when the persistent conditions hold and revoke suppression is not active. */
+    fun shouldShow(conditions: OrbConditions, revoked: Boolean = false): Boolean =
+        !revoked && hideReason(conditions) == null
 
     fun reduce(state: OrbState, event: OrbEvent): OrbState = when (event) {
         is OrbEvent.Action -> start(
             animationFor(event.tool),
             event.reducedMotion ?: state.reducedMotion,
             event.direction
-        )
+        ).copy(revoked = false)
         is OrbEvent.Check -> hideReason(event.conditions)?.let { hide(state, it) } ?: state
+        is OrbEvent.ShowIfSafe -> {
+            val reason = hideReason(event.conditions)
+            val base = if (event.clearRevoke) state.copy(revoked = false) else state
+            when {
+                reason != null -> hide(base, reason)
+                base.revoked -> base
+                base.visible -> base
+                else -> idle(base, event.reducedMotion ?: base.reducedMotion)
+            }
+        }
+        is OrbEvent.ActionFinished -> {
+            val reason = hideReason(event.conditions)
+            when {
+                !state.visible -> state
+                reason != null -> hide(state, reason)
+                state.revoked -> state
+                else -> state.copy(
+                    animation = OrbAnimation.WAIT,
+                    reducedMotion = event.reducedMotion ?: state.reducedMotion,
+                    hideReason = null,
+                    direction = null
+                )
+            }
+        }
         is OrbEvent.Hide -> hide(state, event.reason)
         is OrbEvent.ReducedMotion -> state.copy(reducedMotion = event.reduced)
         OrbEvent.Complete -> if (state.visible) hide(state, OrbHideReason.ACTION_COMPLETE) else state

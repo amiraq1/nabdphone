@@ -38,6 +38,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
+        orb().showIfSafe()
     }
     override fun onDestroy() {
         orbController?.destroy()
@@ -57,8 +58,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
             event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             windowRevision.bump()
-            val orb = orbController
-            if (orb != null && orb.showing) orb.hideIfUnsafe(orbForegroundPackage())
+            orbController?.showIfSafe(orbForegroundPackage())
         }
     }
     override fun onInterrupt() {
@@ -68,13 +68,13 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun onPreferenceChanged(key: String?) {
         val orb = orbController ?: return
-        if (!orb.showing) return
         when (key) {
-            Prefs.KEY_PAUSE -> if (Prefs.pauseOn(this)) orb.hideImmediately(OrbHideReason.PAUSE)
-            Prefs.KEY_GUARD -> if (Prefs.guardOn(this)) orb.hideImmediately(OrbHideReason.GUARD_TRIGGER)
-            Prefs.KEY_CONTROL_ENABLED -> if (!Prefs.controlEnabled(this)) orb.hideImmediately(OrbHideReason.DISABLED)
-            Prefs.KEY_PULSE_ORB -> if (!Prefs.pulseOrbOn(this)) orb.hideImmediately(OrbHideReason.DISABLED)
-            Prefs.KEY_EXTRA_SENSITIVE, null -> orb.hideIfUnsafe(orbForegroundPackage())
+            Prefs.KEY_GUARD ->
+                if (Prefs.guardOn(this)) orb.hideImmediately(OrbHideReason.GUARD_TRIGGER)
+                else orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
+            Prefs.KEY_PAUSE, Prefs.KEY_CONTROL_ENABLED, Prefs.KEY_PULSE_ORB,
+            Prefs.KEY_EXTRA_SENSITIVE, null ->
+                orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
             else -> {}
         }
     }
@@ -144,7 +144,10 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun windowsRefusal(): WindowPolicy.Refusal? {
         val models = windowModels() ?: return WindowPolicy.Refusal("unknown_foreground")
-        return WindowPolicy.refusalWithDetail(models, Prefs.guardOn(this), Prefs.extraSensitive(this))
+        return WindowPolicy.refusalWithDetail(
+            models, Prefs.guardOn(this), Prefs.extraSensitive(this),
+            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this))
+        )
     }
 
     /** Live ControlPolicy check for [scopes]; the control tools and every command step call this. */

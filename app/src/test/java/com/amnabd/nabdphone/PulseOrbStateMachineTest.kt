@@ -271,4 +271,155 @@ class PulseOrbStateMachineTest {
         assertTrue(OrbGate.allowOwnOverlay(indicatorOn = false, orbOn = true))
         assertTrue(OrbGate.allowOwnOverlay(indicatorOn = true, orbOn = true))
     }
+
+    @Test fun persistentOrbShowsOnlyWhenAllConditionsHold() {
+        val safe = OrbConditions(foregroundPackage = "com.example.notes")
+        assertTrue(PulseOrbStateMachine.shouldShow(safe))
+
+        val idle = PulseOrbStateMachine.reduce(OrbState(), OrbEvent.ShowIfSafe(safe))
+        assertTrue(idle.visible)
+        assertEquals(OrbAnimation.WAIT, idle.animation)
+        assertNull(idle.hideReason)
+        assertFalse(idle.revoked)
+        assertFalse(PulseOrbStateMachine.shouldShow(safe, revoked = true))
+
+        val alreadyVisible = PulseOrbStateMachine.reduce(idle, OrbEvent.ShowIfSafe(safe))
+        assertEquals(idle, alreadyVisible)
+    }
+
+    @Test fun persistentOrbHidesForEachFailingCondition() {
+        val safe = OrbConditions(foregroundPackage = "com.example.notes")
+        val visible = PulseOrbStateMachine.reduce(OrbState(), OrbEvent.ShowIfSafe(safe))
+        val cases = listOf(
+            OrbConditions(foregroundPackage = "com.example.notes", paused = true) to OrbHideReason.PAUSE,
+            OrbConditions(foregroundPackage = "com.example.notes", detached = true) to OrbHideReason.DETACH,
+            OrbConditions(foregroundPackage = "com.example.notes", controlEnabled = false) to OrbHideReason.DISABLED,
+            OrbConditions(foregroundPackage = "com.example.notes", orbOn = false) to OrbHideReason.DISABLED,
+            OrbConditions(foregroundPackage = "com.example.notes", guardTriggered = true) to OrbHideReason.GUARD_TRIGGER,
+            OrbConditions(foregroundPackage = WindowPolicy.SYSTEM_UI_PACKAGE) to OrbHideReason.SYSTEM_UI,
+            OrbConditions(foregroundPackage = "com.x8bit.bitwarden") to OrbHideReason.SENSITIVE_APP,
+            OrbConditions(foregroundPackage = ReadPolicy.SELF_PACKAGE) to OrbHideReason.SENSITIVE_APP,
+            OrbConditions(
+                foregroundPackage = "com.example.bank",
+                extraSensitive = listOf("com.example.bank")
+            ) to OrbHideReason.SENSITIVE_APP
+        )
+        for ((conditions, expected) in cases) {
+            assertFalse(PulseOrbStateMachine.shouldShow(conditions))
+            val hidden = PulseOrbStateMachine.reduce(visible, OrbEvent.ShowIfSafe(conditions))
+            assertFalse(hidden.visible)
+            assertEquals(expected, hidden.hideReason)
+            assertEquals(OrbAnimation.HIDDEN, hidden.animation)
+        }
+    }
+
+    @Test fun revokeSuppressionLastsUntilActionOrRelevantPreferenceChange() {
+        val safe = OrbConditions(foregroundPackage = "com.example.notes")
+        val idle = PulseOrbStateMachine.reduce(OrbState(), OrbEvent.ShowIfSafe(safe))
+
+        val revoked = PulseOrbStateMachine.reduce(idle, OrbEvent.Hide(OrbHideReason.REVOKE))
+        assertFalse(revoked.visible)
+        assertTrue(revoked.revoked)
+        assertEquals(OrbHideReason.REVOKE, revoked.hideReason)
+
+        val suppressed = PulseOrbStateMachine.reduce(revoked, OrbEvent.ShowIfSafe(safe))
+        assertFalse(suppressed.visible)
+        assertTrue(suppressed.revoked)
+
+        val byPref = PulseOrbStateMachine.reduce(revoked, OrbEvent.ShowIfSafe(safe, clearRevoke = true))
+        assertTrue(byPref.visible)
+        assertFalse(byPref.revoked)
+        assertEquals(OrbAnimation.WAIT, byPref.animation)
+
+        val revokedAgain = PulseOrbStateMachine.reduce(byPref, OrbEvent.Hide(OrbHideReason.REVOKE))
+        val byAction = PulseOrbStateMachine.reduce(
+            revokedAgain,
+            OrbEvent.Action("phone_click", reducedMotion = false)
+        )
+        assertTrue(byAction.visible)
+        assertFalse(byAction.revoked)
+        assertEquals(OrbAnimation.TAP, byAction.animation)
+    }
+
+    @Test fun revokeSuppressionClearsEvenWhenPreferenceChangeLeavesUnsafe() {
+        val safe = OrbConditions(foregroundPackage = "com.example.notes")
+        val revoked = PulseOrbStateMachine.reduce(
+            PulseOrbStateMachine.reduce(OrbState(), OrbEvent.ShowIfSafe(safe)),
+            OrbEvent.Hide(OrbHideReason.REVOKE)
+        )
+        val unsafe = safe.copy(foregroundPackage = WindowPolicy.SYSTEM_UI_PACKAGE)
+        val afterPref = PulseOrbStateMachine.reduce(
+            revoked,
+            OrbEvent.ShowIfSafe(unsafe, clearRevoke = true)
+        )
+        assertFalse(afterPref.visible)
+        assertFalse(afterPref.revoked)
+        assertEquals(OrbHideReason.SYSTEM_UI, afterPref.hideReason)
+
+        val restored = PulseOrbStateMachine.reduce(afterPref, OrbEvent.ShowIfSafe(safe))
+        assertTrue(restored.visible)
+        assertEquals(OrbAnimation.WAIT, restored.animation)
+    }
+
+    @Test fun actionReturnsToIdleInsteadOfHiding() {
+        val safe = OrbConditions(foregroundPackage = "com.example.notes")
+        val idle = PulseOrbStateMachine.reduce(OrbState(), OrbEvent.ShowIfSafe(safe))
+        val acting = PulseOrbStateMachine.reduce(
+            idle,
+            OrbEvent.Action("phone_scroll", direction = ScrollDirection.LEFT, reducedMotion = false)
+        )
+        assertTrue(acting.visible)
+        assertEquals(OrbAnimation.SCROLL, acting.animation)
+        assertEquals(ScrollDirection.LEFT, acting.direction)
+
+        val stillActing = PulseOrbStateMachine.reduce(acting, OrbEvent.ShowIfSafe(safe))
+        assertEquals(OrbAnimation.SCROLL, stillActing.animation)
+        assertTrue(stillActing.visible)
+
+        val finished = PulseOrbStateMachine.reduce(acting, OrbEvent.ActionFinished(safe))
+        assertTrue(finished.visible)
+        assertEquals(OrbAnimation.WAIT, finished.animation)
+        assertNull(finished.hideReason)
+        assertNull(finished.direction)
+        assertFalse(finished.revoked)
+
+        val hiddenForPause = PulseOrbStateMachine.reduce(
+            acting,
+            OrbEvent.ActionFinished(safe.copy(paused = true))
+        )
+        assertFalse(hiddenForPause.visible)
+        assertEquals(OrbHideReason.PAUSE, hiddenForPause.hideReason)
+        assertEquals(OrbAnimation.HIDDEN, hiddenForPause.animation)
+
+        val hiddenForSystemUi = PulseOrbStateMachine.reduce(
+            acting,
+            OrbEvent.ActionFinished(safe.copy(foregroundPackage = WindowPolicy.SYSTEM_UI_PACKAGE))
+        )
+        assertFalse(hiddenForSystemUi.visible)
+        assertEquals(OrbHideReason.SYSTEM_UI, hiddenForSystemUi.hideReason)
+    }
+
+    @Test fun persistentIdleRespectsReducedMotion() {
+        val safe = OrbConditions(foregroundPackage = "com.example.notes")
+        val staticIdle = PulseOrbStateMachine.reduce(
+            OrbState(),
+            OrbEvent.ShowIfSafe(safe, reducedMotion = true)
+        )
+        assertTrue(staticIdle.visible)
+        assertEquals(OrbAnimation.WAIT, staticIdle.animation)
+        assertTrue(staticIdle.reducedMotion)
+        assertFalse(staticIdle.animates)
+
+        val acting = PulseOrbStateMachine.reduce(
+            staticIdle,
+            OrbEvent.Action("phone_click", reducedMotion = false)
+        )
+        val finished = PulseOrbStateMachine.reduce(
+            acting,
+            OrbEvent.ActionFinished(safe, reducedMotion = true)
+        )
+        assertTrue(finished.visible)
+        assertTrue(finished.reducedMotion)
+        assertEquals(OrbAnimation.WAIT, finished.animation)
+    }
 }

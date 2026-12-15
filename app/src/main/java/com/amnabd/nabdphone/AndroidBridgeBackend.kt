@@ -50,8 +50,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun validateAccessToken(token: String, nowMs: Long): AccessOutcome =
         oauth.validateAccessToken(token, nowMs)
 
-    override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean =
-        oauth.revokeToken(token, clientId, clientSecret)
+    override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean {
+        val revoked = oauth.revokeToken(token, clientId, clientSecret)
+        if (revoked) PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
+        return revoked
+    }
 
     /** Revoke All also invalidates the pairing code, so a leaked code cannot register a new client afterwards. */
     override fun revokeAll() {
@@ -60,6 +63,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         window.close()
         // Pending approvals die with the access they were asked for.
         ApprovalGate.queue.cancelAll()
+        PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
 
     override fun listClients(): List<ClientRecord> = oauth.listClients()

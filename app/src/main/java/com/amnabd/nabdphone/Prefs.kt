@@ -10,6 +10,7 @@ object Prefs {
     const val KEY_EXTRA_SENSITIVE = "extra_sensitive_packages"
     const val KEY_START_ON_BOOT = "start_on_boot"
     const val KEY_CONTROL_INDICATOR = "control_indicator_on"
+    const val KEY_PULSE_ORB = "pulse_orb_on"
     /** Master switch for every phone:control tool. Off until the person turns it on. */
     const val KEY_CONTROL_ENABLED = "control_enabled"
     /** Ask for approval on every control action, not just the high-risk ones. */
@@ -40,4 +41,5 @@ object Prefs {
     fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
     fun approveEachControl(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_APPROVE_EACH, false)
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
+    fun pulseOrbOn(ctx: Context): Boolean = controlEnabled(ctx) && prefs(ctx).getBoolean(KEY_PULSE_ORB, true)
 }

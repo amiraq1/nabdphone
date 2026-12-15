@@ -170,6 +170,12 @@ class MainActivity : AppCompatActivity() {
                 if (!checked) ApprovalGate.queue.cancelAll()
             }
         }
+        findViewById<MaterialSwitch>(R.id.pulseOrbSwitch).apply {
+            isChecked = Prefs.prefs(this@MainActivity).getBoolean(Prefs.KEY_PULSE_ORB, true)
+            setOnCheckedChangeListener { _, checked ->
+                Prefs.prefs(this@MainActivity).edit().putBoolean(Prefs.KEY_PULSE_ORB, checked).apply()
+            }
+        }
         findViewById<MaterialSwitch>(R.id.approveEachSwitch).apply {
             isChecked = Prefs.approveEachControl(this@MainActivity)
             setOnCheckedChangeListener { _, checked ->

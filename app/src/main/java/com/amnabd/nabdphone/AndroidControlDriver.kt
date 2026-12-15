@@ -9,7 +9,10 @@ import android.net.Uri
 import android.view.View
 
 /** Performs control actions through the accessibility service. Expected failures come back as reason strings. */
-internal class AndroidControlDriver(private val service: PhoneAccessibilityService) : ControlDriver {
+internal class AndroidControlDriver(
+    private val service: PhoneAccessibilityService,
+    private val orb: PulseOrbSink = PulseOrbSink.NONE
+) : ControlDriver {
 
     override fun snapshot(): ScreenSnapshot? {
         val root = service.rootNode() ?: return null
@@ -39,33 +42,65 @@ internal class AndroidControlDriver(private val service: PhoneAccessibilityServi
         }
     }
 
+    private fun notifyTap(x: Int, y: Int) {
+        try { orb.onTap(x, y) } catch (_: Exception) { /* animation must never affect the action */ }
+    }
+
+    private fun notifyType(x: Int, y: Int) {
+        try { orb.onType(x, y) } catch (_: Exception) { }
+    }
+
+    private fun notifyScroll(direction: ScrollDirection, x: Int?, y: Int?) {
+        try { orb.onScroll(direction, x, y) } catch (_: Exception) { }
+    }
+
+    private fun notifyOpenApp() {
+        try { orb.onOpenApp() } catch (_: Exception) { }
+    }
+
+    private fun notifyWait(ms: Long) {
+        try { orb.onWait(ms) } catch (_: Exception) { }
+    }
+
     override fun click(node: UiNode): String? {
         val r = onNode(node) { it.performClick() }
-        if (r != "action_failed") return r
+        if (r != "action_failed") {
+            if (r == null) notifyTap(node.centerX, node.centerY)
+            return r
+        }
         // ACTION_CLICK refused by the node: tap its centre with a gesture instead.
         return clickAt(node.centerX, node.centerY)
     }
 
     override fun clickAt(xPx: Int, yPx: Int): String? {
+        notifyTap(xPx, yPx)
         val path = Path().apply { moveTo(xPx.toFloat(), yPx.toFloat()) }
         val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
         return if (service.dispatch(g)) null else "gesture_failed"
     }
 
-    override fun setText(node: UiNode, text: String): String? = onNode(node) { it.performSetText(text) }
+    override fun setText(node: UiNode, text: String): String? {
+        val r = onNode(node) { it.performSetText(text) }
+        if (r == null) notifyType(node.centerX, node.centerY)
+        return r
+    }
 
     override fun scroll(node: UiNode?, direction: ScrollDirection): String? {
         val forward = direction == ScrollDirection.DOWN || direction == ScrollDirection.RIGHT
         if (node != null) {
             val r = onNode(node) { it.performScroll(forward) }
-            if (r == null) return null
+            if (r == null) {
+                notifyScroll(direction, node.centerX, node.centerY)
+                return null
+            }
             if (r != "action_failed") return r
         }
-        return swipe(direction)
+        return swipe(direction, node?.centerX, node?.centerY)
     }
 
     /** Fallback swipe over the middle of the screen. Direction names the way the content moves, as for ACTION_SCROLL. */
-    private fun swipe(direction: ScrollDirection): String? {
+    private fun swipe(direction: ScrollDirection, targetX: Int?, targetY: Int?): String? {
+        notifyScroll(direction, targetX, targetY)
         val dm = service.resources.displayMetrics
         val w = dm.widthPixels.toFloat(); val h = dm.heightPixels.toFloat()
         val path = Path()
@@ -93,6 +128,7 @@ internal class AndroidControlDriver(private val service: PhoneAccessibilityServi
         val intent = service.packageManager.getLaunchIntentForPackage(packageName) ?: return "unknown_package"
         return try {
             service.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            notifyOpenApp()
             null
         } catch (_: Exception) { "launch_failed" }
     }
@@ -111,6 +147,7 @@ internal class AndroidControlDriver(private val service: PhoneAccessibilityServi
     } catch (_: Exception) { null }
 
     override fun sleep(ms: Long) {
+        notifyWait(ms)
         try { Thread.sleep(ms) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
     }
 }

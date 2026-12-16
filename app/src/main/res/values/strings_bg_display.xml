@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="bg_display_title">الشاشة الخلفية</string>
+    <string name="bg_display_subtitle">تشغيل المهام على شاشة وهمية معزولة دون لمس شاشتك الرئيسية (اختياري ومستقل عن أذونات التحكم).</string>
+    <string name="bg_display_toggle">تفعيل الشاشة الخلفية</string>
+
+    <string name="bg_display_consent_title">تفعيل «الشاشة الخلفية»</string>
+    <string name="bg_display_consent_message">تعتمد الشاشة الخلفية على مساعد محلي يعمل بصلاحية shell (UID 2000) لإنشاء شاشة وهمية معزولة فقط، ولا يمنح أوامر shell عامة.\n\nالمتطلبات قبل البدء:\n١) اتصال نشط بشبكة Wi-Fi (لا يعمل تصحيح الأخطاء اللاسلكي عبر بيانات الهاتف وحدها).\n٢) إقران لمرة واحدة عبر خيارات المطور ← تصحيح الأخطاء اللاسلكي.\n٣) على أجهزة Xiaomi / MIUI / HyperOS: افتح الإعدادات في تقسيم الشاشة أو نافذة عائمة أثناء الإقران حتى لا يُغلق منفذ الإقران.</string>
+    <string name="bg_display_consent_ok">أوافق، فعّل الشاشة الخلفية</string>
+
+    <string name="bg_display_disable_title">تم إيقاف الشاشة الخلفية</string>
+    <string name="bg_display_disable_message">تم إيقاف المساعد وتحرير الشاشة الوهمية وإبطال رمز الجلسة.\n\nهل تريد أيضاً مسح شهادة الإقران من مخزن المفاتيح؟ (يمكنك إلغاء الإقران نهائياً من خيارات المطور ← تصحيح الأخطاء اللاسلكي).</string>
+    <string name="bg_display_unpair_now">مسح الإقران والشهادة</string>
+    <string name="bg_display_keep_paired">الإبقاء مقترناً</string>
+
+    <string name="bg_display_guide">١) افتح خيارات المطور ← فعّل «تصحيح الأخطاء اللاسلكي».\n٢) اختر «إقران الجهاز برمز الإقران» (في تقسيم الشاشة أو نافذة عائمة على MIUI).\n٣) انتظر ظهور العنوان والمنفذ تلقائياً ثم أدخل رمز الإقران (٦ أرقام).</string>
+    <string name="bg_display_open_dev">فتح خيارات المطور</string>
+    <string name="bg_display_discover">اكتشاف خدمة الإقران (mDNS)</string>
+    <string name="bg_display_host_hint">العنوان IP</string>
+    <string name="bg_display_port_hint">المنفذ</string>
+    <string name="bg_display_code_hint">رمز الإقران (6 أرقام — لا يُحفظ ولا يُسجّل)</string>
+    <string name="bg_display_pair_btn">إقران واتصال</string>
+    <string name="bg_display_reconnect_btn">إعادة الاتصال</string>
+    <string name="bg_display_status_btn">فحص الحالة (VERSION / STATUS)</string>
+    <string name="bg_display_pair_missing">يرجى إدخال العنوان والمنفذ ورمز الإقران.</string>
+
+    <string name="bg_display_state_unsupported">غير مدعوم على هذا الإصدار (يتطلب أندرويد 11 فأعلى)</string>
+    <string name="bg_display_state_unpaired">الحالة: غير مقترن</string>
+    <string name="bg_display_state_pairing">الحالة: جارٍ الإقران…</string>
+    <string name="bg_display_state_paired">الحالة: مقترن (غير متصل حالياً)</string>
+    <string name="bg_display_state_connected">الحالة: متصل والمساعد نشط</string>
+    <string name="bg_display_state_wifi_required">الحالة: يتطلب اتصال Wi-Fi نشط</string>
+    <string name="bg_display_state_helper_down">الحالة: المساعد متوقف (جارٍ الاستعادة…)</string>
+    <string name="bg_display_state_error">الحالة: خطأ (%1$s)</string>
+
+    <string name="bg_display_err_wrong_code">فشل الإقران أو الرمز غير صحيح</string>
+    <string name="bg_display_err_mdns">تعذّر العثور على خدمة تصحيح الأخطاء اللاسلكي (mDNS)</string>
+    <string name="bg_display_err_tls">تعذّر الاتصال الآمن (TLS)</string>
+    <string name="bg_display_err_integrity">رُفض تشغيل المساعد لعدم تطابق البصمة (SHA-256)</string>
+    <string name="bg_display_err_helper_start">تعذّر تشغيل المساعد المحلي</string>
+    <string name="bg_display_err_unknown">خطأ غير متوقع</string>
+    <string name="bg_display_status_disabled">الشاشة الخلفية متوقفة</string>
+</resources>

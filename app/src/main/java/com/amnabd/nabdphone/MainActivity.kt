@@ -609,6 +609,7 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.openAccessibility).setOnClickListener { openAccessibilitySettings() }
         findViewById<MaterialButton>(R.id.openSmartTools).setOnClickListener { showSmartToolsSheet() }
+        BgDisplaySettingsUi.bind(this)
 
         controlEnabledSwitch.isChecked = Prefs.controlEnabled(this)
         controlEnabledSwitch.setOnCheckedChangeListener { sw, checked ->
@@ -1271,6 +1272,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        BgDisplaySettingsUi.unbind()
         activeAnimators.clear()
         persistentAnimators.clear()
         super.onDestroy()

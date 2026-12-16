@@ -25,6 +25,13 @@ object Prefs {
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
     /** UI-only: the first-run welcome slides are shown once, then never again. */
     const val KEY_ONBOARDING_DONE = "onboarding_done"
+    /** Opt-in background display («الشاشة الخلفية») consent toggle. Default OFF, independent of phone:control. */
+    const val KEY_BG_DISPLAY_ENABLED = "bg_display_enabled"
+    /** Whether this device has completed Wireless debugging pairing with the Keystore cert. */
+    const val KEY_BG_DISPLAY_PAIRED = "bg_display_paired"
+    /** Configurable idle timeout in minutes for background display sessions (enforced from Phase 2). */
+    const val KEY_BG_DISPLAY_IDLE_TIMEOUT_MIN = "bg_display_idle_timeout_min"
+    const val DEFAULT_BG_DISPLAY_IDLE_TIMEOUT_MIN = 10
 
     /** Preference keys that change what the read policy allows. Only these invalidate an in-flight read. */
     val POLICY_KEYS: Set<String> = setOf(KEY_GUARD, KEY_PAUSE, KEY_EXTRA_SENSITIVE)
@@ -45,4 +52,9 @@ object Prefs {
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
     fun onboardingDone(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ONBOARDING_DONE, false)
     fun pulseOrbOn(ctx: Context): Boolean = controlEnabled(ctx) && prefs(ctx).getBoolean(KEY_PULSE_ORB, true)
+    fun bgDisplayEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_BG_DISPLAY_ENABLED, false)
+    fun bgDisplayPaired(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_BG_DISPLAY_PAIRED, false)
+    fun bgDisplayIdleTimeoutMin(ctx: Context): Int =
+        prefs(ctx).getInt(KEY_BG_DISPLAY_IDLE_TIMEOUT_MIN, DEFAULT_BG_DISPLAY_IDLE_TIMEOUT_MIN)
+            .coerceIn(1, 60)
 }

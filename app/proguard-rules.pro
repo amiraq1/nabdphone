@@ -16,3 +16,9 @@
 # Preserve line numbers for crash diagnostics without exposing local source paths:
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
+
+# Phase 1 background display: libadb-android + Conscrypt JNI/reflection targets:
+-keep class org.conscrypt.** { *; }
+-dontwarn org.conscrypt.**
+-keep class io.github.muntashirakon.adb.** { *; }
+-dontwarn io.github.muntashirakon.adb.**

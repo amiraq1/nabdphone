@@ -68,6 +68,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.material:material:1.12.0")
+    // Phase 1 background display: ADB TLS + SPAKE2 pairing (see THIRD_PARTY_NOTICES.md).
+    implementation("com.github.MuntashirAkon:libadb-android:3.1.1")
+    implementation("org.conscrypt:conscrypt-android:2.5.3")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
 }

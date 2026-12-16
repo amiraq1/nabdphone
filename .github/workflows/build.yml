@@ -52,11 +52,13 @@ jobs:
       - name: Verify debug and release APKs ship the tsfunnel library and report sizes
         run: |
           for APK in app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk; do
-            if ! unzip -l "$APK" | grep -Fq 'lib/arm64-v8a/libnabdfunnel.so'; then
-              echo "::error::$APK does not contain lib/arm64-v8a/libnabdfunnel.so"
-              exit 1
-            fi
-            unzip -l "$APK" | grep -F 'lib/arm64-v8a/libnabdfunnel.so'
+            for ENTRY in 'lib/arm64-v8a/libnabdfunnel.so' 'lib/arm64-v8a/libspake2.so' 'assets/nabd_bg_display_helper.dex'; do
+              if ! unzip -l "$APK" | grep -Fq "$ENTRY"; then
+                echo "::error::$APK does not contain $ENTRY"
+                exit 1
+              fi
+              unzip -l "$APK" | grep -F "$ENTRY"
+            done
           done
           ls -lh app/build/outputs/apk/debug/app-debug.apk app/build/outputs/apk/release/app-release-unsigned.apk
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

@@ -45,7 +45,7 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
-import com.google.android.material.slider.MaterialSlider
+import com.google.android.material.slider.Slider
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -635,7 +635,8 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PULSE_ORB, checked).apply()
         }
-        val strictnessSlider = findViewById<MaterialSlider>(R.id.strictnessSlider)
+        val strictnessSlider = findViewById<Slider>(R.id.strictnessSlider)
+        strictnessSlider.setCustomThumbDrawable(R.drawable.slider_thumb_pill)
         val levelNameView = findViewById<android.widget.TextView>(R.id.strictnessLevelName)
         val levelDescriptionView = findViewById<android.widget.TextView>(R.id.strictnessLevelDescription)
         fun renderStrictness(level: ApprovalStrictness) {

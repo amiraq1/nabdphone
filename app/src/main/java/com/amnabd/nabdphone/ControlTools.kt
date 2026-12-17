@@ -70,10 +70,19 @@ object ControlTools {
         }
     }
 
-    /** Asks for approval when required, then re-checks the policy because the screen may have changed meanwhile. */
-    private fun gate(tool: String, env: ControlEnv, app: String, summary: String): WindowPolicy.Refusal? {
-        if (!needsApproval(tool, env.approveEveryAction())) return null
-        env.approve(tool, app, summary)?.let { return WindowPolicy.Refusal(it) }
+    /**
+     * Asks for approval when required, then re-checks the policy because the screen may have changed meanwhile.
+     * `forcedSummary` non-null means the action is high-risk: it asks the person even when "approve every
+     * action" is off and the tool is not otherwise approved, and the summary is the risk card text.
+     */
+    private fun gate(
+        tool: String, env: ControlEnv, app: String, summary: String,
+        forcedSummary: String? = null
+    ): WindowPolicy.Refusal? {
+        val ask = forcedSummary != null || needsApproval(tool, env.approveEveryAction())
+        if (!ask) return null
+        val text = forcedSummary ?: summary
+        env.approve(tool, app, text)?.let { return WindowPolicy.Refusal(it) }
         return checkPolicy(env)
     }
 
@@ -107,6 +116,18 @@ object ControlTools {
 
     private fun appOf(s: ScreenSnapshot): String = s.packageName ?: "?"
 
+    /** The Arabic approval summary for a high-risk element. Never contains typed text or a password. */
+    private fun riskSummary(risk: ElementRisk.Risk, action: String): String =
+        "خطر عالٍ: ${risk.category.ar()} — ${risk.reason} — $action"
+
+    /** Classifies an element including its subtree; null when ordinary or unreadable. */
+    private fun riskOf(snap: ScreenSnapshot, node: UiNode): ElementRisk.Risk? = ElementRisk.classifyNode(snap, node)
+
+    /** Classifies the clickable element at a relative point: the smallest visible+enabled+clickable containing it. */
+    private fun nodeAt(snap: ScreenSnapshot, x: Double, y: Double): UiNode? =
+        snap.nodes.filter { it.visible && it.enabled && it.clickable && it.left <= x && x <= it.right && it.top <= y && y <= it.bottom }
+            .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
+
     private fun click(a: JSONObject, env: ControlEnv): ToolOutcome {
         val (sel, err) = selector(a)
         if (err != null) return refuse(err)
@@ -116,11 +137,16 @@ object ControlTools {
         if (a.has("x") || a.has("y") || a.has("layout_direction")) return refuse("invalid_arguments")
         val m = NodeMatcher.find(snap, sel, climb = true) { it.clickable }
         val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
-        gate("phone_click", env, appOf(snap), "click ${describe(node)}")?.let { return refuse(it.reason, it.detail) }
-        // The approval can take a minute: act only if the same node is still there.
+        val risk = riskOf(snap, node)
+        val forced = risk?.let { riskSummary(it, "نقر ${describe(node)}") }
+        gate("phone_click", env, appOf(snap), "click ${describe(node)}", forced)?.let { return refuse(it.reason, it.detail) }
+        // The approval can take a minute: act only if the same node is still there and still the same risk.
         val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
-        if (again.byRef(node.ref)?.hash != node.hash) return refuse("window_changed")
-        env.driver.click(again.byRef(node.ref)!!)?.let { return refuse(it) }
+        val againNode = again.byRef(node.ref)
+        if (againNode == null || againNode.hash != node.hash) return refuse("window_changed")
+        val riskAgain = riskOf(again, againNode)
+        if (riskAgain?.category != risk?.category) return refuse("window_changed")
+        env.driver.click(againNode)?.let { return refuse(it) }
         return ok("phone_click", JSONObject().put("target", "node"))
     }
 
@@ -133,9 +159,28 @@ object ControlTools {
         if (dir != "rtl" && dir != "ltr") return refuse("invalid_arguments")
         if ((dir == "rtl") != snap.rtl) return refuse("layout_direction_mismatch")
         if (snap.widthPx <= 0 || snap.heightPx <= 0) return refuse("unknown_foreground")
-        gate("phone_click", env, appOf(snap), "tap at (${"%.2f".format(java.util.Locale.ROOT, x)}, ${"%.2f".format(java.util.Locale.ROOT, y)})")?.let { return refuse(it.reason, it.detail) }
+        // Fail closed: no clickable element under the point means we do not know what the tap would hit.
+        val target = nodeAt(snap, x * snap.widthPx, y * snap.heightPx)
+        val risk = target?.let { riskOf(snap, it) }
+        val forced = when {
+            target == null -> "خطر عالٍ: هدف النقر غير معروف — النقر بإحداثيات (${ "%.2f".format(java.util.Locale.ROOT, x) }, ${ "%.2f".format(java.util.Locale.ROOT, y) })"
+            risk != null -> riskSummary(risk, "نقر ${describe(target)}")
+            else -> null
+        }
+        val summary = "tap at (${ "%.2f".format(java.util.Locale.ROOT, x) }, ${ "%.2f".format(java.util.Locale.ROOT, y) })"
+        gate("phone_click", env, appOf(snap), summary, forced)?.let { return refuse(it.reason, it.detail) }
         val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
         if (again.packageName != snap.packageName || again.rtl != snap.rtl) return refuse("window_changed")
+        val againTarget = nodeAt(again, x * again.widthPx, y * again.heightPx)
+        if (target == null) {
+            // The screen changed in a way that now gives the coordinates a target: refuse, never guess.
+            if (againTarget != null) return refuse("window_changed")
+            env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt())?.let { return refuse(it) }
+            return ok("phone_click", JSONObject().put("target", "coordinates"))
+        }
+        if (againTarget?.ref != target.ref || againTarget?.hash != target.hash) return refuse("window_changed")
+        val riskAgain = againTarget?.let { riskOf(again, it) }
+        if (riskAgain?.category != risk?.category) return refuse("window_changed")
         env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt())?.let { return refuse(it) }
         return ok("phone_click", JSONObject().put("target", "coordinates"))
     }
@@ -153,11 +198,15 @@ object ControlTools {
         val m = NodeMatcher.find(snap, sel, climb = false) { it.editable }
         val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
         if (node.password || node.sensitive) return refuse("password_field_refused")
-        gate("phone_type", env, appOf(snap), "type ${value.length} characters into ${describe(node)}")?.let { return refuse(it.reason, it.detail) }
+        val risk = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(node), value)
+        val forced = risk?.let { riskSummary(it, "إرسال بمفتاح Enter في ${describe(node)}") }
+        gate("phone_type", env, appOf(snap), "type ${value.length} characters into ${describe(node)}", forced)?.let { return refuse(it.reason, it.detail) }
         val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
         val target = again.byRef(node.ref)
         if (target == null || target.hash != node.hash) return refuse("window_changed")
         if (target.password || target.sensitive) return refuse("password_field_refused")
+        val riskAgain = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(target), value)
+        if (riskAgain?.category != risk?.category) return refuse("window_changed")
         env.driver.setText(target, value)?.let { return refuse(it) }
         return ok("phone_type", JSONObject().put("chars", value.length))
     }

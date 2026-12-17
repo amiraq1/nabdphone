@@ -229,4 +229,62 @@ class ControlToolsTest {
         assertFalse(JSONObject(p.text).has("detail"))
         assertEquals("refused:paused", p.logResult)
     }
+
+    // ---- element-risk tier ----
+    @Test fun clickSendAsksEvenWhenApproveEveryIsOffAndDenialClicksNothing() {
+        val d = FakeDriver(screen(uiNode(1, text = "إرسال", clickable = true)))
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, s -> asked++; assertTrue(s, s.contains("إرسال")); "approval_denied" })
+        val o = run("phone_click", """{"text":"إرسال"}""", d, env)
+        assertTrue(o.isError); assertEquals("approval_denied", reason(o))
+        assertEquals(1, asked); assertTrue(d.actions.isEmpty())
+    }
+    @Test fun ordinaryClickDoesNotAsk() {
+        val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; null })
+        assertFalse(run("phone_click", """{"text":"Save"}""", d, env).isError)
+        assertEquals(0, asked); assertEquals(listOf("click:1"), d.actions)
+    }
+    @Test fun coordinateTapOnSendButtonAsks() {
+        val d = FakeDriver(screen(uiNode(1, text = "Send", clickable = true, bounds = listOf(400, 900, 600, 1100))))
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
+        val o = run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env)
+        assertEquals("approval_denied", reason(o)); assertEquals(1, asked); assertTrue(d.actions.isEmpty())
+    }
+    @Test fun coordinateTapWithNoClickableTargetAsks() {
+        val d = FakeDriver(screen())
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
+        val o = run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env)
+        assertEquals("approval_denied", reason(o)); assertEquals(1, asked); assertTrue(d.actions.isEmpty())
+    }
+    @Test fun coordinateTapOnOrdinaryButtonDoesNotAsk() {
+        val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true, bounds = listOf(400, 900, 600, 1100))))
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; null })
+        assertFalse(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env).isError)
+        assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
+    }
+    @Test fun typeNewlineIntoChatFieldAsksButSearchFieldDoesNot() {
+        val chat = FakeDriver(screen(uiNode(1, text = "Message", rid = "id/message_input", editable = true)))
+        var asked = 0
+        val chatEnv = controlEnv(chat, approve = { _, _, _ -> asked++; "approval_denied" })
+        val o = run("phone_type", """{"text":"Message","value":"hello\nworld"}""", chat, chatEnv)
+        assertEquals("approval_denied", reason(o)); assertEquals(1, asked); assertTrue(chat.actions.isEmpty())
+        val search = FakeDriver(screen(uiNode(1, text = "Search", rid = "id/search_input", editable = true)))
+        var searchAsked = 0
+        val searchEnv = controlEnv(search, approve = { _, _, _ -> searchAsked++; null })
+        assertFalse(run("phone_type", """{"text":"Search","value":"hello\nworld"}""", search, searchEnv).isError)
+        assertEquals(0, searchAsked)
+    }
+    @Test fun riskChangeAfterApprovalRefusesWindowChanged() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/btn", text = "Send", clickable = true)))
+        val env = controlEnv(d, approve = { _, _, _ ->
+            d.screen = screen(uiNode(1, rid = "id/btn", text = "Delete", clickable = true)); null
+        })
+        val o = run("phone_click", """{"text":"Send"}""", d, env)
+        assertEquals("window_changed", reason(o)); assertTrue(d.actions.isEmpty())
+    }
 }

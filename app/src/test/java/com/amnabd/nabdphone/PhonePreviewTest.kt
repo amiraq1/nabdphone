@@ -29,7 +29,7 @@ class PhonePreviewTest {
             }
           ],
           "operations": [
-            {"id": "save_note", "description_ar": "احفظ الملاحظة", "type": "NAV", "steps": [
+            {"id": "save_note", "description_ar": "احفظ الملاحظة", "type": "ACT", "steps": [
               {"action": "wait", "ms": 100},
               {"action": "tap", "screen": "main", "element": "save"}
             ]},
@@ -38,13 +38,12 @@ class PhonePreviewTest {
               {"action": "type", "screen": "main", "element": "body", "param": "text"},
               {"action": "tap", "screen": "main", "element": "save"}
             ]},
-            {"id": "send_literal", "description_ar": "اكتب نص حرفي", "type": "NAV", "steps": [
-              {"action": "type", "screen": "main", "element": "body", "literal": "a\nb"}
+            {"id": "send_literal", "description_ar": "اكتب نص حرفي", "type": "ACT", "steps": [
+              {"action": "type", "screen": "main", "element": "body", "text": "a\nb"}
             ]}
           ]
         }
     """.trimIndent()
-
     private fun map(): com.amnabd.nabdphone.commands.CommandMap =
         (CommandMapParser.parse(mapText) as ParseResult.Ok).map
 
@@ -91,8 +90,9 @@ class PhonePreviewTest {
     }
 
     @Test fun sendLiteralMultilineNeedsApprovalAndNeverRuns() {
-        // A literal TYPE with a newline is not a param, so it is not rejected up front; the map must
-        // still require approval before the step can run, and a dry run never executes it.
+        // The value is passed in "text", so the multiline string is still not a param and is
+        // not rejected up front; the map must require approval before the step can run, and a dry
+        // run never executes it.
         val r = preview(map(), "send_literal", emptyMap())
         assertTrue(r.ok)
         val typeStep = r.steps.first { it.index == 0 }

@@ -351,4 +351,66 @@ class CommandExecutorTest {
         assertTrue(r.status, r.ok)
         assertTrue(h.approvals.isEmpty())
     }
+
+    @Test fun stepRevisionChangeStopsFailClosedAndRunsNoLaterSteps() {
+        // High-risk tap step followed by a wait step: revision changes during step approval -> stops at step 0.
+        val op = Operation("del_then_wait", "حذف", OpType.NAV, false, emptyList(),
+            listOf(
+                Step(StepKind.TAP, "home", "delete_btn", null, null, null, null, null, null, 5000),
+                Step(StepKind.WAIT, null, null, null, null, null, null, 500, null, 5000)
+            ))
+        val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)), revision = 1L)
+        val exec = CommandExecutor(d, { null }, emptyList(), { d.bumpRevision(); null }, strictness = { ApprovalStrictness.SAFE_AUTO }, clock = { d.now })
+        val r = exec.run(riskMap(op), "del_then_wait", emptyMap())
+        assertFalse(r.ok)
+        assertEquals("window_changed", r.status)
+        assertEquals(0, r.stepsCompleted)
+        assertEquals(0, r.stoppedAtStep)
+        assertTrue(d.actions.isEmpty())
+        assertEquals(0L, d.now)
+    }
+
+    @Test fun relativeTapRevisionChangeStopsFailClosed() {
+        val op = Operation("go", "اذهب", OpType.NAV, false, emptyList(),
+            listOf(Step(StepKind.TAP, "home", "go", null, null, null, null, null, "next", 5000)))
+        val d = FakeDriver(home(uiNode(2, text = "Other", clickable = true, bounds = listOf(0, 0, 1000, 2000))), revision = 3L)
+        d.onSnapshot = { calls -> if (calls == 2) d.bumpRevision() }
+        val r = run(Harness(d), riskMap(op), "go")
+        assertFalse(r.ok)
+        assertEquals("window_changed", r.status)
+        assertTrue(d.actions.isEmpty())
+    }
+
+    @Test fun stepRevisionOrRotationChangeWithoutApprovalStopsBeforeActing() {
+        // Ordinary TAP: revision bumps between step decision snapshot and pre-action check.
+        val tapD = FakeDriver(home(uiNode(2, text = "Go", clickable = true)), revision = 2L)
+        tapD.onSnapshot = { calls -> if (calls == 2) tapD.bumpRevision() }
+        val tapRes = run(Harness(tapD), map(), "go_next")
+        assertFalse(tapRes.ok)
+        assertEquals("window_changed", tapRes.status)
+        assertEquals(0, tapRes.stoppedAtStep)
+        assertTrue(tapD.actions.isEmpty())
+
+        // SCROLL step: orientation changes before scroll executes.
+        val scrollOp = """{"id":"s","description_ar":"انزل","type":"NAV",
+            "steps":[{"action":"scroll","screen":"home","direction":"down"},{"action":"wait","ms":200}]}"""
+        val scrollD = FakeDriver(home(uiNode(2, scrollable = true, bounds = listOf(0, 0, 1000, 1800))), orientation = 1)
+        scrollD.onSnapshot = { calls -> if (calls == 2) scrollD.orientation = 2 }
+        val scrollRes = run(Harness(scrollD), map(ops = scrollOp), "s")
+        assertFalse(scrollRes.ok)
+        assertEquals("window_changed", scrollRes.status)
+        assertEquals(0, scrollRes.stoppedAtStep)
+        assertTrue(scrollD.actions.isEmpty())
+        assertEquals(0L, scrollD.now)
+
+        // TYPE step: revision changes before typing.
+        val typeOp = """{"id":"t","description_ar":"اكتب","type":"ACT","params":["body"],
+            "steps":[{"action":"type","screen":"home","element":"field","param":"body"}]}"""
+        val typeD = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)), revision = 5L)
+        typeD.onSnapshot = { calls -> if (calls == 2) typeD.bumpRevision() }
+        val typeRes = run(Harness(typeD), map(ops = typeOp), "t", mapOf("body" to "hello"))
+        assertFalse(typeRes.ok)
+        assertEquals("window_changed", typeRes.status)
+        assertTrue(typeD.actions.isEmpty())
+    }
 }

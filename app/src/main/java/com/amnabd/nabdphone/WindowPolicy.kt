@@ -5,7 +5,8 @@ data class WindowModel(
     val type: Int,
     val packageName: String?,
     val isFocused: Boolean,
-    val isActive: Boolean
+    val isActive: Boolean,
+    val id: Int? = null
 )
 
 /**

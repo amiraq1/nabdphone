@@ -45,7 +45,10 @@ data class Operation(
     val requiresApproval: Boolean,
     val params: List<String>,
     val steps: List<Step>
-)
+) {
+    /** True when the operation contains a LAUNCH or TYPE step: the ones that could change state or content. */
+    fun hasLaunchOrTypeStep(): Boolean = steps.any { it.kind == StepKind.LAUNCH || it.kind == StepKind.TYPE }
+}
 
 data class CommandMap(
     val schemaVersion: Int,

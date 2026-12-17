@@ -225,22 +225,117 @@
                     android:textColor="@color/muted"
                     android:textSize="14sp" />
 
-                <com.google.android.material.materialswitch.MaterialSwitch
-                    android:id="@+id/approveEachSwitch"
+                <com.google.android.material.card.MaterialCardView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:minHeight="48dp"
-                    android:text="@string/approve_each_title"
-                    android:textColor="@color/ink"
-                    android:textStyle="bold" />
+                    android:background="@drawable/slider_card"
+                    app:cardBackgroundColor="@android:color/transparent"
+                    app:cardCornerRadius="28dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/stroke"
+                    app:strokeWidth="1dp">
 
-                <TextView
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:text="@string/approve_each_detail"
-                    android:textColor="@color/muted"
-                    android:textSize="14sp" />
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="16dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/strictness_title"
+                            android:textColor="@color/ink"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/strictnessLevelName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="@string/strictness_level_strict"
+                            android:textColor="@color/ink"
+                            android:textSize="22sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/strictnessLevelDescription"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/strictness_desc_strict"
+                            android:textColor="@color/muted"
+                            android:textSize="14sp" />
+
+                        <com.google.android.material.slider.MaterialSlider
+                            android:id="@+id/strictnessSlider"
+                            style="@style/Widget.Material3.Slider"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="12dp"
+                            android:contentDescription="@string/strictness_title"
+                            android:valueFrom="0"
+                            android:valueTo="2"
+                            android:stepSize="1"
+                            app:thumbWidth="36dp"
+                            app:thumbHeight="24dp"
+                            app:ticksVisible="true"
+                            app:tickColor="@color/stroke"
+                            app:trackActiveTint="@color/accent"
+                            app:trackInactiveTint="@color/stroke"
+                            app:thumbTint="@color/accent"
+                            app:thumbElevation="0dp" />
+
+                        <!-- Logical order, not LTR: STRICT sits at logical 0 (the right in RTL),
+                             BALANCED in the middle, SAFE_AUTO at logical 2 (the left in RTL).
+                             The slider's labelFormatter and the level picker follow the same
+                             mapping; the labels below follow it too. -->
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:gravity="start"
+                                android:text="@string/strictness_level_strict"
+                                android:textColor="@color/muted"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:gravity="center"
+                                android:text="@string/strictness_level_balanced"
+                                android:textColor="@color/muted"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:gravity="end"
+                                android:text="@string/strictness_level_safe_auto"
+                                android:textColor="@color/muted"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="6dp"
+                            android:importantForAccessibility="no"
+                            android:text="@string/strictness_slider_state"
+                            android:textColor="@color/muted"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
 
                 <View
                     android:layout_width="match_parent"

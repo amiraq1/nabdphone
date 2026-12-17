@@ -1,6 +1,6 @@
 package com.amnabd.nabdphone.commands
 
-import com.amnabd.nabdphone.*
+import com.amnabd.nabdphone.ApprovalStrictness
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -15,13 +15,14 @@ class CommandExecutorTest {
     private fun map(dir: String = "ltr", ops: String = CommandMapParserTest.NAV_OP, codes: String = "[35]") =
         (CommandMapParser.parse(CommandMapParserTest.mapJson(dir = dir, ops = ops, codes = codes)) as ParseResult.Ok).map
 
-    private class Harness(val driver: FakeDriver) {
+    private class Harness(val driver: FakeDriver, val strictness: ApprovalStrictness = ApprovalStrictness.SAFE_AUTO) {
         var policyCalls = 0
         var policyAnswer: (Int) -> String? = { null }
         var approvals = mutableListOf<String>()
         var approveAnswer: String? = null
         val exec = CommandExecutor(driver, { policyCalls++; policyAnswer(policyCalls) }, emptyList(),
-            { approvals.add(it); approveAnswer }, { driver.now }, pollIntervalMs = 100, maxTotalMs = 60_000)
+            { approvals.add(it); approveAnswer }, strictness = { strictness }, clock = { driver.now },
+            pollIntervalMs = 100, maxTotalMs = 60_000)
     }
 
     private fun run(h: Harness, m: CommandMap, id: String, params: Map<String, String> = emptyMap()) = h.exec.run(m, id, params)
@@ -148,13 +149,20 @@ class CommandExecutorTest {
 
     @Test fun actCommandsAlwaysAskForApproval() {
         val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
-        val h = Harness(d)
+        val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
         val r = run(h, map(ops = actOp), "send", mapOf("body" to "hi"))
         assertTrue(r.status, r.ok)
         assertEquals(1, h.approvals.size)
         assertTrue(h.approvals[0].contains("send"))
         assertEquals(listOf("type:2:hi"), d.actions)
         assertFalse("params never reach the log line", r.logResult().contains("hi:") || r.logResult().contains("body"))
+    }
+    @Test fun safeAutoActAsksPreRun() {
+        // ACT asks at every level, including SAFE_AUTO (the floor).
+        val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
+        val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
+        assertTrue(run(h, map(ops = actOp), "send", mapOf("body" to "hi")).ok)
+        assertEquals(1, h.approvals.size)
     }
 
     @Test fun anActCommandIsRefusedWhenNotApproved() {
@@ -166,11 +174,53 @@ class CommandExecutorTest {
         }
     }
 
-    @Test fun navCommandsDoNotAsk() {
+    @Test fun navCommandsDoNotAskAtSafeAuto() {
         val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         d.onAction = { d.screen = next() }
-        val h = Harness(d)
+        val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
         assertTrue(run(h, map(), "go_next").ok)
+        assertTrue(h.approvals.isEmpty())
+    }
+    @Test fun balancedNavWithLaunchOrTypeAsksPreRunButPlainTapDoesNot() {
+        // NAV with a TAP only: no pre-run ask at BALANCED.
+        val tapOnly = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
+        tapOnly.onAction = { tapOnly.screen = next() }
+        val h1 = Harness(tapOnly, ApprovalStrictness.BALANCED)
+        assertTrue(run(h1, map(), "go_next").ok)
+        assertTrue(h1.approvals.isEmpty())
+
+        // NAV containing a TYPE step: one pre-run ask at BALANCED (the old bypass, closed).
+        val typingOp = """{"id":"t","description_ar":"اكتب","type":"NAV",
+            "steps":[{"action":"type","screen":"home","element":"field","text":"hi"},{"action":"tap","screen":"home","element":"go"}]}"""
+        val typeD = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true), uiNode(3, text = "Go", clickable = true)))
+        typeD.onAction = { if (it.startsWith("type:")) typeD.screen = next() }
+        val h2 = Harness(typeD, ApprovalStrictness.BALANCED)
+        assertTrue(run(h2, map(ops = typingOp), "t").ok)
+        assertEquals(1, h2.approvals.size)
+        assertEquals(listOf("type:2:hi", "click:3"), typeD.actions)
+
+        // NAV containing a LAUNCH step: one pre-run ask at BALANCED.
+        val launchOp = """{"id":"l","description_ar":"افتح","type":"NAV",
+            "steps":[{"action":"launch"},{"action":"tap","screen":"home","element":"go"}]}"""
+        val launchD = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
+        launchD.onAction = { if (it.startsWith("launch:")) launchD.screen = next() else if (it == "click:2") launchD.screen = snapshot(app, uiNode(0), uiNode(1, rid = "com.example.app:id/next_title")) }
+        val h3 = Harness(launchD, ApprovalStrictness.BALANCED)
+        assertTrue(run(h3, map(ops = launchOp), "l").ok)
+        assertEquals(1, h3.approvals.size)
+    }
+    @Test fun strictNavAsksPreRunEvenTapOnly() {
+        val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
+        d.onAction = { d.screen = next() }
+        val h = Harness(d, ApprovalStrictness.STRICT)
+        assertTrue(run(h, map(), "go_next").ok)
+        assertEquals(1, h.approvals.size)
+    }
+    @Test fun balancedNavScrollOnlyDoesNotAskPreRun() {
+        val ops = """{"id":"s","description_ar":"انزل","type":"NAV",
+            "steps":[{"action":"wait","ms":100},{"action":"scroll","screen":"home","element":"list","direction":"down"}]}"""
+        val d = FakeDriver(home(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1800))))
+        val h = Harness(d, ApprovalStrictness.BALANCED)
+        assertTrue(run(h, map(ops = ops), "s").ok)
         assertTrue(h.approvals.isEmpty())
     }
 

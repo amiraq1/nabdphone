@@ -158,28 +158,50 @@ class ControlToolsTest {
         val o = run("phone_open_url", """{"url":"https://example.com"}""", d, env)
         assertEquals("sensitive_app", reason(o)); assertTrue(d.actions.isEmpty())
     }
-    @Test fun approveEveryActionAsksForOrdinaryActionsToo() {
+    @Test fun strictAsksForOrdinaryActionsAndBalancedDoesNot() {
         val d = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
         var asked = 0
-        val on = controlEnv(d, approve = { _, _, _ -> asked++; null }, approveEvery = true)
-        run("phone_click", """{"text":"Go"}""", d, on)
-        run("phone_global_action", """{"action":"back"}""", d, on)
-        assertEquals(2, asked)
+        val strict = controlEnv(d, approve = { t, a, s -> asked += 1; null }, strictness = ApprovalStrictness.STRICT)
+        run("phone_click", """{"text":"Go"}""", d, strict)
+        run("phone_global_action", """{"action":"back"}""", d, strict)
+        assertEquals(2, asked) // STRICT asks ordinary click and global action
         asked = 0
-        val off = controlEnv(d, approve = { _, _, _ -> asked++; null })
+        val off = controlEnv(d, approve = { _, _, _ -> asked++; null }, strictness = { ApprovalStrictness.SAFE_AUTO })
         run("phone_click", """{"text":"Go"}""", d, off)
+        run("phone_global_action", """{"action":"back"}""", d, off)
         assertEquals(0, asked)
+    }
+    @Test fun balancedAsksForOpenAppAndTypeButNotOrdinaryClickScrollOrWait() {
+        val go = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
+        val scroll = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 100, 100))))
+        val waits = FakeDriver(screen())
+        val field = FakeDriver(screen(uiNode(1, rid = "id/f", editable = true)))
+        var asked = 0
+        val on = controlEnv(go, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.BALANCED)
+        run("phone_open_app", """{"package_name":"com.example.a"}""", go, on)
+        run("phone_type", """{"resource_id":"id/f","value":"x"}""", field, on)
+        run("phone_click", """{"text":"Go"}""", go, on)
+        run("phone_scroll", """{"direction":"down"}""", scroll, on)
+        run("phone_wait", """{"ms":100}""", waits, on)
+        assertEquals(2, asked) // open_app + type only
+        // STRICT adds the harmless tools.
+        val strict = controlEnv(go, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.STRICT)
+        run("phone_click", """{"text":"Go"}""", go, strict)
+        run("phone_scroll", """{"direction":"down"}""", scroll, strict)
+        run("phone_wait", """{"ms":100}""", waits, strict)
+        run("phone_global_action", """{"action":"back"}""", go, strict)
+        assertEquals(6, asked)
     }
     @Test fun aClickIsRefusedIfTheScreenChangedWhileWaitingForApproval() {
         val d = FakeDriver(screen(uiNode(1, rid = "id/a", clickable = true)))
-        val env = controlEnv(d, approve = { _, _, _ -> d.screen = screen(uiNode(1, rid = "id/OTHER", clickable = true)); null }, approveEvery = true)
+        val env = controlEnv(d, approve = { _, _, _ -> d.screen = screen(uiNode(1, rid = "id/OTHER", clickable = true)); null }, strictness = ApprovalStrictness.STRICT)
         assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/a"}""", d, env)))
         assertTrue(d.actions.isEmpty())
     }
     @Test fun noToolTakesAnAutoApproveArgument() {
         val d = FakeDriver(screen())
         var asked = 0
-        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" }, strictness = ApprovalStrictness.SAFE_AUTO)
         val o = run("phone_open_url", """{"url":"https://example.com","approved":true,"auto_approve":true,"approval":"granted"}""", d, env)
         assertEquals("approval_denied", reason(o)); assertEquals(1, asked)
     }
@@ -207,7 +229,7 @@ class ControlToolsTest {
             policy = { "overlay_present" },
             extraSensitive = emptyList(),
             approve = { _, _, _ -> null },
-            approveEveryAction = { false },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
             policyDetail = { WindowPolicy.Refusal("overlay_present", "TYPE_SYSTEM:com.example.hud") }
         )
         val o = run("phone_open_app", """{"package_name":"com.example.other"}""", d, overlayEnv)
@@ -222,7 +244,7 @@ class ControlToolsTest {
             policy = { "paused" },
             extraSensitive = emptyList(),
             approve = { _, _, _ -> null },
-            approveEveryAction = { false },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
             policyDetail = { WindowPolicy.Refusal("paused") }
         )
         val p = run("phone_open_app", """{"package_name":"com.example.other"}""", d, pausedEnv)

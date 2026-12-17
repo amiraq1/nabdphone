@@ -10,7 +10,8 @@ class ControlEnv(
     val extraSensitive: List<String>,
     /** Asks the person holding the phone. Returns null when approved, otherwise the refusal reason. */
     val approve: (tool: String, targetApp: String, summary: String) -> String?,
-    val approveEveryAction: () -> Boolean,
+    /** The current approval strictness, read at decision time. Never a bool: one change replaces the old "every action" toggle. */
+    val strictness: () -> ApprovalStrictness,
     val allowHttp: Boolean = false,
     val policyDetail: (() -> WindowPolicy.Refusal?)? = null,
     val resolveHost: (String) -> List<java.net.InetAddress> = SafeUrlPolicy::defaultResolve,
@@ -36,7 +37,12 @@ object ControlTools {
     /** Tools that always need a person's approval, whatever the settings. */
     val ALWAYS_APPROVED = setOf("phone_open_url", "phone_reply_notification")
 
-    fun needsApproval(tool: String, approveEvery: Boolean): Boolean = tool in ALWAYS_APPROVED || approveEvery
+    /**
+     * Pure ask-or-not for one tool at one level. Thin wrapper over [needsApproval] so the call site
+     * stays readable; unknown tool names fail closed (ask) at every level.
+     */
+    fun needsApproval(tool: String, level: ApprovalStrictness, elementRisk: Boolean): Boolean =
+        needsApproval(level, tool, elementRisk)
 
     fun refuse(reason: String, detail: String? = null): ToolOutcome {
         val log = if (!detail.isNullOrBlank()) "refused:$reason($detail)" else "refused:$reason"
@@ -72,14 +78,15 @@ object ControlTools {
 
     /**
      * Asks for approval when required, then re-checks the policy because the screen may have changed meanwhile.
-     * `forcedSummary` non-null means the action is high-risk: it asks the person even when "approve every
-     * action" is off and the tool is not otherwise approved, and the summary is the risk card text.
+     * `forcedSummary` non-null means the action is high-risk: it asks the person even at SAFE_AUTO and
+     * BALANCED, and the summary is the risk card text. The level is read from the environment, so a
+     * programmatic sync or a policy change mid-drag can never loosen the ask.
      */
     private fun gate(
         tool: String, env: ControlEnv, app: String, summary: String,
         forcedSummary: String? = null
     ): WindowPolicy.Refusal? {
-        val ask = forcedSummary != null || needsApproval(tool, env.approveEveryAction())
+        val ask = forcedSummary != null || needsApproval(tool, env.strictness(), forcedSummary != null)
         if (!ask) return null
         val text = forcedSummary ?: summary
         env.approve(tool, app, text)?.let { return WindowPolicy.Refusal(it) }

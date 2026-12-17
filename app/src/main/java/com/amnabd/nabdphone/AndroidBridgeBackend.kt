@@ -167,7 +167,13 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         listClients().firstOrNull { it.clientId == call.clientId }?.name ?: "?"
 
     private fun approver(call: CallContext): (String, String, String) -> String? = { tool, app, summary ->
-        ApprovalGate.request(appCtx, clientName(call), tool, app, summary) { isPaused() }
+        // Read the level at decision time and log the decision with it: no summary, no typed text,
+        // no URL, no parameters — tool, client and a short approval outcome only.
+        val level = Prefs.approvalStrictness(appCtx).storageValue
+        val reason = ApprovalGate.request(appCtx, clientName(call), tool, app, summary) { isPaused() }
+        val outcome = if (reason == null) "approved" else "refusal:$reason"
+        OperationLog.append(appCtx, tool, call.clientId, "approval:$level:$outcome")
+        reason
     }
 
     /** Defence in depth: McpProtocol already checked the scope; the policy checks it again against the live screen. */
@@ -176,7 +182,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         policy = { service.controlRefusal(call.scopes) },
         extraSensitive = Prefs.extraSensitive(appCtx),
         approve = approver(call),
-        approveEveryAction = { Prefs.approveEachControl(appCtx) },
+        strictness = { Prefs.approvalStrictness(appCtx) },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx)
     )
@@ -218,10 +224,12 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         val given = arguments?.optJSONObject("params")
         if (given != null) for (k in given.keys()) params[k] = given.opt(k) as? String ?: return ControlTools.refuse("invalid_params")
         val env = controlEnv(service, "phone_run_command", call)
+        // One approval for the whole command, read at decision time.
         val approve = env.approve
         val executor = CommandExecutor(
             env.driver, env.policy, env.extraSensitive,
             approve = { summary -> approve("phone_run_command", pkg, summary) },
+            strictness = { Prefs.approvalStrictness(appCtx) },
             clock = System::currentTimeMillis
         )
         val r = executor.run(map, id, params)

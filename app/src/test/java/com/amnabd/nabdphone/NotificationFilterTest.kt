@@ -67,10 +67,22 @@ class NotificationFilterTest {
         assertEquals("invalid_value", NotificationFilter.replyRefusal("com.chat.app", true, "a\u0000b", emptyList()))
     }
 
-    @Test fun replyToolsAlwaysNeedApproval() {
-        assertTrue(ControlTools.needsApproval("phone_reply_notification", false))
-        assertTrue(ControlTools.needsApproval("phone_open_url", false))
-        assertFalse(ControlTools.needsApproval("phone_click", false))
-        assertTrue(ControlTools.needsApproval("phone_click", true))
+    @Test fun replyToolsAlwaysNeedApprovalAndClickDoesNotAskAtEveryLevel() {
+        // floor-only levels: SAFE_AUTO and BALANCED do not ask for an ordinary click...
+        assertFalse(ControlTools.needsApproval("phone_click", ApprovalStrictness.SAFE_AUTO, false))
+        assertFalse(ControlTools.needsApproval("phone_click", ApprovalStrictness.BALANCED, false))
+        // ...but STRICT asks for it.
+        assertTrue(ControlTools.needsApproval("phone_click", ApprovalStrictness.STRICT, false))
+        // ...and risk asks at every level.
+        for (level in ApprovalStrictness.entries) {
+            assertTrue("risk click at $level", ControlTools.needsApproval("phone_click", level, true))
+        }
+        // Floor tools ask at every level.
+        for (level in ApprovalStrictness.entries) {
+            assertTrue(ControlTools.needsApproval("phone_reply_notification", level, false))
+            assertTrue(ControlTools.needsApproval("phone_open_url", level, false))
+        }
+        // Unknown tool names fail closed at every level.
+        assertTrue(ControlTools.needsApproval("phone_nope", ApprovalStrictness.SAFE_AUTO, false))
     }
 }

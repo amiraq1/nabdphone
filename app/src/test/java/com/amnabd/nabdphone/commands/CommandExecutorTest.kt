@@ -263,8 +263,8 @@ class CommandExecutorTest {
         assertTrue(r.status, r.ok)
         assertEquals(2, r.stepsCompleted)
         assertEquals(listOf("launch:com.android.settings", "click:2"), d.actions)
-        assertEquals("settings_home", CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, settingsHome()))
-        assertEquals("network_internet", CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, settingsNetwork()))
+        assertEquals("settings_home", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, settingsHome()))
+        assertEquals("network_internet", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, settingsNetwork()))
     }
 
     @Test fun theBundledMapScrollsAndRefusesAnUnsupportedVersion() {
@@ -280,7 +280,7 @@ class CommandExecutorTest {
         val twin = """{"id":"twin","anchors":[{"texts":["Home"]}],"elements":[]}"""
         val m = (CommandMapParser.parse(CommandMapParserTest.mapJson(extraScreens = ",$twin")) as ParseResult.Ok).map
         val d = FakeDriver(home())
-        assertNull(CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, home()))
+        assertNull(CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, home()))
         assertEquals("unknown_screen", run(Harness(d), m, "go_next").status)
     }
 

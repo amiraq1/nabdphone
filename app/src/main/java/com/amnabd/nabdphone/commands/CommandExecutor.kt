@@ -1,5 +1,6 @@
 package com.amnabd.nabdphone.commands
 
+import com.amnabd.nabdphone.ApprovalStrictness
 import com.amnabd.nabdphone.ControlDriver
 import com.amnabd.nabdphone.ControlPolicy
 import com.amnabd.nabdphone.ElementRisk
@@ -8,6 +9,7 @@ import com.amnabd.nabdphone.NodeMatcher
 import com.amnabd.nabdphone.ScreenSnapshot
 import com.amnabd.nabdphone.Selector
 import com.amnabd.nabdphone.UiNode
+import com.amnabd.nabdphone.needsCommandApproval
 
 data class CommandResult(
     val ok: Boolean,
@@ -37,6 +39,8 @@ class CommandExecutor(
     private val extraSensitive: List<String>,
     /** Human approval; returns null when approved. Called once, before the first step, for operations that need it. */
     private val approve: (summary: String) -> String?,
+    /** The current approval strictness; defaults to STRICT so a caller that forgets cannot weaken decisions. */
+    val strictness: () -> ApprovalStrictness = { ApprovalStrictness.STRICT },
     private val clock: () -> Long,
     private val pollIntervalMs: Long = 250,
     private val maxTotalMs: Long = 60_000
@@ -52,7 +56,10 @@ class CommandExecutor(
         if (params.values.any { it.length > 200 || it.any { c -> c.isISOControl() } }) return stop("invalid_params", 0, null)
 
         policy()?.let { return stop(it, 0, 0) }
-        if (op.requiresApproval || op.type == OpType.ACT) {
+        // One pre-run approval for NAV too at BALANCED/STRICT (see needsCommandApproval): the old
+        // behaviour gave NAV commands no pre-run ask, which was the bypass this closes. ACT and
+        // requiresApproval always ask. Risk steps still ask individually below.
+        if (needsCommandApproval(strictness(), op.type.name, op.requiresApproval, op.hasLaunchOrTypeStep())) {
             approve("${op.descriptionAr} (${op.id})")?.let { return stop(it, 0, 0) }
         }
 

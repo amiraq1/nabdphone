@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Translucent card surface for the approval-strictness slider. This is a translucent fill plus
+     a 1dp stroke and rounded corners; it is NOT backdrop blur, which is not available for in-window
+     Views on the supported API levels. -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <solid android:color="@color/card_translucent" />
+    <corners android:radius="28dp" />
+    <stroke
+        android:width="1dp"
+        android:color="@color/stroke" />
+</shape>

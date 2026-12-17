@@ -13,8 +13,10 @@ object Prefs {
     const val KEY_PULSE_ORB = "pulse_orb_on"
     /** Master switch for every phone:control tool. Off until the person turns it on. */
     const val KEY_CONTROL_ENABLED = "control_enabled"
-    /** Ask for approval on every control action, not just the high-risk ones. */
+    /** Ask for approval on every control action, not just the high-risk ones. Kept only for migration and for syncing the legacy key. */
     const val KEY_APPROVE_EACH = "approve_each_control"
+    /** The approval strictness level: "safe_auto", "balanced" or "strict". */
+    const val KEY_APPROVAL_STRICTNESS = "approval_strictness"
     const val KEY_PAIRING_WRAPPED = "pairing_wrapped"
     const val KEY_PAIRING_ISSUED_AT = "pairing_issued_at"
     const val KEY_PAIRING_WINDOW_UNTIL = "pairing_window_until"
@@ -41,6 +43,53 @@ object Prefs {
     fun tsHostname(ctx: Context): String = prefs(ctx).getString(KEY_TS_HOSTNAME, null)?.takeIf { NetMode.isValidHostname(it) } ?: "nabdphone"
     fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
     fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
+    /** Approval strictness. Defaults to SAFE_AUTO: today's fresh-install behaviour (approveEachControl default false). */
+    fun approvalStrictness(ctx: Context): ApprovalStrictness {
+        val p = prefs(ctx)
+        val stored = try {
+            p.getString(KEY_APPROVAL_STRICTNESS, null)
+        } catch (_: ClassCastException) {
+            null // wrong type (e.g. stored as a boolean/int): fail closed in the derivation.
+        }
+        val storedPresent = try { p.contains(KEY_APPROVAL_STRICTNESS) } catch (_: ClassCastException) { false }
+        val legacyPresent = try { p.contains(KEY_APPROVE_EACH) } catch (_: ClassCastException) { false }
+        val legacyApproveEach = try { p.getBoolean(KEY_APPROVE_EACH, false) } catch (_: ClassCastException) { true }
+        return deriveApprovalStrictness(stored, storedPresent, legacyPresent, legacyApproveEach)
+    }
+
+    /**
+     * Writes the new key and keeps the legacy boolean in sync (STRICT -> true, otherwise false) so
+     * downgrade compatibility and migration keep working. Not deprecated; only [approveEachControl]
+     * is.
+     */
+    fun setApprovalStrictness(ctx: Context, level: ApprovalStrictness) {
+        prefs(ctx).edit()
+            .putString(KEY_APPROVAL_STRICTNESS, level.storageValue)
+            .putBoolean(KEY_APPROVE_EACH, level == ApprovalStrictness.STRICT)
+            .apply()
+    }
+
+    /**
+     * Migration + derivation, pure and unit-tested. Order of precedence:
+     *  - stored key present and valid        -> that level
+     *  - stored key present but corrupt/unknown -> STRICT (fail closed, never looser)
+     *  - stored absent, legacy present         -> legacy true = STRICT, false = SAFE_AUTO
+     *  - both absent (fresh install)           -> SAFE_AUTO (today's approveEachControl default is false)
+     *  - legacy present but wrong type         -> STRICT
+     */
+    fun deriveApprovalStrictness(
+        stored: String?,
+        storedPresent: Boolean,
+        legacyPresent: Boolean,
+        legacyApproveEach: Boolean
+    ): ApprovalStrictness {
+        if (storedPresent) return ApprovalStrictness.fromStorage(stored)
+        if (legacyPresent) return if (legacyApproveEach) ApprovalStrictness.STRICT else ApprovalStrictness.SAFE_AUTO
+        // Fresh install: this is exactly the old behaviour (approveEachControl defaults to false).
+        return ApprovalStrictness.SAFE_AUTO
+    }
+
+    /** Legacy helper kept for migration/sync only; the bridge no longer reads it. */
     fun approveEachControl(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_APPROVE_EACH, false)
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
     fun onboardingDone(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ONBOARDING_DONE, false)

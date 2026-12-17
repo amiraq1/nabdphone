@@ -44,7 +44,11 @@ import com.google.android.material.chip.ChipGroup
 import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.snackbar.Snackbar
+import com.google.android.material.slider.Slider
+
 import java.util.Locale
+
+import kotlin.math.roundToInt
 
 /** Strings + semantic color for each of the five hero states. */
 private data class HeroUi(
@@ -102,7 +106,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var guardSwitch: MaterialSwitch
     private lateinit var pauseSwitch: MaterialSwitch
     private lateinit var controlEnabledSwitch: MaterialSwitch
-    private lateinit var approveEachSwitch: MaterialSwitch
     private lateinit var controlIndicatorSwitch: MaterialSwitch
     private lateinit var startOnBootSwitch: MaterialSwitch
     private lateinit var packagesChips: ChipGroup
@@ -298,7 +301,6 @@ class MainActivity : AppCompatActivity() {
         guardSwitch = findViewById(R.id.guardSwitch)
         pauseSwitch = findViewById(R.id.pauseSwitch)
         controlEnabledSwitch = findViewById(R.id.controlEnabledSwitch)
-        approveEachSwitch = findViewById(R.id.approveEachSwitch)
         controlIndicatorSwitch = findViewById(R.id.controlIndicatorSwitch)
         startOnBootSwitch = findViewById(R.id.startOnBootSwitch)
         packagesChips = findViewById(R.id.packagesChips)
@@ -643,11 +645,55 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PULSE_ORB, checked).apply()
         }
-        approveEachSwitch.isChecked = Prefs.approveEachControl(this)
-        approveEachSwitch.setOnCheckedChangeListener { _, checked ->
-            if (syncingSwitches) return@setOnCheckedChangeListener
-            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_APPROVE_EACH, checked).apply()
+        val strictnessSlider = findViewById<Slider>(R.id.strictnessSlider)
+        strictnessSlider.setCustomThumbDrawable(R.drawable.slider_thumb_pill)
+        val levelNameView = findViewById<android.widget.TextView>(R.id.strictnessLevelName)
+        val levelDescriptionView = findViewById<android.widget.TextView>(R.id.strictnessLevelDescription)
+        fun renderStrictness(level: ApprovalStrictness) {
+            val reduced = Motion.reducedMotion(this)
+            Motion.crossfadeText(
+                levelNameView,
+                getString(level.stringNameRes),
+                reduced, ::registerAnimator
+            )
+            Motion.crossfadeText(
+                levelDescriptionView,
+                getString(level.stringDescRes),
+                reduced, ::registerAnimator
+            )
+            // Format args must be *strings*: passing resource IDs printed numbers before.
+            val name = getString(level.stringNameRes)
+            val desc = getString(level.stringDescRes)
+            levelNameView.contentDescription =
+                getString(R.string.strictness_slider_label, name, desc)
+            ViewCompat.setStateDescription(levelDescriptionView, getString(R.string.strictness_slider_state, name, desc))
+            // The accessible description lives on the slider itself, not only on the two TextViews.
+            strictnessSlider.setLabelFormatter { value ->
+                // Fixed logical mapping: 0=STRICT, 1=BALANCED, 2=SAFE_AUTO.
+                getString(levelForSliderValue(value.roundToInt()).stringNameRes)
+            }
+            strictnessSlider.contentDescription =
+                getString(R.string.strictness_slider_label, name, desc)
+            ViewCompat.setStateDescription(strictnessSlider, getString(R.string.strictness_slider_state, name, desc))
         }
+        strictnessSlider.addOnChangeListener { slider, _, fromUser ->
+            if (syncingSwitches) return@addOnChangeListener
+            val level = levelForSliderValue(slider.value.roundToInt())
+            if (fromUser) {
+                // Haptic tick only for genuine user interaction, and only when it crossed a level.
+                val previous = Prefs.approvalStrictness(this)
+                if (level.rank != previous.rank) {
+                    slider.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+                }
+            }
+            Prefs.setApprovalStrictness(this, level)
+            renderStrictness(level)
+        }
+        // Initial binding: set value with the listener suppressed so it never haptics or persists.
+        syncingSwitches = true
+        strictnessSlider.value = sliderValueForLevel(Prefs.approvalStrictness(this)).toFloat()
+        syncingSwitches = false
+        renderStrictness(Prefs.approvalStrictness(this))
         controlIndicatorSwitch.isChecked = Prefs.controlIndicatorOn(this)
         controlIndicatorSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener

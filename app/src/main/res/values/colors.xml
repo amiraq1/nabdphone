@@ -5,4 +5,8 @@
     <color name="status_connected">#2E7D5B</color><color name="danger">#9B2226</color>
     <!-- Soft tint of the brand amber, used only for selected/active containers (nav indicator, chips). -->
     <color name="accent_soft">#F5E7CC</color>
+    <!-- Translucent card fill for overlays inside the paper background: near-opaque card but not opaque,
+         so the page shows through very slightly (alpha 0xF6, i.e. ~96%). This is a translucent fill,
+         not backdrop blur: the window has no blur factor, so nothing behind is smeared. -->
+    <color name="card_translucent">#E6FFFCF6</color>
 </resources>

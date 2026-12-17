@@ -4,8 +4,16 @@
     <string name="control_enabled_detail">معطّل افتراضياً. عند تفعيله يستطيع عميل يملك نطاق phone:control النقر والكتابة والتمرير وفتح التطبيقات. التطبيقات الحساسة وهذا التطبيق محظورة دائماً.</string>
     <string name="pulse_orb_title">كرة النبض المتحركة</string>
     <string name="pulse_orb_detail">تظهر كرة نابضة صغيرة أثناء تنفيذ إجراءات التحكم. عند إيقافها يعود مؤشر التحكم السابق.</string>
-    <string name="approve_each_title">طلب موافقة لكل فعل تحكم</string>
-    <string name="approve_each_detail">الأفعال عالية الخطورة (فتح رابط، الرد على إشعار، الأوامر من نوع ACT) تطلب موافقتك دائماً. فعّل هذا الخيار لتُطلب الموافقة على كل فعل.</string>
+    <!-- Approval strictness levels (replaces the approve_each switch). -->
+    <string name="strictness_title">مستوى صرامة الموافقة</string>
+    <string name="strictness_level_safe_auto">تلقائي آمن</string>
+    <string name="strictness_level_balanced">متوازن</string>
+    <string name="strictness_level_strict">صارم</string>
+    <string name="strictness_desc_safe_auto">يسأل فقط عن الأفعال عالية الخطورة: فتح الروابط، الرد على الإشعارات، الأوامر التنفيذية، وأزرار الإرسال والحذف والدفع.</string>
+    <string name="strictness_desc_balanced">يضيف موافقة قبل فتح التطبيقات والكتابة، فوق الأفعال عالية الخطورة دائماً.</string>
+    <string name="strictness_desc_strict">موافقة قبل كل فعل تحكم، دون استثناء.</string>
+    <string name="strictness_slider_label">مستوى صرامة الموافقة: %1$s — %2$s</string>
+    <string name="strictness_slider_state">مستوى صرامة الموافقة: %1$s، %2$s</string>
     <string name="notification_access_title">جسر الإشعارات (اختياري)</string>
     <string name="notification_access_detail">معطّل حتى تمنحه في إعدادات النظام. يقرأ إشعارات التطبيقات غير الحساسة مع حجب رموز التحقق، ويتيح الرد بعد موافقتك.</string>
     <string name="notification_access_button">فتح إعدادات الوصول إلى الإشعارات</string>

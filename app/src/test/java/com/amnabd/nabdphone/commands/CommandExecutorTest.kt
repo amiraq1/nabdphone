@@ -15,13 +15,14 @@ class CommandExecutorTest {
     private fun map(dir: String = "ltr", ops: String = CommandMapParserTest.NAV_OP, codes: String = "[35]") =
         (CommandMapParser.parse(CommandMapParserTest.mapJson(dir = dir, ops = ops, codes = codes)) as ParseResult.Ok).map
 
-    private class Harness(val driver: FakeDriver) {
+    private class Harness(val driver: FakeDriver, val strictness: ApprovalStrictness = ApprovalStrictness.SAFE_AUTO) {
         var policyCalls = 0
         var policyAnswer: (Int) -> String? = { null }
         var approvals = mutableListOf<String>()
         var approveAnswer: String? = null
         val exec = CommandExecutor(driver, { policyCalls++; policyAnswer(policyCalls) }, emptyList(),
-            { approvals.add(it); approveAnswer }, { driver.now }, pollIntervalMs = 100, maxTotalMs = 60_000)
+            { approvals.add(it); approveAnswer }, strictness = { strictness }, clock = { driver.now },
+            pollIntervalMs = 100, maxTotalMs = 60_000)
     }
 
     private fun run(h: Harness, m: CommandMap, id: String, params: Map<String, String> = emptyMap()) = h.exec.run(m, id, params)
@@ -148,13 +149,20 @@ class CommandExecutorTest {
 
     @Test fun actCommandsAlwaysAskForApproval() {
         val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
-        val h = Harness(d)
+        val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
         val r = run(h, map(ops = actOp), "send", mapOf("body" to "hi"))
         assertTrue(r.status, r.ok)
         assertEquals(1, h.approvals.size)
         assertTrue(h.approvals[0].contains("send"))
         assertEquals(listOf("type:2:hi"), d.actions)
         assertFalse("params never reach the log line", r.logResult().contains("hi:") || r.logResult().contains("body"))
+    }
+    @Test fun safeAutoActAsksPreRun() {
+        // ACT asks at every level, including SAFE_AUTO (the floor).
+        val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
+        val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
+        assertTrue(run(h, map(ops = actOp), "send", mapOf("body" to "hi")).ok)
+        assertEquals(1, h.approvals.size)
     }
 
     @Test fun anActCommandIsRefusedWhenNotApproved() {
@@ -166,12 +174,48 @@ class CommandExecutorTest {
         }
     }
 
-    @Test fun navCommandsDoNotAsk() {
+    @Test fun navCommandsDoNotAskAtSafeAuto() {
         val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         d.onAction = { d.screen = next() }
-        val h = Harness(d)
+        val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
         assertTrue(run(h, map(), "go_next").ok)
         assertTrue(h.approvals.isEmpty())
+    }
+    @Test fun balancedNavWithLaunchAsksPreRunButPlainTapDoesNot() {
+        // NAV with a TAP only: no pre-run ask at BALANCED.
+        val tapOnly = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
+        tapOnly.onAction = { tapOnly.screen = next() }
+        val h1 = Harness(tapOnly, ApprovalStrictness.BALANCED)
+        assertTrue(run(h1, map(), "go_next").ok)
+        assertTrue(h1.approvals.isEmpty())
+
+        // NAV containing a LAUNCH step: one pre-run ask at BALANCED.
+        // A LAUNCH step starts the app's home screen; the tap is what moves to next.
+        val launchOp = """{"id":"l","description_ar":"افتح","type":"NAV",
+            "steps":[{"action":"launch"},{"action":"tap","screen":"home","element":"go","expected_screen":"next"}]}"""
+        val launchD = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
+        launchD.onAction = { if (it == "click:2") launchD.screen = next() }
+        val h3 = Harness(launchD, ApprovalStrictness.BALANCED)
+        assertTrue(run(h3, map(ops = launchOp), "l").ok)
+        assertEquals(1, h3.approvals.size)
+        assertEquals(listOf("launch:com.example.app", "click:2"), launchD.actions)
+    }
+    @Test fun strictNavAsksPreRunEvenTapOnly() {
+        val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
+        d.onAction = { d.screen = next() }
+        val h = Harness(d, ApprovalStrictness.STRICT)
+        assertTrue(run(h, map(), "go_next").ok)
+        assertEquals(1, h.approvals.size)
+    }
+    @Test fun balancedNavScrollOnlyDoesNotAskPreRun() {
+        val ops = """{"id":"s","description_ar":"انزل","type":"NAV",
+            "steps":[{"action":"wait","ms":100},{"action":"scroll","screen":"home","direction":"down"}]}"""
+        val d = FakeDriver(home(uiNode(2, scrollable = true, bounds = listOf(0, 0, 1000, 1800))))
+        val h = Harness(d, ApprovalStrictness.BALANCED)
+        assertTrue(run(h, map(ops = ops), "s").ok)
+        assertTrue(h.approvals.isEmpty())
+        // No element named: the executor scrolls the largest scrollable node, so the step never needs "list".
+        assertEquals("scroll:2:down", d.actions.last())
     }
 
     @Test fun typingIntoASensitiveFieldIsRefused() {
@@ -219,8 +263,8 @@ class CommandExecutorTest {
         assertTrue(r.status, r.ok)
         assertEquals(2, r.stepsCompleted)
         assertEquals(listOf("launch:com.android.settings", "click:2"), d.actions)
-        assertEquals("settings_home", CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, settingsHome()))
-        assertEquals("network_internet", CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, settingsNetwork()))
+        assertEquals("settings_home", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, settingsHome()))
+        assertEquals("network_internet", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, settingsNetwork()))
     }
 
     @Test fun theBundledMapScrollsAndRefusesAnUnsupportedVersion() {
@@ -236,7 +280,7 @@ class CommandExecutorTest {
         val twin = """{"id":"twin","anchors":[{"texts":["Home"]}],"elements":[]}"""
         val m = (CommandMapParser.parse(CommandMapParserTest.mapJson(extraScreens = ",$twin")) as ParseResult.Ok).map
         val d = FakeDriver(home())
-        assertNull(CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, home()))
+        assertNull(CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, home()))
         assertEquals("unknown_screen", run(Harness(d), m, "go_next").status)
     }
 

@@ -239,4 +239,72 @@ class CommandExecutorTest {
         assertNull(CommandExecutor(d, { null }, emptyList(), { null }, { 0L }).identify(m, home()))
         assertEquals("unknown_screen", run(Harness(d), m, "go_next").status)
     }
+
+    private fun riskMap(op: Operation): CommandMap {
+        val homeScreen = MapScreen("home", listOf(Anchor(null, listOf("Home"))), mapOf(
+            "delete_btn" to MapElement("delete_btn", null, "button", listOf("Delete", "حذف"), 0.5 to 0.5),
+            "go" to MapElement("go", null, "button", listOf("Go"), 0.5 to 0.5),
+            "message_field" to MapElement("message_field", "com.example.app:id/field", "text_field", listOf("رسالة"), null)
+        ))
+        val nextScreen = MapScreen("next", listOf(Anchor("com.example.app:id/next_title", emptyList())), emptyMap())
+        return CommandMap(1, "1.0", app, listOf(35), false, mapOf("home" to homeScreen, "next" to nextScreen), listOf(op))
+    }
+
+    private fun tapOp(type: OpType) = Operation("del", "حذف", type, type == OpType.ACT, emptyList(),
+        listOf(Step(StepKind.TAP, "home", "delete_btn", null, null, null, null, null, "next", 5000)))
+
+    @Test fun navTapOnDeleteElementAsksAndDenialStopsBeforeClick() {
+        val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)))
+        val h = Harness(d); h.approveAnswer = "approval_denied"
+        val r = run(h, riskMap(tapOp(OpType.NAV)), "del")
+        assertEquals("approval_denied", r.status)
+        assertEquals(1, h.approvals.size)
+        assertTrue(h.approvals[0].contains("حذف"))
+        assertTrue(d.actions.isEmpty())
+    }
+
+    @Test fun actTapOnDeleteElementAsksPreRunAndAgainForTheRiskStep() {
+        val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)))
+        d.onAction = { if (it == "click:2") d.screen = next() }
+        val h = Harness(d)
+        val r = run(h, riskMap(tapOp(OpType.ACT)), "del")
+        assertTrue(r.status, r.ok)
+        assertEquals(2, h.approvals.size)
+        assertEquals(listOf("click:2"), d.actions)
+    }
+
+    @Test fun relativeTapWithNothingUnderThePointAsks() {
+        val op = Operation("go", "اذهب", OpType.NAV, false, emptyList(),
+            listOf(Step(StepKind.TAP, "home", "go", null, null, null, null, null, "next", 5000)))
+        val d = FakeDriver(home())
+        d.onAction = { if (it.startsWith("clickAt")) d.screen = next() }
+        val h = Harness(d); h.approveAnswer = "approval_timeout"
+        val r = run(h, riskMap(op), "go")
+        assertEquals("approval_timeout", r.status)
+        assertEquals(1, h.approvals.size)
+        assertTrue(d.actions.isEmpty())
+    }
+
+    @Test fun typeLiteralNewlineIntoChatAliasElementAsks() {
+        val op = Operation("send", "إرسال", OpType.NAV, false, emptyList(),
+            listOf(Step(StepKind.TYPE, "home", "message_field", null, null, "hi\nthere", null, null, "next", 5000)))
+        val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
+        d.onAction = { if (it.startsWith("type:")) d.screen = next() }
+        val h = Harness(d)
+        val r = run(h, riskMap(op), "send")
+        assertTrue(r.status, r.ok)
+        assertEquals(1, h.approvals.size)
+        assertEquals(1, d.actions.size)
+    }
+
+    @Test fun typeSingleLineIntoChatAliasElementDoesNotAsk() {
+        val op = Operation("send", "إرسال", OpType.NAV, false, emptyList(),
+            listOf(Step(StepKind.TYPE, "home", "message_field", null, null, "hi", null, null, "next", 5000)))
+        val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
+        d.onAction = { if (it.startsWith("type:")) d.screen = next() }
+        val h = Harness(d)
+        val r = run(h, riskMap(op), "send")
+        assertTrue(r.status, r.ok)
+        assertTrue(h.approvals.isEmpty())
+    }
 }

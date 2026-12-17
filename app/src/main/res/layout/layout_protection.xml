@@ -281,7 +281,6 @@
                             android:stepSize="1"
                             app:thumbRadius="18dp"
                             app:tickVisible="true"
-                            app:tickColor="@color/stroke"
                             app:tickColorActive="@color/accent"
                             app:tickColorInactive="@color/stroke"
                             app:trackColorActive="@color/accent"
@@ -326,15 +325,6 @@
                                 android:textColor="@color/muted"
                                 android:textSize="12sp" />
                         </LinearLayout>
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="6dp"
-                            android:importantForAccessibility="no"
-                            android:text="@string/strictness_slider_state"
-                            android:textColor="@color/muted"
-                            android:textSize="12sp" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

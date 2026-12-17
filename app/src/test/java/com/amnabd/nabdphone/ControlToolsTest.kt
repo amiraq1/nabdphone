@@ -166,7 +166,7 @@ class ControlToolsTest {
         run("phone_global_action", """{"action":"back"}""", d, strict)
         assertEquals(2, asked) // STRICT asks ordinary click and global action
         asked = 0
-        val off = controlEnv(d, approve = { _, _, _ -> asked++; null }, strictness = { ApprovalStrictness.SAFE_AUTO })
+        val off = controlEnv(d, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.SAFE_AUTO })
         run("phone_click", """{"text":"Go"}""", d, off)
         run("phone_global_action", """{"action":"back"}""", d, off)
         assertEquals(0, asked)

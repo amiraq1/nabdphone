@@ -404,7 +404,7 @@ class CommandExecutorTest {
         assertEquals(0L, scrollD.now)
 
         // TYPE step: revision changes before typing.
-        val typeOp = """{"id":"t","description_ar":"اكتب","type":"NAV","params":["body"],
+        val typeOp = """{"id":"t","description_ar":"اكتب","type":"ACT","params":["body"],
             "steps":[{"action":"type","screen":"home","element":"field","param":"body"}]}"""
         val typeD = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)), revision = 5L)
         typeD.onSnapshot = { calls -> if (calls == 2) typeD.bumpRevision() }

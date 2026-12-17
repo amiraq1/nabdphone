@@ -15,6 +15,7 @@ object LogPresenter {
     enum class Tool {
         STATUS, GET_TREE, SCREENSHOT, LIST_APPS, LIST_COMMANDS, GET_NOTIFICATIONS,
         CLICK, TYPE, SCROLL, GLOBAL_ACTION, OPEN_APP, OPEN_URL, WAIT, RUN_COMMAND, REPLY_NOTIFICATION,
+        PREVIEW_COMMAND,
         UNKNOWN
     }
 
@@ -66,6 +67,7 @@ object LogPresenter {
         "phone_wait" -> Tool.WAIT
         "phone_run_command" -> Tool.RUN_COMMAND
         "phone_reply_notification" -> Tool.REPLY_NOTIFICATION
+        "phone_preview_command" -> Tool.PREVIEW_COMMAND
         else -> Tool.UNKNOWN
     }
 
@@ -73,6 +75,7 @@ object LogPresenter {
         result == "ok" || result.startsWith("ok:") || result.startsWith("ok ") -> ResultKind.OK
         result.startsWith("refused") || result == "invalid_tool" -> ResultKind.REFUSED
         result.startsWith("cmd:") -> if (result.endsWith(":ok")) ResultKind.OK else ResultKind.ERROR
+        result.startsWith("preview:") -> if (result.endsWith(":preview")) ResultKind.OK else ResultKind.ERROR
         result.startsWith("error") || result.startsWith("failed") || result.contains(":error") -> ResultKind.ERROR
         else -> ResultKind.OTHER
     }

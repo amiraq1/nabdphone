@@ -981,6 +981,7 @@ class MainActivity : AppCompatActivity() {
         LogPresenter.Tool.OPEN_URL -> getString(R.string.log_tool_open_url)
         LogPresenter.Tool.WAIT -> getString(R.string.log_tool_wait)
         LogPresenter.Tool.RUN_COMMAND -> getString(R.string.log_tool_run_command)
+        LogPresenter.Tool.PREVIEW_COMMAND -> getString(R.string.log_tool_preview_command)
         LogPresenter.Tool.REPLY_NOTIFICATION -> getString(R.string.log_tool_reply_notification)
         LogPresenter.Tool.UNKNOWN -> getString(R.string.log_tool_unknown)
     }

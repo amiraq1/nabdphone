@@ -56,8 +56,10 @@ description: توجيه وكيل Muse / أي عميل MCP للعمل بأمان 
 ```text
 1. phone_status                         → تأكد أن paused=false و accessibility_enabled=true
 2. phone_list_commands                  → تأكد أن open_network_settings متاح ومتوافق
-3. phone_run_command {package_name:"com.android.settings", id:"open_network_settings"}
-4. phone_get_tree                       → تحقق من الشاشة الناتجة
+3. phone_preview_command {package_name:"com.android.settings", id:"open_network_settings"}
+      → فحص جافا: لا ينفّذ شيئًا ولا يمنح موافقة، ويعيد حالات الخطوات/الحدود/المخاطر. استخدمه قبل أوامر ACT أو عالية المخاطر، واحترم blocked_guard/needs_risk_approval. سجل عملية الدخول يكتب المعاينة دون params أو نص الشاشة.
+   4. phone_run_command {package_name:"com.android.settings", id:"open_network_settings"}
+   5. phone_get_tree                       → تحقق من الشاشة الناتجة
 ```
 
 **تطبيق محمي بعد تفعيل السماح المؤقت:**

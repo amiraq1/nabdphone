@@ -797,6 +797,7 @@ internal class PulseOrbController(
             LogPresenter.Tool.OPEN_URL -> service.getString(R.string.log_tool_open_url)
             LogPresenter.Tool.WAIT -> service.getString(R.string.log_tool_wait)
             LogPresenter.Tool.RUN_COMMAND -> service.getString(R.string.log_tool_run_command)
+            LogPresenter.Tool.PREVIEW_COMMAND -> service.getString(R.string.log_tool_preview_command)
             LogPresenter.Tool.REPLY_NOTIFICATION -> service.getString(R.string.log_tool_reply_notification)
             LogPresenter.Tool.UNKNOWN -> service.getString(R.string.log_tool_unknown)
         }

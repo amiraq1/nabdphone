@@ -668,7 +668,7 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.strictness_slider_label, name, desc)
             ViewCompat.setStateDescription(levelDescriptionView, getString(R.string.strictness_slider_state, name, desc))
             // The accessible description lives on the slider itself, not only on the two TextViews.
-            strictnessSlider.labelFormatter = { value ->
+            strictnessSlider.setLabelFormatter { value ->
                 // Fixed logical mapping: 0=STRICT, 1=BALANCED, 2=SAFE_AUTO.
                 getString(levelForSliderValue(value.roundToInt()).stringNameRes)
             }

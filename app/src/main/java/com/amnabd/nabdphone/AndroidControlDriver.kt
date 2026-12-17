@@ -165,4 +165,8 @@ internal class AndroidControlDriver(
         notifyWait(ms)
         try { Thread.sleep(ms) } catch (_: InterruptedException) { Thread.currentThread().interrupt() }
     }
+
+    override fun cancelGesture() {
+        service.cancelActiveGesture()
+    }
 }

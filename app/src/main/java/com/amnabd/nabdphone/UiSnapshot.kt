@@ -225,4 +225,6 @@ interface ControlDriver {
     fun openUrl(url: String): String?
     fun installedVersionCode(packageName: String): Long?
     fun sleep(ms: Long)
+    /** Best-effort cancellation of an in-flight gesture (e.g. when the user touches the screen). */
+    fun cancelGesture() {}
 }

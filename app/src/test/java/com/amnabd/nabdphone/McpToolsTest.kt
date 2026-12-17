@@ -21,7 +21,7 @@ class McpToolsTest {
                 "phone_screenshot" -> screenshot
                 "phone_get_tree" -> ToolOutcome(false, "{\"class\":\"View\"}", "ok")
                 "phone_list_apps" -> ToolOutcome(false, "{\"apps\":[]}", "ok")
-                "phone_status", "phone_list_commands", "phone_get_notifications" -> ToolOutcome(false, "{}", "ok")
+                "phone_status", "phone_list_commands", "phone_get_notifications", "phone_preview_command" -> ToolOutcome(false, "{}", "ok")
                 else -> ToolOutcome(true, "{}", "invalid_tool")
             }
         }

@@ -132,6 +132,7 @@
     <string name="log_tool_open_url">فتح رابط</string>
     <string name="log_tool_wait">انتظار</string>
     <string name="log_tool_run_command">تشغيل أمر مسجّل</string>
+    <string name="log_tool_preview_command">معاينة أمر مسجّل</string>
     <string name="log_tool_reply_notification">الرد على إشعار</string>
     <string name="log_tool_unknown">عملية أخرى</string>
     <string name="log_row_a11y">%1$s، %2$s، %3$s</string>

@@ -44,14 +44,23 @@ class TouchStopGuard(
     }
 
     /**
-     * Called after the short UI-button grace window when a touch occurred while an approval card
-     * was pending. If the card is still pending (no explicit Approve/Deny button was pressed),
-     * cancels the pending approval as user_touch (never approving it) and halts control.
+     * Atomically cancels only [requestId] if it is still pending after the UI-button grace window.
+     * Halts control and logs the stop reason only if [requestId] itself was cancelled, so an already
+     * resolved/removed request can never cancel a newer request or halt control.
      */
-    fun onPendingApprovalTouchTimedOut(stillPending: () -> Boolean) {
-        if (stillPending()) {
-            onRealUserTouch()
+    fun onPendingApprovalTouchTimedOut(requestId: String): Boolean {
+        val cancelledThisRequest = try {
+            approvalQueue?.cancelForUserTouch(requestId) == true
+        } catch (_: Exception) {
+            false
         }
+        if (!cancelledThisRequest) return false
+        val newlyHalted = halted.compareAndSet(false, true)
+        try { onCancelGesture() } catch (_: Exception) { }
+        if (newlyHalted) {
+            try { onStopLogged?.invoke(REASON_USER_TOUCH) } catch (_: Exception) { }
+        }
+        return true
     }
 
     /** Explicit decision to resume control after a user-touch halt. */

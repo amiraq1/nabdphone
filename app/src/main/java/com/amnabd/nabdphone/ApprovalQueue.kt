@@ -73,7 +73,8 @@ class ApprovalQueue(
     /** True while the specific [requestId] is still undecided and unexpired. */
     fun isPending(requestId: String): Boolean = synchronized(lock) {
         expireDue()
-        entries[requestId]?.outcome == null
+        val entry = entries[requestId] ?: return@synchronized false
+        entry.outcome == null
     }
 
     /** Pending (undecided, unexpired) requests, oldest first. */
@@ -97,6 +98,19 @@ class ApprovalQueue(
 
     /** Real user touch: every waiting request fails closed as user_touch (never approved). */
     fun cancelForUserTouch(): Int = cancelWith(ApprovalOutcome.USER_TOUCH)
+
+    /**
+     * Atomically cancels only [requestId] as user_touch if it is still pending.
+     * Returns true iff [requestId] existed and was transitioned from pending to USER_TOUCH.
+     */
+    fun cancelForUserTouch(requestId: String): Boolean = synchronized(lock) {
+        expireDue()
+        val entry = entries[requestId] ?: return@synchronized false
+        if (entry.outcome != null) return@synchronized false
+        entry.outcome = ApprovalOutcome.USER_TOUCH
+        lock.notifyAll()
+        true
+    }
 
     /** Foreground package change or rotation: every waiting request fails closed as window_changed. */
     fun cancelForWindowChange(): Int = cancelWith(ApprovalOutcome.WINDOW_CHANGED)

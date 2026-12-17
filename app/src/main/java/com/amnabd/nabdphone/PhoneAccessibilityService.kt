@@ -280,7 +280,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             // ApprovalReceiver/MainActivity resolves this specific request within a few milliseconds.
             // Bind the timer to [pendingId] so resolving it and creating a new request never cancels the new one.
             mainHandler.postDelayed({
-                touchGuard.onPendingApprovalTouchTimedOut { ApprovalGate.queue.isPending(pendingId) }
+                touchGuard.onPendingApprovalTouchTimedOut(pendingId)
             }, 150L)
             return
         }
@@ -308,8 +308,8 @@ class PhoneAccessibilityService : AccessibilityService() {
                     latch.countDown()
                 }
                 override fun onCancelled(g: android.accessibilityservice.GestureDescription?) {
-                    // Android cancels an in-flight gesture on user touch, another gesture, or another
-                    // accessibility service. Halt precautionarily without assuming it is definitive proof of user touch.
+                    // Any gesture cancellation triggers a precautionary stop, without attributing
+                    // the cancellation to a specific cause.
                     if (gestureDispatchActive && !ApprovalGate.queue.hasPending()) {
                         touchGuard.onRealUserTouch()
                     }

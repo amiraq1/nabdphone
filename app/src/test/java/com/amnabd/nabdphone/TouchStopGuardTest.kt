@@ -210,21 +210,52 @@ class TouchStopGuardTest {
         val req = (queue.submit("c", "phone_click", app, "send") as Submit.Queued).request
 
         // User touches outside the Approve/Deny buttons -> card is still pending after grace window -> cancelled as user_touch.
-        guard.onPendingApprovalTouchTimedOut { queue.isPending(req.requestId) }
+        assertTrue(guard.onPendingApprovalTouchTimedOut(req.requestId))
         assertFalse(queue.hasPending())
+        assertFalse(queue.isPending(req.requestId))
         assertEquals(ApprovalOutcome.USER_TOUCH, queue.await(req.requestId))
         assertTrue(guard.isHalted())
+    }
 
-        // Contrast: when req1 is resolved by an explicit Approve button and req2 is submitted before the
-        // timer fires, binding the timer to req1.requestId does NOT cancel req2 or halt control.
-        guard.resume()
+    @Test
+    fun expiredOrRemovedOldRequestDoesNotCancelNewRequestOnTimer() {
+        var now = 1_000L
+        val queue = ApprovalQueue({ now }, ttlMs = 1_000, maxPending = 1)
+        val guard = TouchStopGuard(isMonitoringAvailable = { true }, approvalQueue = queue)
+
+        val oldReq = (queue.submit("c", "phone_click", app, "old") as Submit.Queued).request
+        assertTrue(queue.isPending(oldReq.requestId))
+        // Old request expires and is consumed/removed by await().
+        now += 2_000L
+        assertEquals(ApprovalOutcome.TIMEOUT, queue.await(oldReq.requestId))
+        assertFalse(queue.isPending(oldReq.requestId))
+
+        // A new request arrives before the old timer fires.
+        val newReq = (queue.submit("c", "phone_click", app, "new") as Submit.Queued).request
+        assertTrue(queue.isPending(newReq.requestId))
+
+        // Timer for oldReq fires: must return false, must NOT halt, and must NOT cancel newReq.
+        assertFalse(guard.onPendingApprovalTouchTimedOut(oldReq.requestId))
+        assertFalse(guard.isHalted())
+        assertTrue(queue.isPending(newReq.requestId))
+        assertEquals(1, queue.cancelAll())
+        assertEquals(ApprovalOutcome.CANCELLED, queue.await(newReq.requestId))
+    }
+
+    @Test
+    fun concurrentApprovalAndTimerDoNotAffectOtherRequests() {
+        val queue = ApprovalQueue({ 1_000L }, ttlMs = 60_000, maxPending = 1)
+        val guard = TouchStopGuard(isMonitoringAvailable = { true }, approvalQueue = queue)
+
         val req1 = (queue.submit("c", "phone_click", app, "send1") as Submit.Queued).request
         assertTrue(queue.decide(req1.requestId, true))
+        assertEquals(ApprovalOutcome.APPROVED, queue.await(req1.requestId))
+        assertFalse(queue.isPending(req1.requestId))
+
         val req2 = (queue.submit("c", "phone_click", app, "send2") as Submit.Queued).request
-        guard.onPendingApprovalTouchTimedOut { queue.isPending(req1.requestId) }
+        assertFalse(guard.onPendingApprovalTouchTimedOut(req1.requestId))
         assertFalse(guard.isHalted())
         assertTrue(queue.isPending(req2.requestId))
-        assertEquals(ApprovalOutcome.APPROVED, queue.await(req1.requestId))
         assertEquals(1, queue.cancelAll())
         assertEquals(ApprovalOutcome.CANCELLED, queue.await(req2.requestId))
     }

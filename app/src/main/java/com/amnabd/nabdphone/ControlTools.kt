@@ -164,7 +164,8 @@ object ControlTools {
         val risk = target?.let { riskOf(snap, it) }
         val forced = when {
             target == null -> "خطر عالٍ: هدف النقر غير معروف — النقر بإحداثيات (${ "%.2f".format(java.util.Locale.ROOT, x) }, ${ "%.2f".format(java.util.Locale.ROOT, y) })"
-            risk != null -> riskSummary(risk, "نقر ${describe(target)}")
+            // risk is only non-null when target exists, hence the safe call.
+            risk != null -> riskSummary(risk!!, "نقر ${describe(target!!)}")
             else -> null
         }
         val summary = "tap at (${ "%.2f".format(java.util.Locale.ROOT, x) }, ${ "%.2f".format(java.util.Locale.ROOT, y) })"

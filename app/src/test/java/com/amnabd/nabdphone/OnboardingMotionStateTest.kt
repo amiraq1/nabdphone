@@ -69,7 +69,7 @@ class OnboardingMotionStateTest {
         assertEquals(2, OnboardingMotionState.bubbleIndexAt(6500L, texts.size, false))
         assertEquals(0, OnboardingMotionState.bubbleIndexAt(9000L, texts.size, false))
         assertEquals(1, OnboardingMotionState.bubbleIndexAt(11500L, texts.size, false))
-        assertEquals(1, OnboardingMotionState.bubbleIndexAt(4000L, 1, false))
+        assertEquals(0, OnboardingMotionState.bubbleIndexAt(4000L, 1, false))
         assertEquals(0, OnboardingMotionState.bubbleIndexAt(4000L, 1, true))
         assertEquals(0, OnboardingMotionState.bubbleIndexAt(4000L, 0, false))
         assertEquals(0, OnboardingMotionState.bubbleIndexAt(4000L, -3, false))

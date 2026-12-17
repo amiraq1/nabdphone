@@ -187,7 +187,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         approve = approver(call),
         strictness = { Prefs.approvalStrictness(appCtx) },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
-        oneTaskAllow = OneTaskAllow.get(appCtx)
+        oneTaskAllow = OneTaskAllow.get(appCtx),
+        touchGuard = service.touchGuard
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
@@ -233,7 +234,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             env.driver, env.policy, env.extraSensitive,
             approve = { summary -> approve("phone_run_command", pkg, summary) },
             strictness = { Prefs.approvalStrictness(appCtx) },
-            clock = System::currentTimeMillis
+            clock = System::currentTimeMillis,
+            touchGuard = service.touchGuard
         )
         val r = executor.run(map, id, params)
         val body = JSONObject().put("ok", r.ok).put("status", r.status).put("steps_completed", r.stepsCompleted)

@@ -1,0 +1,170 @@
+package com.amnabd.nabdphone
+
+import com.amnabd.nabdphone.commands.CommandExecutor
+import com.amnabd.nabdphone.commands.CommandMapParser
+import com.amnabd.nabdphone.commands.CommandMapParserTest
+import com.amnabd.nabdphone.commands.ParseResult
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class TouchStopGuardTest {
+    private val app = "com.example.app"
+
+    private fun twoStepMap(): com.amnabd.nabdphone.commands.CommandMap {
+        val ops = """{"id":"two_step","description_ar":"خطوتان","type":"NAV",
+            "steps":[
+              {"action":"tap","screen":"home","element":"go"},
+              {"action":"wait","ms":500},
+              {"action":"tap","screen":"home","element":"go"}
+            ]}"""
+        return (CommandMapParser.parse(CommandMapParserTest.mapJson(ops = ops)) as ParseResult.Ok).map
+    }
+
+    @Test
+    fun realTouchDuringPlanCancelsGestureStopsImmediatelyAndNeverAutoResumes() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d = FakeDriver(home)
+        val logged = mutableListOf<String>()
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            onCancelGesture = { d.cancelGesture() },
+            onStopLogged = { logged.add(it) }
+        )
+        d.onAction = { action ->
+            if (action == "click:2") {
+                // Real user touch happens during the first step's gesture.
+                guard.onRealUserTouch()
+            }
+        }
+        val exec = CommandExecutor(
+            d, { null }, emptyList(), { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { d.now },
+            touchGuard = guard
+        )
+
+        val r = exec.run(twoStepMap(), "two_step", emptyMap())
+        assertFalse(r.ok)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, r.status)
+        assertEquals(0, r.stepsCompleted)
+        assertEquals(0, r.stoppedAtStep)
+        assertEquals(1, d.gestureCancelledCount)
+        assertEquals(listOf("click:2"), d.actions)
+        assertEquals(0L, d.now)
+        assertTrue(guard.isHalted())
+        assertEquals(listOf("user_touch"), logged)
+
+        // Log entry contains no typed text or parameters.
+        val arr = OperationLogFormat.append(JSONArray(), "phone_run_command", "c1", r.logResult(), 1000L)
+        val entryResult = arr.getJSONObject(0).getString("result")
+        assertEquals("cmd:two_step:NAV:steps=0/3:user_touch", entryResult)
+
+        // Must NOT auto-resume on subsequent attempts.
+        val retry = exec.run(twoStepMap(), "two_step", emptyMap())
+        assertFalse(retry.ok)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, retry.status)
+        assertEquals(1, d.actions.size)
+
+        val clickRetry = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, touchGuard = guard)
+        )
+        assertTrue(clickRetry.isError)
+        assertTrue(clickRetry.text.contains(TouchStopGuard.REASON_USER_TOUCH))
+
+        // Explicit resume restores control.
+        d.onAction = {}
+        guard.resume()
+        assertFalse(guard.isHalted())
+        val afterResume = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, touchGuard = guard)
+        )
+        assertFalse(afterResume.text, afterResume.isError)
+        assertEquals(2, d.actions.size)
+    }
+
+    @Test
+    fun realTouchDuringPendingApprovalNeverApprovesAndStopsPlan() {
+        var now = 1_000L
+        val queue = ApprovalQueue({ now }, ttlMs = 60_000, maxPending = 1)
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Delete", clickable = true))
+        val d = FakeDriver(home)
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            onCancelGesture = { d.cancelGesture() },
+            approvalQueue = queue
+        )
+        val actOp = """{"id":"send_msg","description_ar":"إرسال","type":"ACT","params":["body"],
+            "steps":[{"action":"tap","screen":"home","element":"go"}]}"""
+        val map = (CommandMapParser.parse(CommandMapParserTest.mapJson(ops = actOp)) as ParseResult.Ok).map
+
+        var observedOutcome: ApprovalOutcome? = null
+        val exec = CommandExecutor(
+            d, { null }, emptyList(),
+            approve = { summary ->
+                val req = (queue.submit("client", "phone_run_command", app, summary) as Submit.Queued).request
+                // Simulate real user touch while the approval card is pending.
+                val t = Thread {
+                    Thread.sleep(20)
+                    guard.onRealUserTouch()
+                }
+                t.start()
+                val outcome = queue.await(req.requestId)
+                observedOutcome = outcome
+                t.join()
+                // Even if someone tried to approve afterwards, it cannot become APPROVED.
+                assertFalse(queue.decide(req.requestId, true))
+                outcome.reason
+            },
+            strictness = { ApprovalStrictness.STRICT },
+            clock = { now },
+            touchGuard = guard
+        )
+
+        val r = exec.run(map, "send_msg", mapOf("body" to "secret_param_never_logged"))
+        assertFalse(r.ok)
+        assertEquals(ApprovalOutcome.USER_TOUCH, observedOutcome)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, r.status)
+        assertTrue(d.actions.isEmpty())
+        assertFalse(queue.hasPending())
+        assertFalse(r.logResult().contains("secret_param_never_logged"))
+    }
+
+    @Test
+    fun unavailableTouchMonitorFailsClosedForPlanAndSingleAction() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d = FakeDriver(home)
+        val guard = TouchStopGuard(isMonitoringAvailable = { false })
+
+        val exec = CommandExecutor(
+            d, { null }, emptyList(), { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { d.now },
+            touchGuard = guard
+        )
+        val planRes = exec.run(twoStepMap(), "two_step", emptyMap())
+        assertFalse(planRes.ok)
+        assertEquals(TouchStopGuard.REASON_MONITOR_UNAVAILABLE, planRes.status)
+        assertEquals(0, planRes.stepsCompleted)
+        assertTrue(d.actions.isEmpty())
+
+        val toolRes = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, touchGuard = guard)
+        )
+        assertTrue(toolRes.isError)
+        assertTrue(toolRes.text.contains(TouchStopGuard.REASON_MONITOR_UNAVAILABLE))
+        assertEquals("refused:touch_monitor_unavailable", toolRes.logResult)
+        assertTrue(d.actions.isEmpty())
+        assertNull(guard.checkRefusal()?.takeIf { it == TouchStopGuard.REASON_USER_TOUCH })
+    }
+}

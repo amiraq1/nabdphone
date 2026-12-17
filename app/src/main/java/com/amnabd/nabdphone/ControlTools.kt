@@ -16,7 +16,9 @@ class ControlEnv(
     val policyDetail: (() -> WindowPolicy.Refusal?)? = null,
     val resolveHost: (String) -> List<java.net.InetAddress> = SafeUrlPolicy::defaultResolve,
     /** In-memory One-Task Allow; lets a protected app pass only while an active allow matches. */
-    val oneTaskAllow: OneTaskAllowManager? = null
+    val oneTaskAllow: OneTaskAllowManager? = null,
+    /** Stops control fail-closed on real user touch or when touch monitoring is unavailable. */
+    val touchGuard: TouchStopGuard? = null
 )
 
 /**
@@ -50,7 +52,17 @@ object ControlTools {
     }
 
     private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
-        env.policyDetail?.invoke() ?: env.policy()?.let { WindowPolicy.Refusal(it) }
+        env.touchGuard?.checkRefusal()?.let { WindowPolicy.Refusal(it) }
+            ?: env.policyDetail?.invoke()
+            ?: env.policy()?.let { WindowPolicy.Refusal(it) }
+
+    /** Checks [env.touchGuard] before and after [block], so a touch during an action or gesture fails closed. */
+    private inline fun runGuarded(env: ControlEnv, block: () -> String?): String? {
+        env.touchGuard?.checkRefusal()?.let { return it }
+        val err = block()
+        env.touchGuard?.checkRefusal()?.let { return it }
+        return err
+    }
 
     private fun ok(tool: String, extra: JSONObject = JSONObject()): ToolOutcome =
         ToolOutcome(false, extra.put("ok", true).put("tool", tool).toString(), "ok")
@@ -153,7 +165,7 @@ object ControlTools {
         if (againNode == null || againNode.hash != node.hash) return refuse("window_changed")
         val riskAgain = riskOf(again, againNode)
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
-        env.driver.click(againNode)?.let { return refuse(it) }
+        runGuarded(env) { env.driver.click(againNode) }?.let { return refuse(it) }
         return ok("phone_click", JSONObject().put("target", "node"))
     }
 
@@ -183,13 +195,13 @@ object ControlTools {
         if (target == null) {
             // The screen changed in a way that now gives the coordinates a target: refuse, never guess.
             if (againTarget != null) return refuse("window_changed")
-            env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt())?.let { return refuse(it) }
+            runGuarded(env) { env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt()) }?.let { return refuse(it) }
             return ok("phone_click", JSONObject().put("target", "coordinates"))
         }
         if (againTarget?.ref != target.ref || againTarget?.hash != target.hash) return refuse("window_changed")
         val riskAgain = againTarget?.let { riskOf(again, it) }
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
-        env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt())?.let { return refuse(it) }
+        runGuarded(env) { env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt()) }?.let { return refuse(it) }
         return ok("phone_click", JSONObject().put("target", "coordinates"))
     }
 
@@ -215,7 +227,7 @@ object ControlTools {
         if (target.password || target.sensitive) return refuse("password_field_refused")
         val riskAgain = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(target), value)
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
-        env.driver.setText(target, value)?.let { return refuse(it) }
+        runGuarded(env) { env.driver.setText(target, value) }?.let { return refuse(it) }
         return ok("phone_type", JSONObject().put("chars", value.length))
     }
 
@@ -233,7 +245,7 @@ object ControlTools {
                 .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
         }
         gate("phone_scroll", env, appOf(snap), "scroll ${dir.name.lowercase()}")?.let { return refuse(it.reason, it.detail) }
-        env.driver.scroll(node, dir)?.let { return refuse(it) }
+        runGuarded(env) { env.driver.scroll(node, dir) }?.let { return refuse(it) }
         return ok("phone_scroll", JSONObject().put("direction", dir.name.lowercase()))
     }
 
@@ -242,7 +254,7 @@ object ControlTools {
         // lock_screen, power_dialog and notifications are deliberately not on the list.
         if (action == null || action !in ALLOWED_GLOBAL_ACTIONS) return refuse("action_not_allowed")
         gate("phone_global_action", env, "-", action)?.let { return refuse(it.reason, it.detail) }
-        env.driver.globalAction(action)?.let { return refuse(it) }
+        runGuarded(env) { env.driver.globalAction(action) }?.let { return refuse(it) }
         return ok("phone_global_action", JSONObject().put("action", action))
     }
 
@@ -250,7 +262,7 @@ object ControlTools {
         val pkg = str(a, "package_name") ?: str(a, "package")
         ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow)?.let { return refuse(it) }
         gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
-        env.driver.launchApp(pkg)?.let { return refuse(it) }
+        runGuarded(env) { env.driver.launchApp(pkg) }?.let { return refuse(it) }
         return ok("phone_open_app", JSONObject().put("package", pkg))
     }
 
@@ -261,7 +273,7 @@ object ControlTools {
         }
         // Always asks the person, with the full URL on the card.
         gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it.reason, it.detail) }
-        env.driver.openUrl(url)?.let { return refuse(it) }
+        runGuarded(env) { env.driver.openUrl(url) }?.let { return refuse(it) }
         return ok("phone_open_url")
     }
 
@@ -269,7 +281,7 @@ object ControlTools {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
         gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it.reason, it.detail) }
-        env.driver.sleep(ms.toLong())
+        runGuarded(env) { env.driver.sleep(ms.toLong()); null }?.let { return refuse(it) }
         return ok("phone_wait", JSONObject().put("ms", ms))
     }
 

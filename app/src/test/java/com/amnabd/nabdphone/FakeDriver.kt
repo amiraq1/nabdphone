@@ -20,6 +20,7 @@ class FakeDriver(var screen: ScreenSnapshot?, var versionCode: Long? = 35) : Con
     /** Called after every successful action so a test can switch to the next screen. */
     var onAction: (String) -> Unit = {}
     var snapshotCalls = 0
+    var gestureCancelledCount = 0
 
     override fun snapshot(): ScreenSnapshot? { snapshotCalls++; return screen }
     private fun act(s: String): String? { actions.add(s); onAction(s); return null }
@@ -32,6 +33,7 @@ class FakeDriver(var screen: ScreenSnapshot?, var versionCode: Long? = 35) : Con
     override fun openUrl(url: String) = act("url:$url")
     override fun installedVersionCode(packageName: String) = versionCode
     override fun sleep(ms: Long) { now += ms }
+    override fun cancelGesture() { gestureCancelledCount++ }
 }
 
 fun controlEnv(
@@ -39,5 +41,6 @@ fun controlEnv(
     policy: () -> String? = { null },
     approve: (String, String, String) -> String? = { _, _, _ -> null },
     strictness: ApprovalStrictness = ApprovalStrictness.SAFE_AUTO,
-    resolveHost: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) }
-) = ControlEnv(driver, policy, emptyList(), approve, { strictness }, resolveHost = resolveHost)
+    resolveHost: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
+    touchGuard: TouchStopGuard? = null
+) = ControlEnv(driver, policy, emptyList(), approve, { strictness }, resolveHost = resolveHost, touchGuard = touchGuard)

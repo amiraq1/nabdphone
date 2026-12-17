@@ -8,6 +8,7 @@ import com.amnabd.nabdphone.Match
 import com.amnabd.nabdphone.NodeMatcher
 import com.amnabd.nabdphone.ScreenSnapshot
 import com.amnabd.nabdphone.Selector
+import com.amnabd.nabdphone.TouchStopGuard
 import com.amnabd.nabdphone.UiNode
 import com.amnabd.nabdphone.needsCommandApproval
 
@@ -43,8 +44,17 @@ class CommandExecutor(
     val strictness: () -> ApprovalStrictness = { ApprovalStrictness.STRICT },
     private val clock: () -> Long,
     private val pollIntervalMs: Long = 250,
-    private val maxTotalMs: Long = 60_000
+    private val maxTotalMs: Long = 60_000,
+    private val touchGuard: TouchStopGuard? = null
 ) {
+    private fun checkPolicyAndTouch(): String? = touchGuard?.checkRefusal() ?: policy()
+
+    private inline fun runGuarded(block: () -> String?): String? {
+        touchGuard?.checkRefusal()?.let { return it }
+        val err = block()
+        touchGuard?.checkRefusal()?.let { return it }
+        return err
+    }
     fun run(map: CommandMap, operationId: String, params: Map<String, String>): CommandResult {
         val op = map.operation(operationId)
             ?: return CommandResult(false, "unknown_command", 0, 0, null, operationId, "?")
@@ -55,35 +65,39 @@ class CommandExecutor(
         if (params.keys.any { it !in op.params } || op.params.any { it !in params }) return stop("invalid_params", 0, null)
         if (params.values.any { it.length > 200 || it.any { c -> c.isISOControl() } }) return stop("invalid_params", 0, null)
 
-        policy()?.let { return stop(it, 0, 0) }
+        checkPolicyAndTouch()?.let { return stop(it, 0, 0) }
         // One pre-run approval for NAV too at BALANCED/STRICT (see needsCommandApproval): the old
         // behaviour gave NAV commands no pre-run ask, which was the bypass this closes. ACT and
         // requiresApproval always ask. Risk steps still ask individually below.
         if (needsCommandApproval(strictness(), op.type.name, op.requiresApproval, op.hasLaunchOrTypeStep())) {
             approve("${op.descriptionAr} (${op.id})")?.let { return stop(it, 0, 0) }
         }
+        touchGuard?.checkRefusal()?.let { return stop(it, 0, 0) }
 
         val started = clock()
         var done = 0
         for ((i, step) in op.steps.withIndex()) {
             if (clock() - started > maxTotalMs) return stop("command_timeout", done, i)
-            policy()?.let { return stop(it, done, i) }
+            checkPolicyAndTouch()?.let { return stop(it, done, i) }
             runStep(map, step, params, op.id)?.let { return stop(it, done, i) }
+            touchGuard?.checkRefusal()?.let { return stop(it, done, i) }
             step.expectedScreen?.let { expected ->
-                if (!waitForScreen(map, expected, step.timeoutMs)) return stop("expected_screen_not_reached", done, i)
+                waitForScreen(map, expected, step.timeoutMs)?.let { return stop(it, done, i) }
             }
             done++
         }
         return CommandResult(true, "completed", done, op.steps.size, null, op.id, op.type.name)
     }
 
-    private fun waitForScreen(map: CommandMap, expected: String, timeoutMs: Int): Boolean {
+    private fun waitForScreen(map: CommandMap, expected: String, timeoutMs: Int): String? {
         val deadline = clock() + timeoutMs
         while (true) {
+            touchGuard?.checkRefusal()?.let { return it }
             val snap = driver.snapshot()
-            if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return true
-            if (clock() >= deadline) return false
+            if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return null
+            if (clock() >= deadline) return "expected_screen_not_reached"
             driver.sleep(pollIntervalMs)
+            touchGuard?.checkRefusal()?.let { return it }
         }
     }
 
@@ -104,9 +118,23 @@ class CommandExecutor(
             StepKind.LAUNCH -> {
                 val pkg = step.packageName ?: map.packageName
                 ControlPolicy.launchRefusal(pkg, extraSensitive)?.let { return it }
-                return driver.launchApp(pkg)
+                return runGuarded { driver.launchApp(pkg) }
             }
-            StepKind.WAIT -> { driver.sleep(step.ms!!.toLong()); return null }
+            StepKind.WAIT -> {
+                var remaining = step.ms!!.toLong()
+                if (touchGuard == null) {
+                    driver.sleep(remaining)
+                    return null
+                }
+                while (remaining > 0) {
+                    touchGuard.checkRefusal()?.let { return it }
+                    val chunk = minOf(remaining, pollIntervalMs)
+                    driver.sleep(chunk)
+                    remaining -= chunk
+                    touchGuard.checkRefusal()?.let { return it }
+                }
+                return null
+            }
             else -> {}
         }
         val snap = driver.snapshot() ?: return "unknown_foreground"
@@ -148,7 +176,7 @@ class CommandExecutor(
                     snap.nodes.filter { it.visible && it.enabled && it.scrollable }
                         .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
                 }
-                driver.scroll(node, step.direction!!)
+                runGuarded { driver.scroll(node, step.direction!!) }
             }
             else -> "invalid_step"
         }
@@ -164,12 +192,12 @@ class CommandExecutor(
             .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
         val risk = ElementRisk.classifyCommandElement(el) ?: under?.let { ElementRisk.classifyNode(snap, it) }
         if (risk == null && under != null) {
-            return driver.clickAt((rc.first * snap.widthPx).toInt(), (rc.second * snap.heightPx).toInt())
+            return runGuarded { driver.clickAt((rc.first * snap.widthPx).toInt(), (rc.second * snap.heightPx).toInt()) }
         }
         val summary = if (risk != null) summaryFor(risk, "خطوة نقر في أمر $opId")
             else "خطر عالٍ: هدف النقر غير معروف — خطوة نقر في أمر $opId"
         approve(summary)?.let { return it }
-        policy()?.let { return it }
+        checkPolicyAndTouch()?.let { return it }
         val now = driver.snapshot() ?: return "unknown_foreground"
         if (now.packageName != map.packageName) return "unexpected_app"
         if (now.rtl != map.layoutRtl) return "layout_direction_mismatch"
@@ -185,7 +213,7 @@ class CommandExecutor(
             val after = ElementRisk.classifyNode(now, underNow)?.category
             if (before != after) return "window_changed"
         }
-        return driver.clickAt(xNow.toInt(), yNow.toInt())
+        return runGuarded { driver.clickAt(xNow.toInt(), yNow.toInt()) }
     }
 
     /** Forced approval text for a high-risk step; never contains typed values or passwords. */
@@ -198,23 +226,23 @@ class CommandExecutor(
      * on the fresh node. Returns the reason to stop, or null to proceed.
      */
     private fun tapStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap): String? {
-        val risk = ElementRisk.classifyNode(snap, node) ?: return driver.click(node)
+        val risk = ElementRisk.classifyNode(snap, node) ?: return runGuarded { driver.click(node) }
         val denial = approve(summaryFor(risk, "خطوة نقر في أمر $opId")) ?: return afterApprovalTap(node, snap, map)
         return denial
     }
 
     /** Re-checks the policy, the fresh snapshot/screen, then ref/hash/risk, then clicks the fresh node. */
     private fun afterApprovalTap(node: UiNode, snap: ScreenSnapshot, map: CommandMap): String? {
-        policy()?.let { return it }
+        checkPolicyAndTouch()?.let { return it }
         val now = driver.snapshot() ?: return "unknown_foreground"
         if (now.packageName != map.packageName) return "unexpected_app"
         if (identify(map, now) != identify(map, snap)) return "window_changed"
         val fresh = now.byRef(node.ref)
         if (fresh == null || fresh.hash != node.hash) return "window_changed"
-        val before = ElementRisk.classifyNode(snap, node) ?: return driver.click(fresh)
+        val before = ElementRisk.classifyNode(snap, node) ?: return runGuarded { driver.click(fresh) }
         val after = ElementRisk.classifyNode(now, fresh)
         if (after?.category != before.category) return "window_changed"
-        return driver.click(fresh)
+        return runGuarded { driver.click(fresh) }
     }
 
     /**
@@ -223,7 +251,7 @@ class CommandExecutor(
      * chat alias in the map still requires approval when the field node itself has no text.
      */
     private fun typeStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap, el: MapElement, value: String): String? {
-        val risk = submitRisk(node, el, value) ?: return driver.setText(node, value)
+        val risk = submitRisk(node, el, value) ?: return runGuarded { driver.setText(node, value) }
         val denial = approve(summaryFor(risk, "كتابة وإرسال في أمر $opId")) ?: return afterApprovalType(node, snap, map, el, value)
         return denial
     }
@@ -238,7 +266,7 @@ class CommandExecutor(
 
     /** Re-checks the policy, the fresh snapshot/screen, then ref/hash/sensitive/type risk, then types. */
     private fun afterApprovalType(node: UiNode, snap: ScreenSnapshot, map: CommandMap, el: MapElement, value: String): String? {
-        policy()?.let { return it }
+        checkPolicyAndTouch()?.let { return it }
         val now = driver.snapshot() ?: return "unknown_foreground"
         if (now.packageName != map.packageName) return "unexpected_app"
         if (identify(map, now) != identify(map, snap)) return "window_changed"
@@ -248,7 +276,7 @@ class CommandExecutor(
         val before = submitRisk(node, el, value) ?: return "window_changed"
         val after = submitRisk(fresh, el, value) ?: return "window_changed"
         if (after.category != before.category) return "window_changed"
-        return driver.setText(fresh, value)
+        return runGuarded { driver.setText(fresh, value) }
     }
 
     private sealed interface Resolved {

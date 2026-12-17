@@ -136,6 +136,10 @@ class MainActivity : AppCompatActivity() {
 
     // Onboarding
     private lateinit var onboardingRoot: View
+    private lateinit var onboardingMascot: OnboardingMascotView
+    private lateinit var onboardingBubble: TextView
+    private lateinit var onboardingWelcomeTitle: TextView
+    private lateinit var onboardingWelcomeSub: TextView
     private lateinit var onboardingPage1: View
     private lateinit var onboardingPage2: View
     private lateinit var onboardingPage3: View
@@ -143,6 +147,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var onboardingPrimary: MaterialButton
     private lateinit var onboardingBack: MaterialButton
     private lateinit var onboardingSkip: MaterialButton
+    private var onboardingMotion: OnboardingMotionController? = null
 
     // Status pill
     private lateinit var statusPill: MaterialCardView
@@ -325,6 +330,10 @@ class MainActivity : AppCompatActivity() {
         logEmptyAction = findViewById(R.id.logEmptyAction)
 
         onboardingRoot = findViewById(R.id.onboardingRoot)
+        onboardingMascot = findViewById(R.id.onboardingMascot)
+        onboardingBubble = findViewById(R.id.onboardingBubble)
+        onboardingWelcomeTitle = findViewById(R.id.onboardingWelcomeTitle)
+        onboardingWelcomeSub = findViewById(R.id.onboardingWelcomeSub)
         onboardingPage1 = findViewById(R.id.onboardingPage1)
         onboardingPage2 = findViewById(R.id.onboardingPage2)
         onboardingPage3 = findViewById(R.id.onboardingPage3)
@@ -1017,10 +1026,12 @@ class MainActivity : AppCompatActivity() {
         if (onboardingVisible) {
             onboardingRoot.visibility = View.VISIBLE
             renderOnboarding()
+            startOnboardingMotion(settledOnly = onboardingPage > 0)
             onboardingBackCallback.isEnabled = true
         } else {
             onboardingRoot.visibility = View.GONE
             onboardingBackCallback.isEnabled = false
+            onboardingMotion?.stop()
         }
     }
 
@@ -1034,7 +1045,29 @@ class MainActivity : AppCompatActivity() {
         onboardingSkip.visibility = if (onboardingPage < 2) View.VISIBLE else View.GONE
     }
 
+    /** Creates the controller on first use and starts the timeline; [settledOnly] skips the intro. */
+    private fun startOnboardingMotion(settledOnly: Boolean) {
+        if (onboardingMotion == null) {
+            val texts = listOf(
+                getString(R.string.onboarding_bubble_1),
+                getString(R.string.onboarding_bubble_2),
+                getString(R.string.onboarding_bubble_3)
+            )
+            onboardingMotion = OnboardingMotionController(
+                mascot = onboardingMascot,
+                bubble = onboardingBubble,
+                bubbleTexts = texts,
+                title = onboardingWelcomeTitle,
+                subtitle = onboardingWelcomeSub,
+                primary = onboardingPrimary,
+                reducedMotion = Motion.reducedMotion(this)
+            )
+        }
+        onboardingMotion?.start(settledOnly)
+    }
+
     private fun finishOnboarding() {
+        onboardingMotion?.stop()
         Prefs.prefs(this).edit().putBoolean(Prefs.KEY_ONBOARDING_DONE, true).apply()
         onboardingVisible = false
         onboardingRoot.visibility = View.GONE
@@ -1249,6 +1282,7 @@ class MainActivity : AppCompatActivity() {
         showTab(bottomNav.selectedItemId)
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 1000)
+        if (onboardingVisible) startOnboardingMotion(settledOnly = true)
     }
 
     override fun onPause() {
@@ -1267,6 +1301,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         copyRevertRunnables.clear()
+        onboardingMotion?.stop()
         super.onPause()
     }
 

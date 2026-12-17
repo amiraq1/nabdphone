@@ -18,7 +18,8 @@ enum class ApprovalOutcome(val reason: String?) {
     DENIED("approval_denied"),
     TIMEOUT("approval_timeout"),
     CANCELLED("approval_cancelled"),
-    USER_TOUCH("user_touch")
+    USER_TOUCH("user_touch"),
+    WINDOW_CHANGED("window_changed")
 }
 
 sealed interface Submit {
@@ -90,6 +91,9 @@ class ApprovalQueue(
 
     /** Real user touch: every waiting request fails closed as user_touch (never approved). */
     fun cancelForUserTouch(): Int = cancelWith(ApprovalOutcome.USER_TOUCH)
+
+    /** Foreground package change or rotation: every waiting request fails closed as window_changed. */
+    fun cancelForWindowChange(): Int = cancelWith(ApprovalOutcome.WINDOW_CHANGED)
 
     private fun cancelWith(outcome: ApprovalOutcome): Int = synchronized(lock) {
         require(outcome != ApprovalOutcome.APPROVED)

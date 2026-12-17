@@ -3,8 +3,10 @@ package com.amnabd.nabdphone
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.Base64
 import android.view.Display
@@ -22,14 +24,14 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private val windowRevision = WindowRevision()
+    private val windowTracker = WindowChangeTracker()
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
     private val touchOverlay by lazy {
-        TouchWatchOverlay(this) { rawX, rawY, eventTimeMs ->
-            onOverlayOutsideTouch(rawX, rawY, eventTimeMs)
+        TouchWatchOverlay(this) { rawX, rawY, eventTimeMs, deviceId ->
+            onOverlayOutsideTouch(rawX, rawY, eventTimeMs, deviceId)
         }
     }
     @Volatile private var gestureDispatchActive = false
-    @Volatile private var dispatchStartUptimeMs = 0L
     @Volatile private var syntheticTouchMatched = false
     @Volatile private var activeGestureLatch: java.util.concurrent.CountDownLatch? = null
     @Volatile private var activeGestureCancelled = false
@@ -59,6 +61,12 @@ class PhoneAccessibilityService : AccessibilityService() {
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
         touchOverlay.attach()
+        windowTracker.seed(
+            currentForegroundPackage(),
+            windowModels(),
+            resources.configuration.orientation,
+            currentRotation()
+        )
         orb().showIfSafe()
     }
     override fun onDestroy() {
@@ -79,13 +87,25 @@ class PhoneAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            windowRevision.bump()
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            val fgPkg = currentForegroundPackage()
+            val models = windowModels()
+            val effect = windowTracker.onAccessibilityEvent(type, event.packageName?.toString(), fgPkg, models)
+            if (effect.bumpRevision) windowRevision.bump()
+            if (effect.cancelApproval) ApprovalGate.queue.cancelForWindowChange()
             orbController?.showIfSafe(orbForegroundPackage())
             val allow = OneTaskAllow.get(this)
-            if (allow.current() != null) allow.onForegroundChanged(currentForegroundPackage())
+            if (allow.current() != null) allow.onForegroundChanged(fgPkg)
         }
+    }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val effect = windowTracker.onConfigurationChanged(newConfig.orientation, currentRotation())
+        if (effect.bumpRevision) windowRevision.bump()
+        if (effect.cancelApproval) ApprovalGate.queue.cancelForWindowChange()
+        orbController?.showIfSafe(orbForegroundPackage())
     }
     override fun onInterrupt() {
         windowRevision.bump()
@@ -171,9 +191,19 @@ class PhoneAccessibilityService : AccessibilityService() {
                     val r = w.root
                     try { r?.packageName?.toString() } finally { r?.recycle() }
                 } catch (_: Exception) { null }
-                WindowModel(w.type, pkg, w.isFocused, w.isActive)
+                WindowModel(w.type, pkg, w.isFocused, w.isActive, w.id)
             }
         } catch (_: Exception) { null }
+    }
+
+    fun currentRevision(): Long = windowRevision.get()
+
+    internal fun currentRotation(): Int {
+        return try {
+            getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+        } catch (_: Exception) {
+            0
+        }
     }
 
     private fun windowsRefusal(): WindowPolicy.Refusal? {
@@ -233,25 +263,30 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     internal fun rootNode(): AccessibilityNodeInfo? = try { rootInActiveWindow } catch (_: Exception) { null }
     internal fun foregroundPackage(): String? = currentForegroundPackage()
+    /**
+     * Unblocks the waiting gesture latch immediately so dispatch() returns false and no further steps
+     * execute. Note: Android's AccessibilityService.dispatchGesture() has no programmatic cancel() API;
+     * Android's InputDispatcher itself cancels an in-flight gesture on real user touch via onCancelled().
+     */
     internal fun cancelActiveGesture() {
         activeGestureCancelled = true
         activeGestureLatch?.countDown()
     }
 
-    private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long) {
+    private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
         if (ApprovalGate.queue.hasPending()) {
             // If the user taps Approve/Deny on the heads-up notification or MainActivity dialog,
             // ApprovalReceiver/MainActivity resolves the pending request within a few milliseconds.
-            // If the request is still pending after 150ms, the user touched elsewhere on the screen:
-            // cancel the pending approval as user_touch (never approving it) and halt control.
+            // If the request is still pending after 150ms (even if MainActivity is open), the user
+            // touched elsewhere without pressing an explicit button: cancel as user_touch.
             mainHandler.postDelayed({
-                if (ApprovalGate.queue.hasPending() && !ReadPolicy.isSelf(currentForegroundPackage())) {
-                    touchGuard.onRealUserTouch()
-                }
+                touchGuard.onPendingApprovalTouchTimedOut { ApprovalGate.queue.hasPending() }
             }, 150L)
             return
         }
-        if (gestureDispatchActive && !syntheticTouchMatched && eventTimeMs >= dispatchStartUptimeMs) {
+        // Real hardware touchscreen events have deviceId > 0 and are never treated as synthetic.
+        // Only a single virtual/injected event (deviceId <= 0) during an active dispatchGesture is ignored.
+        if (gestureDispatchActive && !syntheticTouchMatched && deviceId <= 0) {
             syntheticTouchMatched = true
             return
         }
@@ -264,7 +299,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         var done = false
         activeGestureCancelled = false
         syntheticTouchMatched = false
-        dispatchStartUptimeMs = android.os.SystemClock.uptimeMillis()
         gestureDispatchActive = true
         activeGestureLatch = latch
         return try {

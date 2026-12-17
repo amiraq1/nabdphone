@@ -18,7 +18,7 @@ import android.view.WindowManager
  */
 internal class TouchWatchOverlay(
     private val service: AccessibilityService,
-    private val onOutsideTouch: (rawX: Float, rawY: Float, eventTimeMs: Long) -> Unit
+    private val onOutsideTouch: (rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) -> Unit
 ) {
     private val wm: WindowManager? = service.getSystemService(WindowManager::class.java)
     private var view: View? = null
@@ -44,7 +44,7 @@ internal class TouchWatchOverlay(
             })
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    onOutsideTouch(event.rawX, event.rawY, event.eventTime)
+                    onOutsideTouch(event.rawX, event.rawY, event.eventTime, event.deviceId)
                 }
                 false
             }

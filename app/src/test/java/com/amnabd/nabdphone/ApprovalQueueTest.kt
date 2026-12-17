@@ -132,4 +132,43 @@ class ApprovalQueueTest {
         assertTrue(q.pending().single().requestId == r.requestId)
         assertEquals(ApprovalOutcome.TIMEOUT, run { now += 61_000; q.await(r.requestId) })
     }
+
+    @Test fun windowChangeCancelsPendingApprovalWithWindowChangedReason() {
+        val q = queue(2)
+        val r = q.add("click button")
+        var result: ApprovalOutcome? = null
+        val t = thread { result = q.await(r.requestId) }
+        Thread.sleep(150)
+        assertEquals(1, q.cancelForWindowChange())
+        t.join(3000)
+        assertEquals(ApprovalOutcome.WINDOW_CHANGED, result)
+        assertEquals("window_changed", result?.reason)
+        assertTrue(q.pending().isEmpty())
+        assertFalse(q.decide(r.requestId, true))
+    }
+
+    @Test fun foregroundSwitchOrRotationInvalidatesPendingApprovalWhileOrbOverlayDoesNot() {
+        val q = queue()
+        val tracker = WindowChangeTracker()
+        val appA = WindowModel(WindowPolicy.TYPE_APPLICATION, "com.example.notes", isFocused = true, isActive = true, id = 1)
+        tracker.seed("com.example.notes", listOf(appA), orientation = 1, rotation = 0)
+
+        val r1 = q.add("click Send")
+        val orb = WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, ReadPolicy.SELF_PACKAGE, isFocused = false, isActive = false, id = 2)
+        val orbEffect = tracker.onAccessibilityEvent(WindowChangeTracker.EVENT_WINDOWS_CHANGED, null, "com.example.notes", listOf(appA, orb))
+        if (orbEffect.cancelApproval) q.cancelForWindowChange()
+        assertEquals(1, q.pending().size)
+
+        // Foreground switch cancels r1 fail-closed with window_changed.
+        val appB = WindowModel(WindowPolicy.TYPE_APPLICATION, "com.example.other", isFocused = true, isActive = true, id = 3)
+        val switchEffect = tracker.onAccessibilityEvent(WindowChangeTracker.EVENT_WINDOW_STATE_CHANGED, "com.example.other", "com.example.other", listOf(appB))
+        if (switchEffect.cancelApproval) q.cancelForWindowChange()
+        assertEquals(ApprovalOutcome.WINDOW_CHANGED, q.await(r1.requestId))
+
+        // Rotation cancels r2 fail-closed with window_changed.
+        val r2 = q.add("click Delete")
+        val rotEffect = tracker.onConfigurationChanged(orientation = 2, rotation = 1)
+        if (rotEffect.cancelApproval) q.cancelForWindowChange()
+        assertEquals(ApprovalOutcome.WINDOW_CHANGED, q.await(r2.requestId))
+    }
 }

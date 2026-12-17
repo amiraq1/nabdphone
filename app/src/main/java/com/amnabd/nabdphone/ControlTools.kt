@@ -147,6 +147,16 @@ object ControlTools {
         snap.nodes.filter { it.visible && it.enabled && it.clickable && it.left <= x && x <= it.right && it.top <= y && y <= it.bottom }
             .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
 
+    /**
+     * Re-snapshots immediately before acting and refuses "window_changed" if revision,
+     * foreground package, window identity, orientation, rotation, dimensions, or layout direction changed.
+     */
+    private fun resnapshotUnchanged(decisionSnap: ScreenSnapshot, env: ControlEnv): Pair<ScreenSnapshot?, ToolOutcome?> {
+        val again = env.driver.snapshot() ?: return null to refuse("unknown_foreground")
+        if (!decisionSnap.sameWindowState(again)) return null to refuse("window_changed")
+        return again to null
+    }
+
     private fun click(a: JSONObject, env: ControlEnv): ToolOutcome {
         val (sel, err) = selector(a)
         if (err != null) return refuse(err)
@@ -159,9 +169,10 @@ object ControlTools {
         val risk = riskOf(snap, node)
         val forced = risk?.let { riskSummary(it, "نقر ${describe(node)}") }
         gate("phone_click", env, appOf(snap), "click ${describe(node)}", forced)?.let { return refuse(it.reason, it.detail) }
-        // The approval can take a minute: act only if the same node is still there and still the same risk.
-        val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
-        val againNode = again.byRef(node.ref)
+        // Re-verify before acting (whether approval ran or not): never retarget to a different revision or element.
+        val (again, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
+        val againNode = again!!.byRef(node.ref)
         if (againNode == null || againNode.hash != node.hash) return refuse("window_changed")
         val riskAgain = riskOf(again, againNode)
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
@@ -189,9 +200,9 @@ object ControlTools {
         }
         val summary = "tap at (${ "%.2f".format(java.util.Locale.ROOT, x) }, ${ "%.2f".format(java.util.Locale.ROOT, y) })"
         gate("phone_click", env, appOf(snap), summary, forced)?.let { return refuse(it.reason, it.detail) }
-        val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
-        if (again.packageName != snap.packageName || again.rtl != snap.rtl) return refuse("window_changed")
-        val againTarget = nodeAt(again, x * again.widthPx, y * again.heightPx)
+        val (again, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
+        val againTarget = nodeAt(again!!, x * again.widthPx, y * again.heightPx)
         if (target == null) {
             // The screen changed in a way that now gives the coordinates a target: refuse, never guess.
             if (againTarget != null) return refuse("window_changed")
@@ -221,8 +232,9 @@ object ControlTools {
         val risk = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(node), value)
         val forced = risk?.let { riskSummary(it, "إرسال بمفتاح Enter في ${describe(node)}") }
         gate("phone_type", env, appOf(snap), "type ${value.length} characters into ${describe(node)}", forced)?.let { return refuse(it.reason, it.detail) }
-        val again = env.driver.snapshot() ?: return refuse("unknown_foreground")
-        val target = again.byRef(node.ref)
+        val (again, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
+        val target = again!!.byRef(node.ref)
         if (target == null || target.hash != node.hash) return refuse("window_changed")
         if (target.password || target.sensitive) return refuse("password_field_refused")
         val riskAgain = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(target), value)
@@ -245,15 +257,35 @@ object ControlTools {
                 .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
         }
         gate("phone_scroll", env, appOf(snap), "scroll ${dir.name.lowercase()}")?.let { return refuse(it.reason, it.detail) }
-        runGuarded(env) { env.driver.scroll(node, dir) }?.let { return refuse(it) }
+        val (again, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
+        val againNode = if (node != null) {
+            val candidate = again!!.byRef(node.ref)
+            if (candidate == null || candidate.hash != node.hash) return refuse("window_changed")
+            candidate
+        } else {
+            val candidate = again!!.nodes.filter { it.visible && it.enabled && it.scrollable }
+                .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
+            if (candidate != null) return refuse("window_changed")
+            null
+        }
+        runGuarded(env) { env.driver.scroll(againNode, dir) }?.let { return refuse(it) }
         return ok("phone_scroll", JSONObject().put("direction", dir.name.lowercase()))
     }
 
+    // globalAction, openApp, openUrl, and wait do not select or classify a UI node, so a null
+    // pre-gate snapshot is allowed; when a decision snapshot exists, they bind to it so a window
+    // or rotation change during approval (or before acting) still fails closed with window_changed.
     private fun globalAction(a: JSONObject, env: ControlEnv): ToolOutcome {
         val action = str(a, "action")?.lowercase()
         // lock_screen, power_dialog and notifications are deliberately not on the list.
         if (action == null || action !in ALLOWED_GLOBAL_ACTIONS) return refuse("action_not_allowed")
+        val snap = env.driver.snapshot()
         gate("phone_global_action", env, "-", action)?.let { return refuse(it.reason, it.detail) }
+        if (snap != null) {
+            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            if (errOutcome != null) return errOutcome
+        }
         runGuarded(env) { env.driver.globalAction(action) }?.let { return refuse(it) }
         return ok("phone_global_action", JSONObject().put("action", action))
     }
@@ -261,7 +293,12 @@ object ControlTools {
     private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
         val pkg = str(a, "package_name") ?: str(a, "package")
         ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow)?.let { return refuse(it) }
+        val snap = env.driver.snapshot()
         gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
+        if (snap != null) {
+            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            if (errOutcome != null) return errOutcome
+        }
         runGuarded(env) { env.driver.launchApp(pkg) }?.let { return refuse(it) }
         return ok("phone_open_app", JSONObject().put("package", pkg))
     }
@@ -271,8 +308,13 @@ object ControlTools {
             is SafeUrlPolicy.Result.Denied -> return refuse(r.reason)
             is SafeUrlPolicy.Result.Allowed -> r.url
         }
+        val snap = env.driver.snapshot()
         // Always asks the person, with the full URL on the card.
         gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it.reason, it.detail) }
+        if (snap != null) {
+            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            if (errOutcome != null) return errOutcome
+        }
         runGuarded(env) { env.driver.openUrl(url) }?.let { return refuse(it) }
         return ok("phone_open_url")
     }
@@ -280,7 +322,12 @@ object ControlTools {
     private fun wait(a: JSONObject, env: ControlEnv): ToolOutcome {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
+        val snap = env.driver.snapshot()
         gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it.reason, it.detail) }
+        if (snap != null) {
+            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            if (errOutcome != null) return errOutcome
+        }
         var remaining = ms.toLong()
         val chunkMs = 250L
         while (remaining > 0) {

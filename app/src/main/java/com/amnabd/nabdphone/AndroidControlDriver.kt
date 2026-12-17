@@ -15,11 +15,26 @@ internal class AndroidControlDriver(
 ) : ControlDriver {
 
     override fun snapshot(): ScreenSnapshot? {
+        val revBefore = service.currentRevision()
         val root = service.rootNode() ?: return null
         return try {
             val dm = service.resources.displayMetrics
-            val rtl = service.resources.configuration.layoutDirection == View.LAYOUT_DIRECTION_RTL
-            SnapshotBuilder.flatten(InfoSource(root), root.packageName?.toString(), dm.widthPixels, dm.heightPixels, rtl)
+            val cfg = service.resources.configuration
+            val rtl = cfg.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val windowId = root.windowId.takeIf { it >= 0 }
+            val orientation = cfg.orientation
+            val rotation = service.currentRotation()
+            val snap = SnapshotBuilder.flatten(
+                InfoSource(root), root.packageName?.toString(), dm.widthPixels, dm.heightPixels, rtl
+            )
+            val revAfter = service.currentRevision()
+            if (revAfter != revBefore) return null
+            snap.copy(
+                revision = revAfter,
+                windowId = windowId,
+                orientation = orientation,
+                rotation = rotation
+            )
         } catch (_: IllegalStateException) {
             null // tree larger than the limits: refuse rather than act on a partial view
         } finally {

@@ -11,18 +11,51 @@ fun uiNode(
     sensitive, scrollable, enabled, visible, bounds[0], bounds[1], bounds[2], bounds[3]
 )
 
-fun snapshot(pkg: String?, vararg nodes: UiNode, rtl: Boolean = false, w: Int = 1000, h: Int = 2000) =
-    ScreenSnapshot(pkg, nodes.toList(), w, h, rtl)
+fun snapshot(
+    pkg: String?,
+    vararg nodes: UiNode,
+    rtl: Boolean = false,
+    w: Int = 1000,
+    h: Int = 2000,
+    revision: Long = 0L,
+    windowId: Int? = null,
+    orientation: Int = 0,
+    rotation: Int = 0
+) = ScreenSnapshot(pkg, nodes.toList(), w, h, rtl, revision, windowId, orientation, rotation)
 
-class FakeDriver(var screen: ScreenSnapshot?, var versionCode: Long? = 35) : ControlDriver {
+class FakeDriver(
+    var screen: ScreenSnapshot?,
+    var versionCode: Long? = 35,
+    var revision: Long = 0L,
+    var windowId: Int? = null,
+    var orientation: Int = 0,
+    var rotation: Int = 0
+) : ControlDriver {
     var now = 0L
     val actions = mutableListOf<String>()
     /** Called after every successful action so a test can switch to the next screen. */
     var onAction: (String) -> Unit = {}
+    /** Called on each snapshot() before returning, so tests can simulate mid-step window/revision changes. */
+    var onSnapshot: (Int) -> Unit = {}
     var snapshotCalls = 0
     var gestureCancelledCount = 0
 
-    override fun snapshot(): ScreenSnapshot? { snapshotCalls++; return screen }
+    fun bumpRevision(delta: Long = 1L): Long {
+        revision += delta
+        return revision
+    }
+
+    override fun snapshot(): ScreenSnapshot? {
+        snapshotCalls++
+        onSnapshot(snapshotCalls)
+        val s = screen ?: return null
+        return s.copy(
+            revision = if (revision != 0L) revision else s.revision,
+            windowId = windowId ?: s.windowId,
+            orientation = if (orientation != 0) orientation else s.orientation,
+            rotation = if (rotation != 0) rotation else s.rotation
+        )
+    }
     private fun act(s: String): String? { actions.add(s); onAction(s); return null }
     override fun click(node: UiNode) = act("click:${node.ref}")
     override fun clickAt(xPx: Int, yPx: Int) = act("clickAt:$xPx,$yPx")

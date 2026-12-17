@@ -43,6 +43,17 @@ class TouchStopGuard(
         }
     }
 
+    /**
+     * Called after the short UI-button grace window when a touch occurred while an approval card
+     * was pending. If the card is still pending (no explicit Approve/Deny button was pressed),
+     * cancels the pending approval as user_touch (never approving it) and halts control.
+     */
+    fun onPendingApprovalTouchTimedOut(stillPending: () -> Boolean) {
+        if (stillPending()) {
+            onRealUserTouch()
+        }
+    }
+
     /** Explicit decision to resume control after a user-touch halt. */
     fun resume() {
         halted.set(false)

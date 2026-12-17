@@ -202,4 +202,25 @@ class TouchStopGuardTest {
         assertTrue(policyFirst.isError)
         assertTrue(policyFirst.text.contains("sensitive_app"))
     }
+
+    @Test
+    fun pendingApprovalTouchWithoutExplicitButtonCancelsEvenWhenSelfAppUiOpen() {
+        val queue = ApprovalQueue({ 1_000L }, ttlMs = 60_000, maxPending = 1)
+        val guard = TouchStopGuard(isMonitoringAvailable = { true }, approvalQueue = queue)
+        val req = (queue.submit("c", "phone_click", app, "send") as Submit.Queued).request
+
+        // User touches outside the Approve/Deny buttons -> card is still pending after grace window -> cancelled as user_touch.
+        guard.onPendingApprovalTouchTimedOut { queue.hasPending() }
+        assertFalse(queue.hasPending())
+        assertEquals(ApprovalOutcome.USER_TOUCH, queue.await(req.requestId))
+        assertTrue(guard.isHalted())
+
+        // Contrast: when an explicit Approve button resolved the card, the grace check does NOT halt.
+        guard.resume()
+        val req2 = (queue.submit("c", "phone_click", app, "send") as Submit.Queued).request
+        assertTrue(queue.decide(req2.requestId, true))
+        guard.onPendingApprovalTouchTimedOut { queue.hasPending() }
+        assertFalse(guard.isHalted())
+        assertEquals(ApprovalOutcome.APPROVED, queue.await(req2.requestId))
+    }
 }

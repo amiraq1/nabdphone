@@ -135,11 +135,18 @@ class PhonePreviewTest {
 
     @Test fun previewIsReadInTheLogAndOrb() {
         assertEquals(LogPresenter.Tool.PREVIEW_COMMAND, LogPresenter.toolOf("phone_preview_command"))
-        assertEquals(LogPresenter.Category.READ, LogPresenter.categoryOf("phone_preview_command", "ok"))
+        assertEquals(LogPresenter.Category.READ, LogPresenter.categoryOf("phone_preview_command", "preview:cmd:save_note:steps=2:preview"))
+        assertEquals(LogPresenter.Category.ERROR, LogPresenter.categoryOf("phone_preview_command", "preview:cmd:save_note:steps=2:sensitive_app"))
         assertTrue("phone_preview_command" in ORB_READING_TOOLS)
         assertEquals(
             OrbVisualState.READING,
-            deriveOrbVisualState(OrbVisualInputs(activeToolName = "phone_preview_command"))
+            deriveOrbVisualState(
+                OrbVisualInputs(
+                    activeToolName = "phone_preview_command",
+                    orbEnabled = true,
+                    bridgeRunning = true
+                )
+            )
         )
         // A refusal is still an error entry: it is not a control category and, per the log rules, not a read.
         assertEquals(LogPresenter.Category.ERROR, LogPresenter.categoryOf("phone_preview_command", "refused:paused"))

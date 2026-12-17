@@ -75,6 +75,7 @@ object LogPresenter {
         result == "ok" || result.startsWith("ok:") || result.startsWith("ok ") -> ResultKind.OK
         result.startsWith("refused") || result == "invalid_tool" -> ResultKind.REFUSED
         result.startsWith("cmd:") -> if (result.endsWith(":ok")) ResultKind.OK else ResultKind.ERROR
+        result.startsWith("preview:") -> if (result.endsWith(":preview")) ResultKind.OK else ResultKind.ERROR
         result.startsWith("error") || result.startsWith("failed") || result.contains(":error") -> ResultKind.ERROR
         else -> ResultKind.OTHER
     }

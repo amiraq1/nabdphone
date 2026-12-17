@@ -9,6 +9,7 @@ import com.amnabd.nabdphone.NodeMatcher
 import com.amnabd.nabdphone.ScreenSnapshot
 import com.amnabd.nabdphone.Selector
 import com.amnabd.nabdphone.UiNode
+import com.amnabd.nabdphone.needsCommandApproval
 
 data class CommandResult(
     val ok: Boolean,

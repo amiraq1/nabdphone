@@ -26,24 +26,62 @@
             android:gravity="center_vertical"
             android:orientation="vertical">
 
-            <TextView
+            <!-- Dark welcome hero: character + speech bubble. Scrolls with the rest. -->
+            <FrameLayout
+                android:id="@+id/onboardingHero"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:text="@string/eyebrow"
-                android:textColor="@color/muted"
-                android:textSize="13sp"
-                android:textStyle="bold" />
+                android:layout_marginBottom="20dp"
+                android:background="@drawable/onboarding_hero_bg"
+                android:paddingStart="20dp"
+                android:paddingTop="20dp"
+                android:paddingEnd="20dp"
+                android:paddingBottom="20dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_horizontal"
+                    android:orientation="vertical">
+
+                    <TextView
+                        android:id="@+id/onboardingBubble"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginBottom="8dp"
+                        android:background="@drawable/onboarding_bubble_bg"
+                        android:gravity="center"
+                        android:minHeight="68dp"
+                        android:paddingStart="12dp"
+                        android:paddingTop="8dp"
+                        android:paddingEnd="12dp"
+                        android:paddingBottom="8dp"
+                        android:text="@string/onboarding_bubble_1"
+                        android:textColor="@color/ink"
+                        android:textSize="15sp"
+                        android:textStyle="bold" />
+
+                    <com.amnabd.nabdphone.OnboardingMascotView
+                        android:id="@+id/onboardingMascot"
+                        android:layout_width="match_parent"
+                        android:layout_height="190dp"
+                        android:importantForAccessibility="no"
+                        android:contentDescription="@null" />
+                </LinearLayout>
+            </FrameLayout>
 
             <TextView
+                android:id="@+id/onboardingWelcomeTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="0dp"
                 android:text="@string/onboarding_welcome_title"
                 android:textColor="@color/ink"
                 android:textSize="28sp"
                 android:textStyle="bold" />
 
             <TextView
+                android:id="@+id/onboardingWelcomeSub"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="6dp"

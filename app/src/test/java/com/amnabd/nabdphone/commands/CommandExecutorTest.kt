@@ -1,6 +1,6 @@
 package com.amnabd.nabdphone.commands
 
-import com.amnabd.nabdphone.ApprovalStrictness
+import com.amnabd.nabdphone.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File

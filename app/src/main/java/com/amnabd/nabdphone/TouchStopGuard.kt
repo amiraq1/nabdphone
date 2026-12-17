@@ -31,13 +31,21 @@ class TouchStopGuard(
     }
 
     /**
-     * Called when a real user touch is detected. Cancels any ongoing gesture, cancels any pending
-     * approval (never approving it), halts continuous control with no auto-resume, and logs the reason.
+     * Called when a real user touch is detected. Halts continuous control with no auto-resume,
+     * cancels any ongoing gesture wait, cancels only the approvals that were already pending at the
+     * moment of the touch (never approving and never cancelling a future request), and logs the reason.
      */
     fun onRealUserTouch() {
+        val pendingIds = try {
+            approvalQueue?.pending()?.map { it.requestId }.orEmpty()
+        } catch (_: Exception) {
+            emptyList()
+        }
         val newlyHalted = halted.compareAndSet(false, true)
         try { onCancelGesture() } catch (_: Exception) { }
-        try { approvalQueue?.cancelForUserTouch() } catch (_: Exception) { }
+        for (id in pendingIds) {
+            try { approvalQueue?.cancelForUserTouch(id) } catch (_: Exception) { }
+        }
         if (newlyHalted) {
             try { onStopLogged?.invoke(REASON_USER_TOUCH) } catch (_: Exception) { }
         }

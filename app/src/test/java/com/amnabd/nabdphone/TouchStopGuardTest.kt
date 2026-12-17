@@ -10,6 +10,8 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Test
 
 class TouchStopGuardTest {
@@ -244,19 +246,45 @@ class TouchStopGuardTest {
 
     @Test
     fun concurrentApprovalAndTimerDoNotAffectOtherRequests() {
-        val queue = ApprovalQueue({ 1_000L }, ttlMs = 60_000, maxPending = 1)
-        val guard = TouchStopGuard(isMonitoringAvailable = { true }, approvalQueue = queue)
+        repeat(20) {
+            val queue = ApprovalQueue({ 1_000L }, ttlMs = 60_000, maxPending = 1)
+            val guard = TouchStopGuard(isMonitoringAvailable = { true }, approvalQueue = queue)
 
-        val req1 = (queue.submit("c", "phone_click", app, "send1") as Submit.Queued).request
-        assertTrue(queue.decide(req1.requestId, true))
-        assertEquals(ApprovalOutcome.APPROVED, queue.await(req1.requestId))
-        assertFalse(queue.isPending(req1.requestId))
+            val req1 = (queue.submit("c", "phone_click", app, "send1") as Submit.Queued).request
+            val ready = CountDownLatch(2)
+            val go = CountDownLatch(1)
+            var req2Id: String? = null
 
-        val req2 = (queue.submit("c", "phone_click", app, "send2") as Submit.Queued).request
-        assertFalse(guard.onPendingApprovalTouchTimedOut(req1.requestId))
-        assertFalse(guard.isHalted())
-        assertTrue(queue.isPending(req2.requestId))
-        assertEquals(1, queue.cancelAll())
-        assertEquals(ApprovalOutcome.CANCELLED, queue.await(req2.requestId))
+            val approver = Thread {
+                ready.countDown()
+                go.await(2, TimeUnit.SECONDS)
+                if (queue.decide(req1.requestId, true)) {
+                    assertEquals(ApprovalOutcome.APPROVED, queue.await(req1.requestId))
+                    val req2 = (queue.submit("c", "phone_click", app, "send2") as Submit.Queued).request
+                    req2Id = req2.requestId
+                }
+            }
+            val timer = Thread {
+                ready.countDown()
+                go.await(2, TimeUnit.SECONDS)
+                guard.onPendingApprovalTouchTimedOut(req1.requestId)
+            }
+
+            approver.start()
+            timer.start()
+            assertTrue(ready.await(2, TimeUnit.SECONDS))
+            go.countDown()
+            approver.join(2_000)
+            timer.join(2_000)
+
+            // Regardless of which thread won the race on req1, a newly submitted req2 must NEVER be cancelled by req1's timer.
+            val id2 = req2Id
+            if (id2 != null) {
+                assertFalse(guard.isHalted())
+                assertTrue(queue.isPending(id2))
+                assertEquals(1, queue.cancelAll())
+                assertEquals(ApprovalOutcome.CANCELLED, queue.await(id2))
+            }
+        }
     }
 }

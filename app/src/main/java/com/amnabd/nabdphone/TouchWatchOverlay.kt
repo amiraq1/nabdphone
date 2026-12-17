@@ -9,14 +9,16 @@ import android.view.View
 import android.view.WindowManager
 
 /**
- * 1x1 non-touchable TYPE_ACCESSIBILITY_OVERLAY with FLAG_WATCH_OUTSIDE_TOUCH.
- * Never intercepts or blocks user touches, but receives MotionEvent.ACTION_OUTSIDE whenever the
- * screen is touched so [onOutsideTouch] can stop ongoing control fail-closed.
- * If attaching fails, [isAttached] remains false and control refuses fail-closed.
+ * 0x0 non-focusable TYPE_ACCESSIBILITY_OVERLAY with FLAG_WATCH_OUTSIDE_TOUCH (and WITHOUT
+ * FLAG_NOT_TOUCHABLE, which would suppress touch delivery). Because its bounds are 0x0 at (0,0),
+ * it never intercepts or blocks touches on any app, while WindowManager delivers
+ * MotionEvent.ACTION_OUTSIDE whenever the screen is touched.
+ * If attaching fails or the view is not attached to a window, [isAttached] is false and control
+ * refuses fail-closed.
  */
 internal class TouchWatchOverlay(
     private val service: AccessibilityService,
-    private val onOutsideTouch: () -> Unit
+    private val onOutsideTouch: (rawX: Float, rawY: Float, eventTimeMs: Long) -> Unit
 ) {
     private val wm: WindowManager? = service.getSystemService(WindowManager::class.java)
     private var view: View? = null
@@ -24,25 +26,33 @@ internal class TouchWatchOverlay(
     @Volatile
     private var attached = false
 
-    fun isAttached(): Boolean = attached
+    fun isAttached(): Boolean = attached && (view?.isAttachedToWindow == true)
 
     @SuppressLint("ClickableViewAccessibility")
     fun attach(): Boolean {
-        if (attached) return true
+        if (isAttached()) return true
         val manager = wm ?: return false
         val v = View(service).apply {
+            addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {
+                    attached = true
+                }
+
+                override fun onViewDetachedFromWindow(v: View) {
+                    attached = false
+                }
+            })
             setOnTouchListener { _, event ->
                 if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                    onOutsideTouch()
+                    onOutsideTouch(event.rawX, event.rawY, event.eventTime)
                 }
                 false
             }
         }
         val params = WindowManager.LayoutParams(
-            1, 1,
+            0, 0,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                 WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT

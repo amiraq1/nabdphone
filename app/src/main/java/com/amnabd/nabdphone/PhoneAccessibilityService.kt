@@ -22,9 +22,15 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private val windowRevision = WindowRevision()
-    private val touchOverlay by lazy { TouchWatchOverlay(this) { onOverlayOutsideTouch() } }
+    private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+    private val touchOverlay by lazy {
+        TouchWatchOverlay(this) { rawX, rawY, eventTimeMs ->
+            onOverlayOutsideTouch(rawX, rawY, eventTimeMs)
+        }
+    }
     @Volatile private var gestureDispatchActive = false
-    @Volatile private var syntheticTouchAllowance = 0
+    @Volatile private var dispatchStartUptimeMs = 0L
+    @Volatile private var syntheticTouchMatched = false
     @Volatile private var activeGestureLatch: java.util.concurrent.CountDownLatch? = null
     @Volatile private var activeGestureCancelled = false
 
@@ -184,7 +190,6 @@ class PhoneAccessibilityService : AccessibilityService() {
     fun controlRefusal(scopes: Set<String>): String? = controlRefusalWithDetail(scopes)?.reason
 
     fun controlRefusalWithDetail(scopes: Set<String>): WindowPolicy.Refusal? {
-        touchGuard.checkRefusal()?.let { return WindowPolicy.Refusal(it) }
         val refusal = ControlPolicy.refusalWithDetail(
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
@@ -192,8 +197,12 @@ class PhoneAccessibilityService : AccessibilityService() {
             approvalPending = ApprovalGate.queue.hasPending(),
             allow = OneTaskAllow.get(this)
         )
-        if (refusal != null) hideOrbForRefusal(refusal.reason)
-        return refusal
+        if (refusal != null) {
+            hideOrbForRefusal(refusal.reason)
+            return refusal
+        }
+        touchGuard.checkRefusal()?.let { return WindowPolicy.Refusal(it) }
+        return null
     }
 
     private val indicator by lazy { ControlIndicator(this) }
@@ -229,12 +238,21 @@ class PhoneAccessibilityService : AccessibilityService() {
         activeGestureLatch?.countDown()
     }
 
-    private fun onOverlayOutsideTouch() {
-        // While an approval notification/dialog is pending, the user may be tapping Approve/Deny on it.
-        // Touching elsewhere never approves a card anyway (only explicit Approve buttons call decide(true)).
-        if (ApprovalGate.queue.hasPending()) return
-        if (gestureDispatchActive && syntheticTouchAllowance > 0) {
-            syntheticTouchAllowance--
+    private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long) {
+        if (ApprovalGate.queue.hasPending()) {
+            // If the user taps Approve/Deny on the heads-up notification or MainActivity dialog,
+            // ApprovalReceiver/MainActivity resolves the pending request within a few milliseconds.
+            // If the request is still pending after 150ms, the user touched elsewhere on the screen:
+            // cancel the pending approval as user_touch (never approving it) and halt control.
+            mainHandler.postDelayed({
+                if (ApprovalGate.queue.hasPending() && !ReadPolicy.isSelf(currentForegroundPackage())) {
+                    touchGuard.onRealUserTouch()
+                }
+            }, 150L)
+            return
+        }
+        if (gestureDispatchActive && !syntheticTouchMatched && eventTimeMs >= dispatchStartUptimeMs) {
+            syntheticTouchMatched = true
             return
         }
         touchGuard.onRealUserTouch()
@@ -245,7 +263,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         val latch = java.util.concurrent.CountDownLatch(1)
         var done = false
         activeGestureCancelled = false
-        syntheticTouchAllowance = 1
+        syntheticTouchMatched = false
+        dispatchStartUptimeMs = android.os.SystemClock.uptimeMillis()
         gestureDispatchActive = true
         activeGestureLatch = latch
         return try {
@@ -266,7 +285,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             done && !activeGestureCancelled && touchGuard.checkRefusal() == null
         } finally {
             gestureDispatchActive = false
-            syntheticTouchAllowance = 0
+            syntheticTouchMatched = false
             activeGestureLatch = null
         }
     }

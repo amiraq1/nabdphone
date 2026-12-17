@@ -167,4 +167,39 @@ class TouchStopGuardTest {
         assertTrue(d.actions.isEmpty())
         assertNull(guard.checkRefusal()?.takeIf { it == TouchStopGuard.REASON_USER_TOUCH })
     }
+
+    @Test
+    fun phoneWaitStopsEarlyOnRealUserTouchAndPolicyPriorityWins() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"))
+        val d = object : ControlDriver by FakeDriver(home) {
+            var slept = 0L
+            override fun sleep(ms: Long) { slept += ms }
+        }
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+        var sleepCalls = 0
+        val chunkedDriver = object : ControlDriver by FakeDriver(home) {
+            override fun sleep(ms: Long) {
+                sleepCalls++
+                if (sleepCalls == 1) guard.onRealUserTouch()
+            }
+        }
+        val waitRes = ControlTools.run(
+            "phone_wait",
+            JSONObject().put("ms", 2000),
+            controlEnv(chunkedDriver, touchGuard = guard)
+        )
+        assertTrue(waitRes.isError)
+        assertTrue(waitRes.text.contains(TouchStopGuard.REASON_USER_TOUCH))
+        assertEquals(1, sleepCalls)
+
+        // Sensitive/self-app policy refusal takes priority over touchGuard refusal.
+        val unavailableGuard = TouchStopGuard(isMonitoringAvailable = { false })
+        val policyFirst = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, policy = { "sensitive_app" }, touchGuard = unavailableGuard)
+        )
+        assertTrue(policyFirst.isError)
+        assertTrue(policyFirst.text.contains("sensitive_app"))
+    }
 }

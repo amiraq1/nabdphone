@@ -47,7 +47,7 @@ class CommandExecutor(
     private val maxTotalMs: Long = 60_000,
     private val touchGuard: TouchStopGuard? = null
 ) {
-    private fun checkPolicyAndTouch(): String? = touchGuard?.checkRefusal() ?: policy()
+    private fun checkPolicyAndTouch(): String? = policy() ?: touchGuard?.checkRefusal()
 
     private inline fun runGuarded(block: () -> String?): String? {
         touchGuard?.checkRefusal()?.let { return it }

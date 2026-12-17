@@ -52,9 +52,9 @@ object ControlTools {
     }
 
     private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
-        env.touchGuard?.checkRefusal()?.let { WindowPolicy.Refusal(it) }
-            ?: env.policyDetail?.invoke()
+        env.policyDetail?.invoke()
             ?: env.policy()?.let { WindowPolicy.Refusal(it) }
+            ?: env.touchGuard?.checkRefusal()?.let { WindowPolicy.Refusal(it) }
 
     /** Checks [env.touchGuard] before and after [block], so a touch during an action or gesture fails closed. */
     private inline fun runGuarded(env: ControlEnv, block: () -> String?): String? {
@@ -281,7 +281,13 @@ object ControlTools {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
         gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it.reason, it.detail) }
-        runGuarded(env) { env.driver.sleep(ms.toLong()); null }?.let { return refuse(it) }
+        var remaining = ms.toLong()
+        val chunkMs = 250L
+        while (remaining > 0) {
+            val chunk = minOf(remaining, chunkMs)
+            runGuarded(env) { env.driver.sleep(chunk); null }?.let { return refuse(it) }
+            remaining -= chunk
+        }
         return ok("phone_wait", JSONObject().put("ms", ms))
     }
 

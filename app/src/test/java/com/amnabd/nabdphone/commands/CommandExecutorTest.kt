@@ -413,4 +413,29 @@ class CommandExecutorTest {
         assertEquals("window_changed", typeRes.status)
         assertTrue(typeD.actions.isEmpty())
     }
+
+    @Test fun preRunApprovalWindowOrRevisionChangeStopsFailClosed() {
+        // Same-app window change (revision bump) during pre-run approval -> stops before step 0.
+        val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)), revision = 1L)
+        val exec = CommandExecutor(
+            d, { null }, emptyList(),
+            approve = { d.bumpRevision(); null },
+            strictness = { ApprovalStrictness.STRICT },
+            clock = { d.now }
+        )
+        val r = exec.run(map(), "go_next", emptyMap())
+        assertFalse(r.ok)
+        assertEquals("window_changed", r.status)
+        assertEquals(0, r.stepsCompleted)
+        assertEquals(0, r.stoppedAtStep)
+        assertTrue(d.actions.isEmpty())
+
+        // Missing snapshot before pre-run approval -> refuses unknown_foreground.
+        val nullD = FakeDriver(null)
+        val nullExec = CommandExecutor(nullD, { null }, emptyList(), { null }, strictness = { ApprovalStrictness.STRICT }, clock = { nullD.now })
+        val nullRes = nullExec.run(map(), "go_next", emptyMap())
+        assertFalse(nullRes.ok)
+        assertEquals("unknown_foreground", nullRes.status)
+        assertTrue(nullD.actions.isEmpty())
+    }
 }

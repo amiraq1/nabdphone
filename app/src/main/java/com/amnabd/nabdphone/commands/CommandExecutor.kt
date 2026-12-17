@@ -60,7 +60,11 @@ class CommandExecutor(
         // behaviour gave NAV commands no pre-run ask, which was the bypass this closes. ACT and
         // requiresApproval always ask. Risk steps still ask individually below.
         if (needsCommandApproval(strictness(), op.type.name, op.requiresApproval, op.hasLaunchOrTypeStep())) {
+            val preRunSnap = driver.snapshot() ?: return stop("unknown_foreground", 0, 0)
             approve("${op.descriptionAr} (${op.id})")?.let { return stop(it, 0, 0) }
+            policy()?.let { return stop(it, 0, 0) }
+            val afterApproval = driver.snapshot() ?: return stop("unknown_foreground", 0, 0)
+            if (!preRunSnap.sameWindowState(afterApproval)) return stop("window_changed", 0, 0)
         }
 
         val started = clock()

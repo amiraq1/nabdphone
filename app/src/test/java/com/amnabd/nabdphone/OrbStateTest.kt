@@ -151,4 +151,58 @@ class OrbStateTest {
         assertEquals(0f, orbTopOffsetPx(-10, -5, -3f), 0.01f)
         assertEquals(10f, orbTopOffsetPx(0, 10, Float.NaN), 0.01f)
     }
+
+    private fun decision(
+        displayed: String?,
+        pending: String?,
+        expiresAt: Long?,
+        nowWall: Long,
+        uptimeNow: Long,
+        guardUntil: Long
+    ) = orbApprovalDecisionAllowed(
+        displayed,
+        pending,
+        expiresAt,
+        nowWall,
+        uptimeNow,
+        guardUntil
+    )
+
+    @Test fun approvalGuardRefusesWhileTouchGuardIsActive() {
+        val expiresAt = 1_000_000L
+        // Guard still active, everything else matches and is unexpired.
+        assertFalse(decision("req-1", "req-1", expiresAt, 100_000L, 999L, 1000L))
+        // Boundary: uptime == guard until is allowed (>= in the function).
+        assertTrue(decision("req-1", "req-1", expiresAt, 100_000L, 1000L, 1000L))
+        // Guard expired, everything else matches and is unexpired.
+        assertTrue(decision("req-1", "req-1", expiresAt, 100_000L, 1001L, 1000L))
+    }
+
+    @Test fun approvalGuardRefusesWhenDisplayedRequestDiffersFromPending() {
+        val expiresAt = 1_000_000L
+        assertFalse(decision("stale-1", "req-1", expiresAt, 100_000L, 2_000L, 1000L))
+        assertFalse(decision(null, "req-1", expiresAt, 100_000L, 2_000L, 1000L))
+        assertFalse(decision("", "req-1", expiresAt, 100_000L, 2_000L, 1000L))
+        assertFalse(decision("req-1", "req-2", expiresAt, 100_000L, 2_000L, 1000L))
+        // Displayed nothing but a request is pending: still refuse, never fall back.
+        assertFalse(decision(null, "req-2", expiresAt, 100_000L, 2_000L, 1000L))
+    }
+
+    @Test fun approvalGuardRefusesWhenRequestExpired() {
+        assertFalse(decision("req-1", "req-1", 1_000_000L, 1_000_000L, 2_000L, 1000L))
+        assertFalse(decision("req-1", "req-1", 1_000_000L, 1_000_001L, 2_000L, 1000L))
+        // Expiry is the wall clock, independent of the uptime guard clock.
+        assertFalse(decision("req-1", "req-1", 1_000_000L, 1_000_000L, 5_000_000L, 1000L))
+        // Guard not expired either: still refuses (both conditions must hold).
+        assertFalse(decision("req-1", "req-1", 1_000_000L, 1_000_001L, 500L, 1000L))
+    }
+
+    @Test fun approvalGuardAllowsOnlyWhenAllConditionsHold() {
+        // Missing expiry on the pending request can never be approved.
+        assertFalse(decision("req-1", "req-1", null, 100_000L, 2_000L, 1000L))
+        // All valid, guard expired, unexpired -> allowed.
+        assertTrue(decision("req-1", "req-1", 1_000_000L, 999_999L, 2_000L, 1000L))
+        // Same with a long expiry and a pending request id that differs in case (ids are exact).
+        assertFalse(decision("REQ-1", "req-1", 1_000_000L, 999_999L, 2_000L, 1000L))
+    }
 }

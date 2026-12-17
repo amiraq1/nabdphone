@@ -75,6 +75,28 @@ fun orbExpansionAt(
     return if (nowMs - state.toggledAtMs >= autoCollapseMs) OrbExpansion(false, nowMs) else state
 }
 
+// ---- Approve/deny guard ----
+
+/**
+ * True only when an orb approve/deny tap may decide the request currently
+ * displayed: the 450ms injected-tap guard has expired, the displayed
+ * request is still the queue's pending request, and it has not expired.
+ * Any mismatch refuses the decision; it never falls back to another request.
+ */
+fun orbApprovalDecisionAllowed(
+    displayedRequestId: String?,
+    currentPendingRequestId: String?,
+    currentPendingExpiresAtMs: Long?,
+    nowWallMs: Long,
+    uptimeNowMs: Long,
+    touchGuardUntilUptimeMs: Long
+): Boolean =
+    uptimeNowMs >= touchGuardUntilUptimeMs &&
+        !displayedRequestId.isNullOrBlank() &&
+        displayedRequestId == currentPendingRequestId &&
+        currentPendingExpiresAtMs != null &&
+        nowWallMs < currentPendingExpiresAtMs
+
 // ---- Approval countdown ----
 
 fun orbApprovalRemainingMs(expiresAtMs: Long, nowMs: Long): Long =

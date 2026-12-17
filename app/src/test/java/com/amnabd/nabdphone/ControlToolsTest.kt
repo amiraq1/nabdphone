@@ -314,4 +314,100 @@ class ControlToolsTest {
         val o = run("phone_click", """{"text":"Send"}""", d, env)
         assertEquals("window_changed", reason(o)); assertTrue(d.actions.isEmpty())
     }
+
+    // ---- stale-gesture / revision & orientation invalidation ----
+    @Test fun revisionChangeBetweenDecisionAndExecutionRefusesClickTypeScrollEvenWithSameUi() {
+        // Node click after approval: UI nodes look identical, only revision moved -> refused, zero actions.
+        val clickDriver = FakeDriver(screen(uiNode(1, rid = "id/ok", text = "Send", clickable = true)), revision = 10L)
+        val clickEnv = controlEnv(clickDriver, approve = { _, _, _ -> clickDriver.bumpRevision(); null })
+        assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/ok"}""", clickDriver, clickEnv)))
+        assertTrue(clickDriver.actions.isEmpty())
+
+        // Node click WITHOUT approval: revision moves between decision snapshot and execution snapshot.
+        val noApproveClick = FakeDriver(screen(uiNode(1, rid = "id/ok", text = "Save", clickable = true)), revision = 3L)
+        noApproveClick.onSnapshot = { calls -> if (calls == 2) noApproveClick.bumpRevision() }
+        assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/ok"}""", noApproveClick)))
+        assertTrue(noApproveClick.actions.isEmpty())
+
+        // Coordinate click after approval: revision moved -> refused, zero actions.
+        val coordDriver = FakeDriver(screen(uiNode(1, text = "Save", clickable = true, bounds = listOf(400, 900, 600, 1100))), revision = 1L)
+        val coordEnv = controlEnv(coordDriver, approve = { _, _, _ -> coordDriver.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
+        assertEquals("window_changed", reason(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", coordDriver, coordEnv)))
+        assertTrue(coordDriver.actions.isEmpty())
+
+        // Type after approval: revision moved -> refused, zero actions.
+        val typeDriver = FakeDriver(screen(uiNode(1, rid = "id/msg", text = "Message", editable = true)), revision = 4L)
+        val typeEnv = controlEnv(typeDriver, approve = { _, _, _ -> typeDriver.bumpRevision(); null }, strictness = ApprovalStrictness.BALANCED)
+        assertEquals("window_changed", reason(run("phone_type", """{"resource_id":"id/msg","value":"hi"}""", typeDriver, typeEnv)))
+        assertTrue(typeDriver.actions.isEmpty())
+
+        // Scroll after approval (and without approval): revision moved -> refused, zero actions.
+        val scrollDriver = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1500))), revision = 7L)
+        val scrollEnv = controlEnv(scrollDriver, approve = { _, _, _ -> scrollDriver.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
+        assertEquals("window_changed", reason(run("phone_scroll", """{"direction":"down"}""", scrollDriver, scrollEnv)))
+        assertTrue(scrollDriver.actions.isEmpty())
+
+        val scrollNoApprove = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1500))), revision = 7L)
+        scrollNoApprove.onSnapshot = { calls -> if (calls == 2) scrollNoApprove.bumpRevision() }
+        assertEquals("window_changed", reason(run("phone_scroll", """{"direction":"down"}""", scrollNoApprove)))
+        assertTrue(scrollNoApprove.actions.isEmpty())
+    }
+
+    @Test fun orientationRotationOrWindowIdChangeRefusesWithZeroActions() {
+        // Orientation change on coordinate click.
+        val rotCoord = FakeDriver(screen(uiNode(1, text = "Save", clickable = true, bounds = listOf(400, 900, 600, 1100))), orientation = 1, rotation = 0)
+        rotCoord.onSnapshot = { calls -> if (calls == 2) { rotCoord.orientation = 2; rotCoord.rotation = 1 } }
+        assertEquals("window_changed", reason(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", rotCoord)))
+        assertTrue(rotCoord.actions.isEmpty())
+
+        // 180-degree rotation (same orientation, different rotation) on node click.
+        val rot180 = FakeDriver(screen(uiNode(1, rid = "id/ok", text = "Save", clickable = true)), orientation = 1, rotation = 0)
+        rot180.onSnapshot = { calls -> if (calls == 2) rot180.rotation = 2 }
+        assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/ok"}""", rot180)))
+        assertTrue(rot180.actions.isEmpty())
+
+        // Window identity change on type.
+        val winType = FakeDriver(screen(uiNode(1, rid = "id/note", editable = true)), windowId = 11)
+        winType.onSnapshot = { calls -> if (calls == 2) winType.windowId = 12 }
+        assertEquals("window_changed", reason(run("phone_type", """{"resource_id":"id/note","value":"abc"}""", winType)))
+        assertTrue(winType.actions.isEmpty())
+
+        // Orientation change on scroll.
+        val rotScroll = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1500))), orientation = 1)
+        rotScroll.onSnapshot = { calls -> if (calls == 2) rotScroll.orientation = 2 }
+        assertEquals("window_changed", reason(run("phone_scroll", """{"direction":"down"}""", rotScroll)))
+        assertTrue(rotScroll.actions.isEmpty())
+    }
+
+    @Test fun nonNodeToolsBindToDecisionRevisionWhenSnapshotExists() {
+        val urlD = FakeDriver(screen(), revision = 1L)
+        val urlEnv = controlEnv(urlD, approve = { _, _, _ -> urlD.bumpRevision(); null })
+        assertEquals("window_changed", reason(run("phone_open_url", """{"url":"https://example.com"}""", urlD, urlEnv)))
+        assertTrue(urlD.actions.isEmpty())
+
+        val appD = FakeDriver(screen(), revision = 1L)
+        val appEnv = controlEnv(appD, approve = { _, _, _ -> appD.bumpRevision(); null }, strictness = ApprovalStrictness.BALANCED)
+        assertEquals("window_changed", reason(run("phone_open_app", """{"package_name":"com.example.maps"}""", appD, appEnv)))
+        assertTrue(appD.actions.isEmpty())
+
+        val globalD = FakeDriver(screen(), revision = 1L)
+        val globalEnv = controlEnv(globalD, approve = { _, _, _ -> globalD.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
+        assertEquals("window_changed", reason(run("phone_global_action", """{"action":"back"}""", globalD, globalEnv)))
+        assertTrue(globalD.actions.isEmpty())
+
+        val waitD = FakeDriver(screen(), revision = 1L)
+        val waitEnv = controlEnv(waitD, approve = { _, _, _ -> waitD.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
+        assertEquals("window_changed", reason(run("phone_wait", """{"ms":200}""", waitD, waitEnv)))
+        assertEquals(0L, waitD.now)
+    }
+
+    @Test fun unchangedRevisionStillActsAfterApproval() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/send", text = "Send", clickable = true)), revision = 9L, windowId = 3, orientation = 1)
+        var asked = 0
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; null })
+        val o = run("phone_click", """{"resource_id":"id/send"}""", d, env)
+        assertFalse(o.text, o.isError)
+        assertEquals(1, asked)
+        assertEquals(listOf("click:1"), d.actions)
+    }
 }

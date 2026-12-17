@@ -3,8 +3,10 @@ package com.amnabd.nabdphone
 import android.accessibilityservice.AccessibilityService
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Rect
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.Base64
 import android.view.Display
@@ -22,6 +24,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private val windowRevision = WindowRevision()
+    private val windowTracker = WindowChangeTracker()
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         windowRevision.onPreferenceChanged(key)
         onPreferenceChanged(key)
@@ -38,6 +41,12 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
+        windowTracker.seed(
+            currentForegroundPackage(),
+            windowModels(),
+            resources.configuration.orientation,
+            currentRotation()
+        )
         orb().showIfSafe()
     }
     override fun onDestroy() {
@@ -56,13 +65,25 @@ class PhoneAccessibilityService : AccessibilityService() {
         return super.onUnbind(intent)
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
-            event?.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            windowRevision.bump()
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            val fgPkg = currentForegroundPackage()
+            val models = windowModels()
+            val effect = windowTracker.onAccessibilityEvent(type, event.packageName?.toString(), fgPkg, models)
+            if (effect.bumpRevision) windowRevision.bump()
+            if (effect.cancelApproval) ApprovalGate.queue.cancelForWindowChange()
             orbController?.showIfSafe(orbForegroundPackage())
             val allow = OneTaskAllow.get(this)
-            if (allow.current() != null) allow.onForegroundChanged(currentForegroundPackage())
+            if (allow.current() != null) allow.onForegroundChanged(fgPkg)
         }
+    }
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        val effect = windowTracker.onConfigurationChanged(newConfig.orientation, currentRotation())
+        if (effect.bumpRevision) windowRevision.bump()
+        if (effect.cancelApproval) ApprovalGate.queue.cancelForWindowChange()
+        orbController?.showIfSafe(orbForegroundPackage())
     }
     override fun onInterrupt() {
         windowRevision.bump()
@@ -140,9 +161,19 @@ class PhoneAccessibilityService : AccessibilityService() {
                     val r = w.root
                     try { r?.packageName?.toString() } finally { r?.recycle() }
                 } catch (_: Exception) { null }
-                WindowModel(w.type, pkg, w.isFocused, w.isActive)
+                WindowModel(w.type, pkg, w.isFocused, w.isActive, w.id)
             }
         } catch (_: Exception) { null }
+    }
+
+    fun currentRevision(): Long = windowRevision.get()
+
+    internal fun currentRotation(): Int {
+        return try {
+            getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: 0
+        } catch (_: Exception) {
+            0
+        }
     }
 
     private fun windowsRefusal(): WindowPolicy.Refusal? {

@@ -17,7 +17,8 @@ enum class ApprovalOutcome(val reason: String?) {
     APPROVED(null),
     DENIED("approval_denied"),
     TIMEOUT("approval_timeout"),
-    CANCELLED("approval_cancelled")
+    CANCELLED("approval_cancelled"),
+    WINDOW_CHANGED("window_changed")
 }
 
 sealed interface Submit {
@@ -85,9 +86,15 @@ class ApprovalQueue(
     }
 
     /** Pause, Revoke All or service shutdown: every waiting request ends as cancelled. */
-    fun cancelAll(): Int = synchronized(lock) {
+    fun cancelAll(): Int = cancelWith(ApprovalOutcome.CANCELLED)
+
+    /** Foreground package change or rotation: every waiting request fails closed as window_changed. */
+    fun cancelForWindowChange(): Int = cancelWith(ApprovalOutcome.WINDOW_CHANGED)
+
+    private fun cancelWith(outcome: ApprovalOutcome): Int = synchronized(lock) {
+        require(outcome != ApprovalOutcome.APPROVED)
         var n = 0
-        for (e in entries.values) if (e.outcome == null) { e.outcome = ApprovalOutcome.CANCELLED; n++ }
+        for (e in entries.values) if (e.outcome == null) { e.outcome = outcome; n++ }
         lock.notifyAll()
         n
     }

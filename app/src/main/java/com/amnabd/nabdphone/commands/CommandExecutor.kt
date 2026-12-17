@@ -148,10 +148,36 @@ class CommandExecutor(
                     snap.nodes.filter { it.visible && it.enabled && it.scrollable }
                         .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
                 }
-                driver.scroll(node, step.direction!!)
+                val (now, err) = verifySameWindow(snap, map)
+                if (err != null) return err
+                val fresh = if (node != null) {
+                    val candidate = now!!.byRef(node.ref)
+                    if (candidate == null || candidate.hash != node.hash) return "window_changed"
+                    candidate
+                } else {
+                    val candidate = now!!.nodes.filter { it.visible && it.enabled && it.scrollable }
+                        .maxByOrNull { (it.right - it.left).toLong() * (it.bottom - it.top) }
+                    if (candidate != null) return "window_changed"
+                    null
+                }
+                driver.scroll(fresh, step.direction!!)
             }
             else -> "invalid_step"
         }
+    }
+
+    /**
+     * Re-snapshots immediately before executing a step and verifies the window revision,
+     * orientation/rotation, dimensions, layout direction, foreground package, and screen identity
+     * match [snap] (fail-closed).
+     */
+    private fun verifySameWindow(snap: ScreenSnapshot, map: CommandMap, checkRtlForMap: Boolean = false): Pair<ScreenSnapshot?, String?> {
+        val now = driver.snapshot() ?: return null to "unknown_foreground"
+        if (now.packageName != map.packageName) return null to "unexpected_app"
+        if (checkRtlForMap && now.rtl != map.layoutRtl) return null to "layout_direction_mismatch"
+        if (!snap.sameWindowState(now)) return null to "window_changed"
+        if (identify(map, now) != identify(map, snap)) return null to "window_changed"
+        return now to null
     }
 
     private fun relativeTap(map: CommandMap, el: MapElement, snap: ScreenSnapshot, opId: String): String? {
@@ -163,18 +189,15 @@ class CommandExecutor(
         val under = snap.nodes.filter { it.visible && it.enabled && it.clickable && it.left <= x && x <= it.right && it.top <= y && y <= it.bottom }
             .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
         val risk = ElementRisk.classifyCommandElement(el) ?: under?.let { ElementRisk.classifyNode(snap, it) }
-        if (risk == null && under != null) {
-            return driver.clickAt((rc.first * snap.widthPx).toInt(), (rc.second * snap.heightPx).toInt())
+        if (risk != null || under == null) {
+            val summary = if (risk != null) summaryFor(risk, "خطوة نقر في أمر $opId")
+                else "خطر عالٍ: هدف النقر غير معروف — خطوة نقر في أمر $opId"
+            approve(summary)?.let { return it }
+            policy()?.let { return it }
         }
-        val summary = if (risk != null) summaryFor(risk, "خطوة نقر في أمر $opId")
-            else "خطر عالٍ: هدف النقر غير معروف — خطوة نقر في أمر $opId"
-        approve(summary)?.let { return it }
-        policy()?.let { return it }
-        val now = driver.snapshot() ?: return "unknown_foreground"
-        if (now.packageName != map.packageName) return "unexpected_app"
-        if (now.rtl != map.layoutRtl) return "layout_direction_mismatch"
-        if (identify(map, now) != identify(map, snap)) return "window_changed"
-        val xNow = rc.first * now.widthPx
+        val (now, err) = verifySameWindow(snap, map, checkRtlForMap = true)
+        if (err != null) return err
+        val xNow = rc.first * now!!.widthPx
         val yNow = rc.second * now.heightPx
         val underNow = now.nodes.filter { it.visible && it.enabled && it.clickable && it.left <= xNow && xNow <= it.right && it.top <= yNow && yNow <= it.bottom }
             .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
@@ -194,26 +217,21 @@ class CommandExecutor(
 
     /**
      * TAP step: a high-risk target asks the person (even for a NAV command, even though the operation
-     * already had its one pre-run approval), then the run re-verifies the same ref/hash/risk and acts
-     * on the fresh node. Returns the reason to stop, or null to proceed.
+     * already had its one pre-run approval), then re-snapshots and verifies the same revision/window,
+     * ref/hash, and risk immediately before acting. Returns the reason to stop, or null to proceed.
      */
     private fun tapStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap): String? {
-        val risk = ElementRisk.classifyNode(snap, node) ?: return driver.click(node)
-        val denial = approve(summaryFor(risk, "خطوة نقر في أمر $opId")) ?: return afterApprovalTap(node, snap, map)
-        return denial
-    }
-
-    /** Re-checks the policy, the fresh snapshot/screen, then ref/hash/risk, then clicks the fresh node. */
-    private fun afterApprovalTap(node: UiNode, snap: ScreenSnapshot, map: CommandMap): String? {
-        policy()?.let { return it }
-        val now = driver.snapshot() ?: return "unknown_foreground"
-        if (now.packageName != map.packageName) return "unexpected_app"
-        if (identify(map, now) != identify(map, snap)) return "window_changed"
-        val fresh = now.byRef(node.ref)
+        val risk = ElementRisk.classifyNode(snap, node)
+        if (risk != null) {
+            approve(summaryFor(risk, "خطوة نقر في أمر $opId"))?.let { return it }
+            policy()?.let { return it }
+        }
+        val (now, err) = verifySameWindow(snap, map)
+        if (err != null) return err
+        val fresh = now!!.byRef(node.ref)
         if (fresh == null || fresh.hash != node.hash) return "window_changed"
-        val before = ElementRisk.classifyNode(snap, node) ?: return driver.click(fresh)
         val after = ElementRisk.classifyNode(now, fresh)
-        if (after?.category != before.category) return "window_changed"
+        if (after?.category != risk?.category) return "window_changed"
         return driver.click(fresh)
     }
 
@@ -223,9 +241,19 @@ class CommandExecutor(
      * chat alias in the map still requires approval when the field node itself has no text.
      */
     private fun typeStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap, el: MapElement, value: String): String? {
-        val risk = submitRisk(node, el, value) ?: return driver.setText(node, value)
-        val denial = approve(summaryFor(risk, "كتابة وإرسال في أمر $opId")) ?: return afterApprovalType(node, snap, map, el, value)
-        return denial
+        val risk = submitRisk(node, el, value)
+        if (risk != null) {
+            approve(summaryFor(risk, "كتابة وإرسال في أمر $opId"))?.let { return it }
+            policy()?.let { return it }
+        }
+        val (now, err) = verifySameWindow(snap, map)
+        if (err != null) return err
+        val fresh = now!!.byRef(node.ref)
+        if (fresh == null || fresh.hash != node.hash) return "window_changed"
+        if (fresh.password || fresh.sensitive) return "password_field_refused"
+        val after = submitRisk(fresh, el, value)
+        if (after?.category != risk?.category) return "window_changed"
+        return driver.setText(fresh, value)
     }
 
     /** The risk for typing [value] in [el]: a chat-like field on the node OR on the map element. */
@@ -234,21 +262,6 @@ class CommandExecutor(
         val chat = ElementRisk.isChatLikeField(ElementRisk.Labels.of(node)) ||
             ElementRisk.isChatLikeField(ElementRisk.Labels(text = (listOf(el.id) + el.aliases).joinToString(" "), resourceId = el.resourceId))
         return if (chat) ElementRisk.Risk(ElementRisk.Category.SEND, "إرسال رسالة متعددة الأسطر") else null
-    }
-
-    /** Re-checks the policy, the fresh snapshot/screen, then ref/hash/sensitive/type risk, then types. */
-    private fun afterApprovalType(node: UiNode, snap: ScreenSnapshot, map: CommandMap, el: MapElement, value: String): String? {
-        policy()?.let { return it }
-        val now = driver.snapshot() ?: return "unknown_foreground"
-        if (now.packageName != map.packageName) return "unexpected_app"
-        if (identify(map, now) != identify(map, snap)) return "window_changed"
-        val fresh = now.byRef(node.ref)
-        if (fresh == null || fresh.hash != node.hash) return "window_changed"
-        if (fresh.password || fresh.sensitive) return "password_field_refused"
-        val before = submitRisk(node, el, value) ?: return "window_changed"
-        val after = submitRisk(fresh, el, value) ?: return "window_changed"
-        if (after.category != before.category) return "window_changed"
-        return driver.setText(fresh, value)
     }
 
     private sealed interface Resolved {

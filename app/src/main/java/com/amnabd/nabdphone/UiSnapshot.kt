@@ -32,9 +32,27 @@ data class ScreenSnapshot(
     val widthPx: Int,
     val heightPx: Int,
     /** True when the screen is laid out right to left (Arabic and similar locales). */
-    val rtl: Boolean
+    val rtl: Boolean,
+    val revision: Long = 0L,
+    val windowId: Int? = null,
+    val orientation: Int = 0,
+    val rotation: Int = 0
 ) {
     fun byRef(ref: Int): UiNode? = nodes.getOrNull(ref)?.takeIf { it.ref == ref }
+
+    /**
+     * True when [other] has the same window revision, foreground package, window identity,
+     * orientation/rotation, display dimensions, and layout direction as this snapshot.
+     */
+    fun sameWindowState(other: ScreenSnapshot): Boolean =
+        revision == other.revision &&
+            packageName == other.packageName &&
+            windowId == other.windowId &&
+            orientation == other.orientation &&
+            rotation == other.rotation &&
+            widthPx == other.widthPx &&
+            heightPx == other.heightPx &&
+            rtl == other.rtl
 }
 
 /** Identity of a node inside one tree walk: the preorder index plus a short hash that detects a changed screen. */

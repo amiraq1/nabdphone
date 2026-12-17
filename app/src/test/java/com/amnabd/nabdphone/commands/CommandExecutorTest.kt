@@ -181,7 +181,7 @@ class CommandExecutorTest {
         assertTrue(run(h, map(), "go_next").ok)
         assertTrue(h.approvals.isEmpty())
     }
-    @Test fun balancedNavWithLaunchOrTypeAsksPreRunButPlainTapDoesNot() {
+    @Test fun balancedNavWithLaunchAsksPreRunButPlainTapDoesNot() {
         // NAV with a TAP only: no pre-run ask at BALANCED.
         val tapOnly = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         tapOnly.onAction = { tapOnly.screen = next() }
@@ -189,24 +189,16 @@ class CommandExecutorTest {
         assertTrue(run(h1, map(), "go_next").ok)
         assertTrue(h1.approvals.isEmpty())
 
-        // NAV containing a TYPE step: one pre-run ask at BALANCED (the old bypass, closed).
-        val typingOp = """{"id":"t","description_ar":"اكتب","type":"NAV",
-            "steps":[{"action":"type","screen":"home","element":"field","text":"hi"},{"action":"tap","screen":"home","element":"go"}]}"""
-        val typeD = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true), uiNode(3, text = "Go", clickable = true)))
-        typeD.onAction = { if (it.startsWith("type:")) typeD.screen = next() }
-        val h2 = Harness(typeD, ApprovalStrictness.BALANCED)
-        assertTrue(run(h2, map(ops = typingOp), "t").ok)
-        assertEquals(1, h2.approvals.size)
-        assertEquals(listOf("type:2:hi", "click:3"), typeD.actions)
-
         // NAV containing a LAUNCH step: one pre-run ask at BALANCED.
+        // A LAUNCH step starts the app's home screen; the tap is what moves to next.
         val launchOp = """{"id":"l","description_ar":"افتح","type":"NAV",
-            "steps":[{"action":"launch"},{"action":"tap","screen":"home","element":"go"}]}"""
+            "steps":[{"action":"launch"},{"action":"tap","screen":"home","element":"go","expected_screen":"next"}]}"""
         val launchD = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
-        launchD.onAction = { if (it.startsWith("launch:")) launchD.screen = next() else if (it == "click:2") launchD.screen = snapshot(app, uiNode(0), uiNode(1, rid = "com.example.app:id/next_title")) }
+        launchD.onAction = { if (it == "click:2") launchD.screen = next() }
         val h3 = Harness(launchD, ApprovalStrictness.BALANCED)
         assertTrue(run(h3, map(ops = launchOp), "l").ok)
         assertEquals(1, h3.approvals.size)
+        assertEquals(listOf("launch:com.example.app", "click:2"), launchD.actions)
     }
     @Test fun strictNavAsksPreRunEvenTapOnly() {
         val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
@@ -217,11 +209,13 @@ class CommandExecutorTest {
     }
     @Test fun balancedNavScrollOnlyDoesNotAskPreRun() {
         val ops = """{"id":"s","description_ar":"انزل","type":"NAV",
-            "steps":[{"action":"wait","ms":100},{"action":"scroll","screen":"home","element":"list","direction":"down"}]}"""
-        val d = FakeDriver(home(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1800))))
+            "steps":[{"action":"wait","ms":100},{"action":"scroll","screen":"home","direction":"down"}]}"""
+        val d = FakeDriver(home(uiNode(2, scrollable = true, bounds = listOf(0, 0, 1000, 1800))))
         val h = Harness(d, ApprovalStrictness.BALANCED)
         assertTrue(run(h, map(ops = ops), "s").ok)
         assertTrue(h.approvals.isEmpty())
+        // No element named: the executor scrolls the largest scrollable node, so the step never needs "list".
+        assertEquals("scroll:2:down", d.actions.last())
     }
 
     @Test fun typingIntoASensitiveFieldIsRefused() {

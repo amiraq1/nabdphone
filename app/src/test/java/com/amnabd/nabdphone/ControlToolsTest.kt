@@ -172,24 +172,29 @@ class ControlToolsTest {
         assertEquals(0, asked)
     }
     @Test fun balancedAsksForOpenAppAndTypeButNotOrdinaryClickScrollOrWait() {
+        // ControlTools reads env.driver for every tool, so each driver gets its own env; the
+        // counter and strictness stay shared so the two levels see one running total.
         val go = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
         val scroll = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 100, 100))))
         val waits = FakeDriver(screen())
         val field = FakeDriver(screen(uiNode(1, rid = "id/f", editable = true)))
         var asked = 0
-        val on = controlEnv(go, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.BALANCED)
-        run("phone_open_app", """{"package_name":"com.example.a"}""", go, on)
-        run("phone_type", """{"resource_id":"id/f","value":"x"}""", field, on)
-        run("phone_click", """{"text":"Go"}""", go, on)
-        run("phone_scroll", """{"direction":"down"}""", scroll, on)
-        run("phone_wait", """{"ms":100}""", waits, on)
+        fun env(driver: FakeDriver, level: ApprovalStrictness) = controlEnv(
+            driver,
+            approve = { _, _, _ -> asked++; null },
+            strictness = level
+        )
+        run("phone_open_app", """{"package_name":"com.example.a"}""", go, env(go, ApprovalStrictness.BALANCED))
+        run("phone_type", """{"resource_id":"id/f","value":"x"}""", field, env(field, ApprovalStrictness.BALANCED))
+        run("phone_click", """{"text":"Go"}""", go, env(go, ApprovalStrictness.BALANCED))
+        run("phone_scroll", """{"direction":"down"}""", scroll, env(scroll, ApprovalStrictness.BALANCED))
+        run("phone_wait", """{"ms":100}""", waits, env(waits, ApprovalStrictness.BALANCED))
         assertEquals(2, asked) // open_app + type only
-        // STRICT adds the harmless tools.
-        val strict = controlEnv(go, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.STRICT)
-        run("phone_click", """{"text":"Go"}""", go, strict)
-        run("phone_scroll", """{"direction":"down"}""", scroll, strict)
-        run("phone_wait", """{"ms":100}""", waits, strict)
-        run("phone_global_action", """{"action":"back"}""", go, strict)
+        // STRICT adds the harmless tools, on their own drivers too.
+        run("phone_click", """{"text":"Go"}""", go, env(go, ApprovalStrictness.STRICT))
+        run("phone_scroll", """{"direction":"down"}""", scroll, env(scroll, ApprovalStrictness.STRICT))
+        run("phone_wait", """{"ms":100}""", waits, env(waits, ApprovalStrictness.STRICT))
+        run("phone_global_action", """{"action":"back"}""", go, env(go, ApprovalStrictness.STRICT))
         assertEquals(6, asked)
     }
     @Test fun aClickIsRefusedIfTheScreenChangedWhileWaitingForApproval() {

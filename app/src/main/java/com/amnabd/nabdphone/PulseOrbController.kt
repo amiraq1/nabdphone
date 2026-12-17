@@ -99,6 +99,7 @@ internal class PulseOrbController(
         }
 
         override fun onOrbBodyLongPress() {
+            if (SystemClock.uptimeMillis() < touchGuardUntilMs) return
             openApp()
         }
 
@@ -211,7 +212,8 @@ internal class PulseOrbController(
         revoked = false
         val now = SystemClock.uptimeMillis()
         // A control action dispatches its gesture right after this call: ignore capsule touches for a
-        // short window so an injected tap near the top of the screen can never press Pause/Approve.
+        // short window so an injected tap near the top of the screen can never press Pause, Approve or
+        // Deny (or trigger a long-press open).
         touchGuardUntilMs = now + TOUCH_GUARD_MS
         val reason = PulseOrbStateMachine.hideReason(safetyConditions())
         if (reason != null) {
@@ -539,17 +541,34 @@ internal class PulseOrbController(
     }
 
     private fun decidePending(approve: Boolean) {
-        val req = pendingRequest ?: safePending()
-        if (req != null) {
+        // Never decide from a cached request: re-read the queue now so a request that was never
+        // displayed (safePending fallback) or a stale cache cannot be approved/denied.
+        val displayedId = if (visual == OrbVisualState.APPROVAL) pendingRequest?.requestId else null
+        val current = safePending()
+        val allowed = orbApprovalDecisionAllowed(
+            displayedId,
+            current?.requestId,
+            current?.expiresAtMs,
+            System.currentTimeMillis(),
+            SystemClock.uptimeMillis(),
+            touchGuardUntilMs
+        )
+        if (!allowed || current == null) {
+            // Refuse, then re-sync: nothing is decided and no notification is cancelled.
+            evaluate()
+            return
+        }
+        var decided = false
+        try {
+            decided = ApprovalGate.queue.decide(current.requestId, approve)
+        } catch (_: Exception) {
+            decided = false
+        }
+        if (decided) {
             try {
-                ApprovalGate.queue.decide(req.requestId, approve)
+                ApprovalGate.cancelNotification(service, current.requestId)
             } catch (_: Exception) {
-                // ignore
-            }
-            try {
-                ApprovalGate.cancelNotification(service, req.requestId)
-            } catch (_: Exception) {
-                // ignore
+                // ignore: the decision itself already landed
             }
         }
         expansion = OrbExpansion(false, SystemClock.uptimeMillis())

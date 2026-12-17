@@ -410,4 +410,14 @@ class ControlToolsTest {
         assertEquals(1, asked)
         assertEquals(listOf("click:1"), d.actions)
     }
+
+    @Test fun nonNodeActionsRequireDecisionSnapshot() {
+        val d = FakeDriver(null)
+        assertEquals("unknown_foreground", reason(run("phone_global_action", """{"action":"back"}""", d)))
+        assertEquals("unknown_foreground", reason(run("phone_open_app", """{"package_name":"com.example.other"}""", d)))
+        assertEquals("unknown_foreground", reason(run("phone_open_url", """{"url":"https://example.com"}""", d)))
+        assertEquals("unknown_foreground", reason(run("phone_wait", """{"ms":200}""", d)))
+        assertTrue(d.actions.isEmpty())
+        assertEquals(0L, d.now)
+    }
 }

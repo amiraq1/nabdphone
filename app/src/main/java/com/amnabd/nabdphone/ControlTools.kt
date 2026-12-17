@@ -261,19 +261,16 @@ object ControlTools {
         return ok("phone_scroll", JSONObject().put("direction", dir.name.lowercase()))
     }
 
-    // globalAction, openApp, openUrl, and wait do not select or classify a UI node, so a null
-    // pre-gate snapshot is allowed; when a decision snapshot exists, they bind to it so a window
-    // or rotation change during approval (or before acting) still fails closed with window_changed.
+    // Every control action (including globalAction, openApp, openUrl, and wait) requires a known
+    // decision snapshot and verifies the window state did not change before acting (fail-closed).
     private fun globalAction(a: JSONObject, env: ControlEnv): ToolOutcome {
         val action = str(a, "action")?.lowercase()
         // lock_screen, power_dialog and notifications are deliberately not on the list.
         if (action == null || action !in ALLOWED_GLOBAL_ACTIONS) return refuse("action_not_allowed")
-        val snap = env.driver.snapshot()
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         gate("phone_global_action", env, "-", action)?.let { return refuse(it.reason, it.detail) }
-        if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
-            if (errOutcome != null) return errOutcome
-        }
+        val (_, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
         env.driver.globalAction(action)?.let { return refuse(it) }
         return ok("phone_global_action", JSONObject().put("action", action))
     }
@@ -281,12 +278,10 @@ object ControlTools {
     private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
         val pkg = str(a, "package_name") ?: str(a, "package")
         ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow)?.let { return refuse(it) }
-        val snap = env.driver.snapshot()
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
-        if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
-            if (errOutcome != null) return errOutcome
-        }
+        val (_, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
         env.driver.launchApp(pkg)?.let { return refuse(it) }
         return ok("phone_open_app", JSONObject().put("package", pkg))
     }
@@ -296,13 +291,11 @@ object ControlTools {
             is SafeUrlPolicy.Result.Denied -> return refuse(r.reason)
             is SafeUrlPolicy.Result.Allowed -> r.url
         }
-        val snap = env.driver.snapshot()
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         // Always asks the person, with the full URL on the card.
         gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it.reason, it.detail) }
-        if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
-            if (errOutcome != null) return errOutcome
-        }
+        val (_, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
         env.driver.openUrl(url)?.let { return refuse(it) }
         return ok("phone_open_url")
     }
@@ -310,12 +303,10 @@ object ControlTools {
     private fun wait(a: JSONObject, env: ControlEnv): ToolOutcome {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
-        val snap = env.driver.snapshot()
+        val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it.reason, it.detail) }
-        if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
-            if (errOutcome != null) return errOutcome
-        }
+        val (_, errOutcome) = resnapshotUnchanged(snap, env)
+        if (errOutcome != null) return errOutcome
         env.driver.sleep(ms.toLong())
         return ok("phone_wait", JSONObject().put("ms", ms))
     }

@@ -164,4 +164,7 @@
     <string name="onboarding_start">ابدأ الإعداد</string>
     <string name="onboarding_back">السابق</string>
     <string name="onboarding_skip">تخطي الآن</string>
+    <string name="onboarding_bubble_1">أتحكم بهاتفك بإذنك فقط</string>
+    <string name="onboarding_bubble_2">كل فعل حساس يحتاج موافقتك</string>
+    <string name="onboarding_bubble_3">تطبيقاتك الحساسة محمية دائماً</string>
 </resources>

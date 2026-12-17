@@ -7,7 +7,7 @@ import org.json.JSONObject
 object ToolsDispatcher {
     val READ_TOOLS = listOf(
         "phone_status", "phone_get_tree", "phone_screenshot", "phone_list_apps",
-        "phone_list_commands", "phone_get_notifications"
+        "phone_list_commands", "phone_get_notifications", "phone_preview_command"
     )
 
     /** Tools that act on the phone. They need phone:control, the in-app control switch, and pass ControlPolicy. */
@@ -169,6 +169,14 @@ object ToolsDispatcher {
         Triple(
             "phone_run_command",
             "Run a registered command from phone_list_commands. ACT commands need the person to approve on the phone. Stops at the first step that fails verification.",
+            objectSchema(
+                JSONObject().put("package_name", str()).put("id", str())
+                    .put("params", JSONObject().put("type", "object").put("additionalProperties", JSONObject().put("type", "string").put("maxLength", 200)))
+            ).put("required", JSONArray().put("package_name").put("id"))
+        ),
+        Triple(
+            "phone_preview_command",
+            "Dry run a registered command without executing anything: returns per-step states, bounds and risk, needs only phone:read, and never grants approval.",
             objectSchema(
                 JSONObject().put("package_name", str()).put("id", str())
                     .put("params", JSONObject().put("type", "object").put("additionalProperties", JSONObject().put("type", "string").put("maxLength", 200)))

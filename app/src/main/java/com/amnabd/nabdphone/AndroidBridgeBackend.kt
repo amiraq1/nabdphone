@@ -4,7 +4,9 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import com.amnabd.nabdphone.commands.CommandExecutor
+import com.amnabd.nabdphone.commands.CommandPreview
 import com.amnabd.nabdphone.commands.CommandStore
+import com.amnabd.nabdphone.commands.PreviewDriver
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
@@ -160,6 +162,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         "phone_reply_notification" -> replyNotification(arguments, call)
         "phone_list_commands" -> listCommands()
         "phone_get_notifications" -> getNotifications()
+        "phone_preview_command" -> previewCommand(arguments, call)
         else -> callTool(name, arguments)
     }
 
@@ -230,6 +233,37 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         r.stoppedAtStep?.let { body.put("stopped_at_step", it) }
         // The log line carries the command, its type, the step count and the result, never parameters.
         return ToolOutcome(!r.ok, body.toString(), r.logResult())
+    }
+
+    /**
+     * Dry run of a registered command: evaluates it against the current screen but never executes it.
+     * Read-only: the control switch does not gate it, only the pause does. The orb shows READING via
+     * notifyOrbRead (never the control indicator/driver). Refusals are fail-closed.
+     */
+    private fun previewCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
+        if (Scope.READ !in call.scopes) return ControlTools.refuse("insufficient_scope")
+        if (isPaused()) return ControlTools.refuse("paused")
+        val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
+        // Exact argument shape and param parsing as runCommand: non-string values are invalid_params.
+        val pkg = arguments?.optString("package_name", "").orEmpty()
+        val id = arguments?.optString("id", "").orEmpty()
+        val params = HashMap<String, String>()
+        val given = arguments?.optJSONObject("params")
+        if (given != null) for (k in given.keys()) params[k] = given.opt(k) as? String ?: return ControlTools.refuse("invalid_params")
+        val map = CommandStore.maps(appCtx).firstOrNull { it.packageName == pkg } ?: return ControlTools.refuse("unknown_command")
+        // Preview-only adapter: reads the tree and the installed version through the same internal driver,
+        // but never calls an action and never builds a control driver with the orb/indicator, so the
+        // preview cannot act and does not touch control state.
+        val driver = object : PreviewDriver {
+            private val control = AndroidControlDriver(service)
+            override fun snapshot() = control.snapshot()
+            override fun installedVersionCode(packageName: String) = control.installedVersionCode(packageName)
+        }
+        val result = CommandPreview(
+            driver, Prefs.extraSensitive(appCtx), Prefs.guardOn(appCtx), isPaused(), OneTaskAllow.get(appCtx)
+        ).preview(map, id, params)
+        try { service.notifyOrbRead("phone_preview_command") } catch (_: Exception) {}
+        return ToolOutcome(!result.ok, result.toJson().toString(), result.logResult())
     }
 
     private fun getNotifications(): ToolOutcome {

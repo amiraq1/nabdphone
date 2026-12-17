@@ -17,7 +17,7 @@ data class OrbVisualInputs(
 )
 
 /** Tools that put the character in READING mode (hands on the laptop, soft pulse). */
-val ORB_READING_TOOLS: Set<String> = setOf("phone_get_tree", "phone_get_notifications")
+val ORB_READING_TOOLS: Set<String> = setOf("phone_get_tree", "phone_get_notifications", "phone_preview_command")
 
 fun isOrbReadingTool(tool: String?): Boolean =
     tool?.trim()?.lowercase(Locale.ROOT) in ORB_READING_TOOLS

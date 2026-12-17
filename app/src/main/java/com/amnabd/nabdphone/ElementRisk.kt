@@ -203,16 +203,19 @@ object ElementRisk {
     // ---------------------------------------------------------------- normalisation
 
     /**
-     * Splits the original case on camelCase/humps first ("sendButton" -> "send Button"),
-     * then normalises each piece (lowercase, diacritics, ta-marbuta, ...) and joins the pieces.
-     * Lowercasing first would hide the hump, so the order matters.
+     * Splits on camelCase/humps on the ORIGINAL case first ("sendButton" -> "send Button"),
+     * normalises the joined string (lowercase, diacritics/tatweel/hamza/ta-marbuta folds, so
+     * "أِرْسَل" -> "ارسال") and only then splits on punctuation. Lowercasing first would hide
+     * the hump, and punctuation splitting before diacritic stripping would fragment Arabic
+     * words with diacritics into single letters.
      */
     fun normalize(s: String): String {
         val split = s.replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
             .replace(Regex("([A-Za-z])([0-9])"), "$1 $2")
             .replace(Regex("([0-9])([A-Za-z])"), "$1 $2")
-        val pieces = punctuationSeparators.split(split).filter { it.isNotEmpty() }
-        return pieces.joinToString(" ") { normaliseWord(it) }
+        return normaliseWord(split).split(punctuationSeparators)
+            .filter { it.isNotEmpty() }
+            .joinToString(" ")
     }
 
     /** Lowercases and strips the Arabic diacritics/tatweel/hamza/ta-marbuta variants, no splitting. */

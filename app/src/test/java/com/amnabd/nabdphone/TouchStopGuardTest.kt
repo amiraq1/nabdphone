@@ -210,17 +210,22 @@ class TouchStopGuardTest {
         val req = (queue.submit("c", "phone_click", app, "send") as Submit.Queued).request
 
         // User touches outside the Approve/Deny buttons -> card is still pending after grace window -> cancelled as user_touch.
-        guard.onPendingApprovalTouchTimedOut { queue.hasPending() }
+        guard.onPendingApprovalTouchTimedOut { queue.isPending(req.requestId) }
         assertFalse(queue.hasPending())
         assertEquals(ApprovalOutcome.USER_TOUCH, queue.await(req.requestId))
         assertTrue(guard.isHalted())
 
-        // Contrast: when an explicit Approve button resolved the card, the grace check does NOT halt.
+        // Contrast: when req1 is resolved by an explicit Approve button and req2 is submitted before the
+        // timer fires, binding the timer to req1.requestId does NOT cancel req2 or halt control.
         guard.resume()
-        val req2 = (queue.submit("c", "phone_click", app, "send") as Submit.Queued).request
-        assertTrue(queue.decide(req2.requestId, true))
-        guard.onPendingApprovalTouchTimedOut { queue.hasPending() }
+        val req1 = (queue.submit("c", "phone_click", app, "send1") as Submit.Queued).request
+        assertTrue(queue.decide(req1.requestId, true))
+        val req2 = (queue.submit("c", "phone_click", app, "send2") as Submit.Queued).request
+        guard.onPendingApprovalTouchTimedOut { queue.isPending(req1.requestId) }
         assertFalse(guard.isHalted())
-        assertEquals(ApprovalOutcome.APPROVED, queue.await(req2.requestId))
+        assertTrue(queue.isPending(req2.requestId))
+        assertEquals(ApprovalOutcome.APPROVED, queue.await(req1.requestId))
+        assertEquals(1, queue.cancelAll())
+        assertEquals(ApprovalOutcome.CANCELLED, queue.await(req2.requestId))
     }
 }

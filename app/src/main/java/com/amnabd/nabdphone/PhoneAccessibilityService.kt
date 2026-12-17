@@ -274,19 +274,19 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
-        if (ApprovalGate.queue.hasPending()) {
+        val pendingId = ApprovalGate.queue.pending().firstOrNull()?.requestId
+        if (pendingId != null) {
             // If the user taps Approve/Deny on the heads-up notification or MainActivity dialog,
-            // ApprovalReceiver/MainActivity resolves the pending request within a few milliseconds.
-            // If the request is still pending after 150ms (even if MainActivity is open), the user
-            // touched elsewhere without pressing an explicit button: cancel as user_touch.
+            // ApprovalReceiver/MainActivity resolves this specific request within a few milliseconds.
+            // Bind the timer to [pendingId] so resolving it and creating a new request never cancels the new one.
             mainHandler.postDelayed({
-                touchGuard.onPendingApprovalTouchTimedOut { ApprovalGate.queue.hasPending() }
+                touchGuard.onPendingApprovalTouchTimedOut { ApprovalGate.queue.isPending(pendingId) }
             }, 150L)
             return
         }
-        // Real hardware touchscreen events have deviceId > 0 and are never treated as synthetic.
-        // Only a single virtual/injected event (deviceId <= 0) during an active dispatchGesture is ignored.
-        if (gestureDispatchActive && !syntheticTouchMatched && deviceId <= 0) {
+        // Per Android docs, deviceId == 0 indicates an event not from a physical input device;
+        // all other deviceId values are arbitrary and must never be treated as synthetic.
+        if (gestureDispatchActive && !syntheticTouchMatched && deviceId == 0) {
             syntheticTouchMatched = true
             return
         }
@@ -308,6 +308,8 @@ class PhoneAccessibilityService : AccessibilityService() {
                     latch.countDown()
                 }
                 override fun onCancelled(g: android.accessibilityservice.GestureDescription?) {
+                    // Android cancels an in-flight gesture on user touch, another gesture, or another
+                    // accessibility service. Halt precautionarily without assuming it is definitive proof of user touch.
                     if (gestureDispatchActive && !ApprovalGate.queue.hasPending()) {
                         touchGuard.onRealUserTouch()
                     }

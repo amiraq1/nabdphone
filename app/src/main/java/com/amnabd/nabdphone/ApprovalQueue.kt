@@ -70,6 +70,12 @@ class ApprovalQueue(
         entries.values.any { it.outcome == null }
     }
 
+    /** True while the specific [requestId] is still undecided and unexpired. */
+    fun isPending(requestId: String): Boolean = synchronized(lock) {
+        expireDue()
+        entries[requestId]?.outcome == null
+    }
+
     /** Pending (undecided, unexpired) requests, oldest first. */
     fun pending(): List<ApprovalRequest> = synchronized(lock) {
         expireDue()

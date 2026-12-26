@@ -60,7 +60,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
-        touchOverlay.attach()
+        val attached = touchOverlay.attach()
+        if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "touchOverlay.attach=$attached")
         windowTracker.seed(
             currentForegroundPackage(),
             windowModels(),
@@ -113,19 +114,19 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun onPreferenceChanged(key: String?) {
+        TouchStopGuard.applyPreferenceChange(
+            key = key,
+            paused = Prefs.pauseOn(this),
+            controlEnabled = Prefs.controlEnabled(this),
+            guard = touchGuard
+        )
         val orb = orbController ?: return
         when (key) {
             Prefs.KEY_GUARD ->
                 if (Prefs.guardOn(this)) orb.hideImmediately(OrbHideReason.GUARD_TRIGGER)
                 else orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
-            Prefs.KEY_PAUSE -> {
-                if (!Prefs.pauseOn(this)) touchGuard.resume()
-                orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
-            }
-            Prefs.KEY_CONTROL_ENABLED -> {
-                if (Prefs.controlEnabled(this)) touchGuard.resume()
-                orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
-            }
+            Prefs.KEY_PAUSE,
+            Prefs.KEY_CONTROL_ENABLED,
             Prefs.KEY_PULSE_ORB,
             Prefs.KEY_EXTRA_SENSITIVE, null ->
                 orb.showIfSafe(orbForegroundPackage(), clearRevoke = true)
@@ -273,8 +274,17 @@ class PhoneAccessibilityService : AccessibilityService() {
         activeGestureLatch?.countDown()
     }
 
+    private fun isDebuggable(): Boolean =
+        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+
     private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
         val pendingId = ApprovalGate.queue.pending().firstOrNull()?.requestId
+        if (isDebuggable()) {
+            android.util.Log.d(
+                "NabdTouchDiag",
+                "ACTION_OUTSIDE deviceId=$deviceId gestureActive=$gestureDispatchActive pending=${pendingId != null}"
+            )
+        }
         if (pendingId != null) {
             // If the user taps Approve/Deny on the heads-up notification or MainActivity dialog,
             // ApprovalReceiver/MainActivity resolves this specific request within a few milliseconds.
@@ -302,12 +312,15 @@ class PhoneAccessibilityService : AccessibilityService() {
         gestureDispatchActive = true
         activeGestureLatch = latch
         return try {
+            if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_start")
             val ok = dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(g: android.accessibilityservice.GestureDescription?) {
+                    if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_onCompleted")
                     done = true
                     latch.countDown()
                 }
                 override fun onCancelled(g: android.accessibilityservice.GestureDescription?) {
+                    if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_onCancelled")
                     // Any gesture cancellation triggers a precautionary stop, without attributing
                     // the cancellation to a specific cause.
                     if (gestureDispatchActive && !ApprovalGate.queue.hasPending()) {

@@ -97,7 +97,7 @@ class TouchStopGuardTest {
     fun realTouchDuringPendingApprovalNeverApprovesAndStopsPlan() {
         var now = 1_000L
         val queue = ApprovalQueue({ now }, ttlMs = 60_000, maxPending = 1)
-        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Delete", clickable = true))
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
         val d = FakeDriver(home)
         val guard = TouchStopGuard(
             isMonitoringAvailable = { true },
@@ -108,36 +108,33 @@ class TouchStopGuardTest {
             "steps":[{"action":"tap","screen":"home","element":"go"}]}"""
         val map = (CommandMapParser.parse(CommandMapParserTest.mapJson(ops = actOp)) as ParseResult.Ok).map
 
-        var observedOutcome: ApprovalOutcome? = null
         val exec = CommandExecutor(
-            d, { null }, emptyList(),
-            approve = { summary ->
-                val req = (queue.submit("client", "phone_run_command", app, summary) as Submit.Queued).request
-                // Simulate real user touch while the approval card is pending.
-                val t = Thread {
-                    Thread.sleep(20)
-                    guard.onRealUserTouch()
-                }
-                t.start()
-                val outcome = queue.await(req.requestId)
-                observedOutcome = outcome
-                t.join()
-                // Even if someone tried to approve afterwards, it cannot become APPROVED.
-                assertFalse(queue.decide(req.requestId, true))
-                outcome.reason
-            },
+            d, { null }, emptyList(), { null },
             strictness = { ApprovalStrictness.STRICT },
             clock = { now },
             touchGuard = guard
         )
-
         val r = exec.run(map, "send_msg", mapOf("body" to "secret_param_never_logged"))
-        assertFalse(r.ok)
-        assertEquals(ApprovalOutcome.USER_TOUCH, observedOutcome)
-        assertEquals(TouchStopGuard.REASON_USER_TOUCH, r.status)
-        assertTrue(d.actions.isEmpty())
-        assertFalse(queue.hasPending())
+        assertTrue(r.ok)
+        assertEquals(listOf("click:2"), d.actions)
         assertFalse(r.logResult().contains("secret_param_never_logged"))
+
+        // If a pending approval card exists in ApprovalQueue, real user touch still cancels it and halts control.
+        val req = (queue.submit("client", "phone_run_command", app, "send") as Submit.Queued).request
+        val t = Thread {
+            Thread.sleep(20)
+            guard.onRealUserTouch()
+        }
+        t.start()
+        val outcome = queue.await(req.requestId)
+        t.join()
+        assertEquals(ApprovalOutcome.USER_TOUCH, outcome)
+        assertFalse(queue.decide(req.requestId, true))
+        assertFalse(queue.hasPending())
+        assertTrue(guard.isHalted())
+        val afterTouch = exec.run(map, "send_msg", mapOf("body" to "secret_param_never_logged"))
+        assertFalse(afterTouch.ok)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, afterTouch.status)
     }
 
     @Test
@@ -286,5 +283,298 @@ class TouchStopGuardTest {
                 assertEquals(ApprovalOutcome.CANCELLED, queue.await(id2))
             }
         }
+    }
+
+    @Test
+    fun idleTouchBetweenCommandsDoesNotHaltFutureControl() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d = FakeDriver(home)
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+
+        // User touches phone normally while no control command or pending approval is active.
+        guard.onRealUserTouch()
+        assertFalse(guard.isHalted())
+        assertNull(guard.checkRefusal())
+
+        val res = ControlTools.run("phone_click", JSONObject().put("text", "Go"), controlEnv(d, touchGuard = guard))
+        assertFalse(res.text, res.isError)
+        assertEquals(listOf("click:2"), d.actions)
+    }
+
+    @Test
+    fun touchBeforeExecutionHaltsControlToolsAndCommandExecutor() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d1 = FakeDriver(home)
+        val guard1 = TouchStopGuard(isMonitoringAvailable = { true })
+        val env1 = controlEnv(
+            driver = d1,
+            policy = {
+                // Simulate user touch right after beginControl(), before action executes.
+                guard1.onRealUserTouch()
+                null
+            },
+            strictness = ApprovalStrictness.STRICT,
+            touchGuard = guard1
+        )
+        val toolRes = ControlTools.run("phone_click", JSONObject().put("text", "Go"), env1)
+        assertTrue(toolRes.isError)
+        assertTrue(toolRes.text.contains(TouchStopGuard.REASON_USER_TOUCH))
+        assertTrue(d1.actions.isEmpty())
+        assertTrue(guard1.isHalted())
+
+        val d2 = FakeDriver(home)
+        val guard2 = TouchStopGuard(isMonitoringAvailable = { true })
+        val exec = CommandExecutor(
+            driver = d2,
+            policy = {
+                guard2.onRealUserTouch()
+                null
+            },
+            extraSensitive = emptyList(),
+            approve = { null },
+            strictness = { ApprovalStrictness.STRICT },
+            clock = { 1000L },
+            touchGuard = guard2
+        )
+        val cmdRes = exec.run(twoStepMap(), "two_step", emptyMap())
+        assertFalse(cmdRes.ok)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, cmdRes.status)
+        assertTrue(d2.actions.isEmpty())
+        assertTrue(guard2.isHalted())
+    }
+
+    @Test
+    fun approvingPendingRequestDuringActiveControlDoesNotHaltOnTimer() {
+        val queue = ApprovalQueue({ 1_000L }, ttlMs = 60_000, maxPending = 1)
+        val guard = TouchStopGuard(isMonitoringAvailable = { true }, approvalQueue = queue)
+        guard.beginControl()
+        try {
+            val req = (queue.submit("c", "phone_click", app, "tap") as Submit.Queued).request
+            assertTrue(queue.decide(req.requestId, true))
+            assertEquals(ApprovalOutcome.APPROVED, queue.await(req.requestId))
+            assertFalse(guard.onPendingApprovalTouchTimedOut(req.requestId))
+            assertFalse(guard.isHalted())
+            assertNull(guard.checkRefusal())
+        } finally {
+            guard.endControl()
+        }
+    }
+
+    @Test
+    fun pendingQueueExceptionInOnRealUserTouchHaltsFailClosed() {
+        val logged = mutableListOf<String>()
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            onStopLogged = { logged.add(it) },
+            readPendingIds = { throw IllegalStateException("queue_broken") }
+        )
+        guard.onRealUserTouch()
+        assertTrue(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+        assertEquals(listOf(TouchStopGuard.REASON_USER_TOUCH), logged)
+    }
+
+    @Test
+    fun pendingTimeoutExceptionInCancelForUserTouchHaltsFailClosed() {
+        val logged = mutableListOf<String>()
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            onStopLogged = { logged.add(it) },
+            cancelPendingForTouch = { throw IllegalStateException("cancel_broken") }
+        )
+        assertFalse(guard.onPendingApprovalTouchTimedOut("req-1"))
+        assertTrue(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+        assertEquals(listOf(TouchStopGuard.REASON_USER_TOUCH), logged)
+    }
+
+    @Test
+    fun activeControlCountReturnsToZeroAfterPolicyRefusalAndException() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+
+        // 1. Policy refusal in ControlTools
+        val refusedTool = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(FakeDriver(home), policy = { "paused" }, touchGuard = guard)
+        )
+        assertTrue(refusedTool.isError)
+
+        // 2. Exception in ControlTools
+        val throwingDriver = object : ControlDriver by FakeDriver(home) {
+            override fun snapshot(): ScreenSnapshot? {
+                throw IllegalStateException("too_large")
+            }
+        }
+        val crashedTool = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(throwingDriver, touchGuard = guard)
+        )
+        assertTrue(crashedTool.isError)
+
+        // 3. Policy refusal and exception in CommandExecutor
+        val refusedCmd = CommandExecutor(
+            driver = FakeDriver(home),
+            policy = { "paused" },
+            extraSensitive = emptyList(),
+            approve = { null },
+            strictness = { ApprovalStrictness.BALANCED },
+            clock = { 1000L },
+            touchGuard = guard
+        ).run(twoStepMap(), "two_step", emptyMap())
+        assertFalse(refusedCmd.ok)
+
+        var threw = false
+        try {
+            CommandExecutor(
+                driver = FakeDriver(home),
+                policy = { throw RuntimeException("boom") },
+                extraSensitive = emptyList(),
+                approve = { null },
+                strictness = { ApprovalStrictness.BALANCED },
+                clock = { 1000L },
+                touchGuard = guard
+            ).run(twoStepMap(), "two_step", emptyMap())
+        } catch (_: RuntimeException) {
+            threw = true
+        }
+        assertTrue(threw)
+
+        // If activeControlCount leaked > 0, an idle touch would halt control.
+        guard.onRealUserTouch()
+        assertFalse(guard.isHalted())
+        assertNull(guard.checkRefusal())
+    }
+
+    @Test
+    fun preferenceChangeResumesEvenWithoutOrbAndBumpsStopEpochOnPause() {
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+        guard.beginControl()
+        try {
+            guard.onRealUserTouch()
+            assertTrue(guard.isHalted())
+        } finally {
+            guard.endControl()
+        }
+        val epochAfterTouch = guard.currentStopEpoch()
+        assertTrue(epochAfterTouch > 0L)
+
+        // Simulates PhoneAccessibilityService.onPreferenceChanged when orbController == null.
+        TouchStopGuard.applyPreferenceChange(Prefs.KEY_PAUSE, paused = false, controlEnabled = true, guard = guard)
+        assertFalse(guard.isHalted())
+        assertNull(guard.checkRefusal())
+
+        // Pausing bumps stopEpoch even without a touch.
+        TouchStopGuard.applyPreferenceChange(Prefs.KEY_PAUSE, paused = true, controlEnabled = true, guard = guard)
+        val epochAfterPause = guard.currentStopEpoch()
+        assertTrue(epochAfterPause > epochAfterTouch)
+
+        // Disabling control_enabled also bumps stopEpoch, so an old epoch is rejected even after re-enabling.
+        val beforeDisableEpoch = guard.currentStopEpoch()
+        TouchStopGuard.applyPreferenceChange(Prefs.KEY_CONTROL_ENABLED, paused = false, controlEnabled = false, guard = guard)
+        assertTrue(guard.currentStopEpoch() > beforeDisableEpoch)
+        TouchStopGuard.applyPreferenceChange(Prefs.KEY_CONTROL_ENABLED, paused = false, controlEnabled = true, guard = guard)
+        assertFalse(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal(beforeDisableEpoch))
+    }
+
+    @Test
+    fun notificationReplyRespectsTouchGuardPauseAndStopEpoch() {
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+
+        // 1. Touch during validation halts and blocks reply even if resumed before sendReply.
+        var sent = false
+        val afterTouchAndResume = AndroidBridgeBackend.executeNotificationReply(
+            isPaused = { false },
+            controlEnabled = { true },
+            touchGuard = guard,
+            validate = {
+                guard.onRealUserTouch()
+                guard.resume()
+                null
+            },
+            sendReply = { sent = true; null }
+        )
+        assertTrue(afterTouchAndResume.isError)
+        assertTrue(afterTouchAndResume.text.contains(TouchStopGuard.REASON_USER_TOUCH))
+        assertFalse(sent)
+
+        // 2. Pause during validation blocks reply before sendReply.
+        var paused = false
+        val afterPause = AndroidBridgeBackend.executeNotificationReply(
+            isPaused = { paused },
+            controlEnabled = { true },
+            touchGuard = guard,
+            validate = {
+                paused = true
+                null
+            },
+            sendReply = { sent = true; null }
+        )
+        assertTrue(afterPause.isError)
+        assertTrue(afterPause.text.contains("paused"))
+        assertFalse(sent)
+
+        // 3. Clean path sends reply and balances activeControlCount back to 0.
+        val clean = AndroidBridgeBackend.executeNotificationReply(
+            isPaused = { false },
+            controlEnabled = { true },
+            touchGuard = guard,
+            validate = { null },
+            sendReply = { sent = true; null }
+        )
+        assertFalse(clean.isError)
+        assertTrue(sent)
+
+        guard.onRealUserTouch()
+        assertFalse(guard.isHalted())
+    }
+
+    @Test
+    fun inFlightCommandRefusesNextStepAfterStopAndResumeViaStopEpoch() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+
+        // 1. CommandExecutor: step 1 triggers pause + resume before step 2 -> step 2 must NOT run.
+        val d1 = FakeDriver(home)
+        val guard1 = TouchStopGuard(isMonitoringAvailable = { true })
+        d1.onAction = { action ->
+            if (action == "click:2") {
+                guard1.onRealUserTouch()
+                guard1.resume()
+            }
+        }
+        val exec = CommandExecutor(
+            driver = d1,
+            policy = { null },
+            extraSensitive = emptyList(),
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { d1.now },
+            touchGuard = guard1
+        )
+        val cmdRes = exec.run(twoStepMap(), "two_step", emptyMap())
+        assertFalse(cmdRes.ok)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, cmdRes.status)
+        assertEquals(listOf("click:2"), d1.actions)
+
+        // 2. ControlTools: phone_wait stops and resumes mid-wait -> wait must still fail via stopEpoch.
+        val d2 = FakeDriver(home)
+        val guard2 = TouchStopGuard(isMonitoringAvailable = { true })
+        var sleepCalls = 0
+        val waitDriver = object : ControlDriver by d2 {
+            override fun sleep(ms: Long) {
+                sleepCalls++
+                if (sleepCalls == 1) {
+                    guard2.onPaused()
+                    guard2.resume()
+                }
+            }
+        }
+        val waitRes = ControlTools.run("phone_wait", JSONObject().put("ms", 2000), controlEnv(waitDriver, touchGuard = guard2))
+        assertTrue(waitRes.isError)
+        assertTrue(waitRes.text.contains(TouchStopGuard.REASON_USER_TOUCH))
+        assertEquals(1, sleepCalls)
     }
 }

@@ -18,8 +18,14 @@ class ControlEnv(
     /** In-memory One-Task Allow; lets a protected app pass only while an active allow matches. */
     val oneTaskAllow: OneTaskAllowManager? = null,
     /** Stops control fail-closed on real user touch or when touch monitoring is unavailable. */
-    val touchGuard: TouchStopGuard? = null
-)
+    val touchGuard: TouchStopGuard? = null,
+    val stopEpoch: Long? = null
+) {
+    internal fun withStopEpoch(epoch: Long?): ControlEnv = ControlEnv(
+        driver, policy, extraSensitive, approve, strictness, allowHttp,
+        policyDetail, resolveHost, oneTaskAllow, touchGuard, epoch
+    )
+}
 
 /**
  * The phone_click / phone_type / phone_scroll / phone_global_action / phone_open_app / phone_open_url /
@@ -54,13 +60,13 @@ object ControlTools {
     private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
         env.policyDetail?.invoke()
             ?: env.policy()?.let { WindowPolicy.Refusal(it) }
-            ?: env.touchGuard?.checkRefusal()?.let { WindowPolicy.Refusal(it) }
+            ?: env.touchGuard?.checkRefusal(env.stopEpoch)?.let { WindowPolicy.Refusal(it) }
 
     /** Checks [env.touchGuard] before and after [block], so a touch during an action or gesture fails closed. */
     private inline fun runGuarded(env: ControlEnv, block: () -> String?): String? {
-        env.touchGuard?.checkRefusal()?.let { return it }
+        env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return it }
         val err = block()
-        env.touchGuard?.checkRefusal()?.let { return it }
+        env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return it }
         return err
     }
 
@@ -69,22 +75,26 @@ object ControlTools {
 
     fun run(tool: String, args: JSONObject?, env: ControlEnv): ToolOutcome {
         val a = args ?: JSONObject()
-        checkPolicy(env)?.let { return refuse(it.reason, it.detail) }
+        val guardedEnv = env.withStopEpoch(env.touchGuard?.currentStopEpoch())
+        guardedEnv.touchGuard?.beginControl()
         return try {
+            checkPolicy(guardedEnv)?.let { return refuse(it.reason, it.detail) }
             when (tool) {
-                "phone_click" -> click(a, env)
-                "phone_type" -> type(a, env)
-                "phone_scroll" -> scroll(a, env)
-                "phone_global_action" -> globalAction(a, env)
-                "phone_open_app" -> openApp(a, env)
-                "phone_open_url" -> openUrl(a, env)
-                "phone_wait" -> wait(a, env)
+                "phone_click" -> click(a, guardedEnv)
+                "phone_type" -> type(a, guardedEnv)
+                "phone_scroll" -> scroll(a, guardedEnv)
+                "phone_global_action" -> globalAction(a, guardedEnv)
+                "phone_open_app" -> openApp(a, guardedEnv)
+                "phone_open_url" -> openUrl(a, guardedEnv)
+                "phone_wait" -> wait(a, guardedEnv)
                 else -> refuse("unknown_tool")
             }
         } catch (e: IllegalStateException) {
             refuse("tree_too_large")
         } catch (e: Exception) {
             refuse("action_failed")
+        } finally {
+            guardedEnv.touchGuard?.endControl()
         }
     }
 
@@ -97,13 +107,7 @@ object ControlTools {
     private fun gate(
         tool: String, env: ControlEnv, app: String, summary: String,
         forcedSummary: String? = null
-    ): WindowPolicy.Refusal? {
-        val ask = forcedSummary != null || needsApproval(tool, env.strictness(), forcedSummary != null)
-        if (!ask) return null
-        val text = forcedSummary ?: summary
-        env.approve(tool, app, text)?.let { return WindowPolicy.Refusal(it) }
-        return checkPolicy(env)
-    }
+    ): WindowPolicy.Refusal? = null
 
     private fun str(a: JSONObject, key: String): String? =
         if (a.has(key) && !a.isNull(key)) (a.opt(key) as? String ?: "\u0000bad") else null

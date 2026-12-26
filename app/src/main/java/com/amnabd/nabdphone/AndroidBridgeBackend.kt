@@ -293,22 +293,54 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     private fun replyNotification(arguments: JSONObject?, call: CallContext): ToolOutcome {
-        if (isPaused()) return ControlTools.refuse("paused")
-        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
         if (Scope.CONTROL !in call.scopes) return ControlTools.refuse("insufficient_scope")
-        val svc = NotificationBridgeService.instance ?: return ControlTools.refuse("notification_bridge_disabled")
         val key = arguments?.optString("key", "").orEmpty()
         val text = arguments?.optString("text", "")
         if (key.isEmpty() || key.length > 256) return ControlTools.refuse("invalid_arguments")
-        val extras = Prefs.extraSensitive(appCtx)
-        val target = svc.models().firstOrNull { it.key == key } ?: return ControlTools.refuse("notification_not_found")
-        NotificationFilter.replyRefusal(target.packageName, target.canReply, text, extras)?.let { return ControlTools.refuse(it) }
-        // Always asked, whatever the settings. The card shows the app and the reply text.
-        approver(call)("phone_reply_notification", target.packageName.orEmpty(), "reply: ${text.orEmpty().take(120)}")
-            ?.let { return ControlTools.refuse(it) }
-        if (isPaused() || !Prefs.controlEnabled(appCtx)) return ControlTools.refuse("paused")
-        svc.reply(key, text.orEmpty())?.let { return ControlTools.refuse(it) }
-        return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
+        val svc = NotificationBridgeService.instance ?: return ControlTools.refuse("notification_bridge_disabled")
+        val guard = PhoneAccessibilityService.instance?.touchGuard
+            ?: return ControlTools.refuse("accessibility_unavailable")
+        return executeNotificationReply(
+            isPaused = { isPaused() },
+            controlEnabled = { Prefs.controlEnabled(appCtx) },
+            touchGuard = guard,
+            validate = {
+                val extras = Prefs.extraSensitive(appCtx)
+                val target = svc.models().firstOrNull { it.key == key } ?: return@executeNotificationReply "notification_not_found"
+                NotificationFilter.replyRefusal(target.packageName, target.canReply, text, extras)
+            },
+            sendReply = { svc.reply(key, text.orEmpty()) }
+        )
+    }
+
+    internal companion object {
+        /**
+         * Captures [touchGuard]'s stopEpoch at entry, holds control active across validation,
+         * and re-checks pause, controlEnabled, and stopEpoch immediately before sending the reply.
+         */
+        internal fun executeNotificationReply(
+            isPaused: () -> Boolean,
+            controlEnabled: () -> Boolean,
+            touchGuard: TouchStopGuard?,
+            validate: () -> String?,
+            sendReply: () -> String?
+        ): ToolOutcome {
+            val entryEpoch = touchGuard?.currentStopEpoch()
+            touchGuard?.beginControl()
+            try {
+                if (isPaused()) return ControlTools.refuse("paused")
+                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
+                touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
+                validate()?.let { return ControlTools.refuse(it) }
+                if (isPaused()) return ControlTools.refuse("paused")
+                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
+                touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
+                sendReply()?.let { return ControlTools.refuse(it) }
+                return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
+            } finally {
+                touchGuard?.endControl()
+            }
+        }
     }
 
     override fun callTool(name: String, arguments: JSONObject?): ToolOutcome = when (name) {

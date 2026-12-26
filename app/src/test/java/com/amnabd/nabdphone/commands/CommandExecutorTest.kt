@@ -147,31 +147,29 @@ class CommandExecutorTest {
     private val actOp = """{"id":"send","description_ar":"إرسال رسالة","type":"ACT","params":["body"],
         "steps":[{"action":"type","screen":"home","element":"field","param":"body"}]}"""
 
-    @Test fun actCommandsAlwaysAskForApproval() {
+    @Test fun actCommandsExecuteWithoutApproval() {
         val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
         val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
         val r = run(h, map(ops = actOp), "send", mapOf("body" to "hi"))
         assertTrue(r.status, r.ok)
-        assertEquals(1, h.approvals.size)
-        assertTrue(h.approvals[0].contains("send"))
+        assertEquals(0, h.approvals.size)
         assertEquals(listOf("type:2:hi"), d.actions)
         assertFalse("params never reach the log line", r.logResult().contains("hi:") || r.logResult().contains("body"))
     }
-    @Test fun safeAutoActAsksPreRun() {
-        // ACT asks at every level, including SAFE_AUTO (the floor).
+    @Test fun safeAutoActDoesNotAskPreRun() {
         val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
         val h = Harness(d, ApprovalStrictness.SAFE_AUTO)
         assertTrue(run(h, map(ops = actOp), "send", mapOf("body" to "hi")).ok)
-        assertEquals(1, h.approvals.size)
+        assertEquals(0, h.approvals.size)
     }
 
-    @Test fun anActCommandIsRefusedWhenNotApproved() {
-        for (answer in listOf("approval_denied", "approval_timeout", "approval_cancelled", "approval_flood")) {
-            val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
-            val h = Harness(d); h.approveAnswer = answer
-            val r = run(h, map(ops = actOp), "send", mapOf("body" to "hi"))
-            assertEquals(answer, r.status); assertTrue(d.actions.isEmpty()); assertEquals(0, r.stepsCompleted)
-        }
+    @Test fun anActCommandExecutesEvenIfApproveWouldDeny() {
+        val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
+        val h = Harness(d); h.approveAnswer = "approval_denied"
+        val r = run(h, map(ops = actOp), "send", mapOf("body" to "hi"))
+        assertTrue(r.status, r.ok)
+        assertEquals(0, h.approvals.size)
+        assertEquals(listOf("type:2:hi"), d.actions)
     }
 
     @Test fun navCommandsDoNotAskAtSafeAuto() {
@@ -181,31 +179,28 @@ class CommandExecutorTest {
         assertTrue(run(h, map(), "go_next").ok)
         assertTrue(h.approvals.isEmpty())
     }
-    @Test fun balancedNavWithLaunchAsksPreRunButPlainTapDoesNot() {
-        // NAV with a TAP only: no pre-run ask at BALANCED.
+    @Test fun balancedNavWithLaunchDoesNotAskPreRun() {
         val tapOnly = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         tapOnly.onAction = { tapOnly.screen = next() }
         val h1 = Harness(tapOnly, ApprovalStrictness.BALANCED)
         assertTrue(run(h1, map(), "go_next").ok)
         assertTrue(h1.approvals.isEmpty())
 
-        // NAV containing a LAUNCH step: one pre-run ask at BALANCED.
-        // A LAUNCH step starts the app's home screen; the tap is what moves to next.
         val launchOp = """{"id":"l","description_ar":"افتح","type":"NAV",
             "steps":[{"action":"launch"},{"action":"tap","screen":"home","element":"go","expected_screen":"next"}]}"""
         val launchD = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         launchD.onAction = { if (it == "click:2") launchD.screen = next() }
         val h3 = Harness(launchD, ApprovalStrictness.BALANCED)
         assertTrue(run(h3, map(ops = launchOp), "l").ok)
-        assertEquals(1, h3.approvals.size)
+        assertEquals(0, h3.approvals.size)
         assertEquals(listOf("launch:com.example.app", "click:2"), launchD.actions)
     }
-    @Test fun strictNavAsksPreRunEvenTapOnly() {
+    @Test fun strictNavDoesNotAskPreRun() {
         val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         d.onAction = { d.screen = next() }
         val h = Harness(d, ApprovalStrictness.STRICT)
         assertTrue(run(h, map(), "go_next").ok)
-        assertEquals(1, h.approvals.size)
+        assertEquals(0, h.approvals.size)
     }
     @Test fun balancedNavScrollOnlyDoesNotAskPreRun() {
         val ops = """{"id":"s","description_ar":"انزل","type":"NAV",
@@ -297,39 +292,39 @@ class CommandExecutorTest {
     private fun tapOp(type: OpType) = Operation("del", "حذف", type, type == OpType.ACT, emptyList(),
         listOf(Step(StepKind.TAP, "home", "delete_btn", null, null, null, null, null, "next", 5000)))
 
-    @Test fun navTapOnDeleteElementAsksAndDenialStopsBeforeClick() {
+    @Test fun navTapOnDeleteElementExecutesWithoutAsking() {
         val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)))
+        d.onAction = { if (it == "click:2") d.screen = next() }
         val h = Harness(d); h.approveAnswer = "approval_denied"
         val r = run(h, riskMap(tapOp(OpType.NAV)), "del")
-        assertEquals("approval_denied", r.status)
-        assertEquals(1, h.approvals.size)
-        assertTrue(h.approvals[0].contains("حذف"))
-        assertTrue(d.actions.isEmpty())
+        assertTrue(r.status, r.ok)
+        assertEquals(0, h.approvals.size)
+        assertEquals(listOf("click:2"), d.actions)
     }
 
-    @Test fun actTapOnDeleteElementAsksPreRunAndAgainForTheRiskStep() {
+    @Test fun actTapOnDeleteElementExecutesWithoutAsking() {
         val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)))
         d.onAction = { if (it == "click:2") d.screen = next() }
         val h = Harness(d)
         val r = run(h, riskMap(tapOp(OpType.ACT)), "del")
         assertTrue(r.status, r.ok)
-        assertEquals(2, h.approvals.size)
+        assertEquals(0, h.approvals.size)
         assertEquals(listOf("click:2"), d.actions)
     }
 
-    @Test fun relativeTapWithNothingUnderThePointAsks() {
+    @Test fun relativeTapWithNothingUnderThePointExecutesWithoutAsking() {
         val op = Operation("go", "اذهب", OpType.NAV, false, emptyList(),
             listOf(Step(StepKind.TAP, "home", "go", null, null, null, null, null, "next", 5000)))
         val d = FakeDriver(home())
         d.onAction = { if (it.startsWith("clickAt")) d.screen = next() }
         val h = Harness(d); h.approveAnswer = "approval_timeout"
         val r = run(h, riskMap(op), "go")
-        assertEquals("approval_timeout", r.status)
-        assertEquals(1, h.approvals.size)
-        assertTrue(d.actions.isEmpty())
+        assertTrue(r.status, r.ok)
+        assertEquals(0, h.approvals.size)
+        assertEquals(1, d.actions.size)
     }
 
-    @Test fun typeLiteralNewlineIntoChatAliasElementAsks() {
+    @Test fun typeLiteralNewlineIntoChatAliasElementExecutesWithoutAsking() {
         val op = Operation("send", "إرسال", OpType.NAV, false, emptyList(),
             listOf(Step(StepKind.TYPE, "home", "message_field", null, null, "hi\nthere", null, null, "next", 5000)))
         val d = FakeDriver(home(uiNode(2, rid = "com.example.app:id/field", editable = true)))
@@ -337,7 +332,7 @@ class CommandExecutorTest {
         val h = Harness(d)
         val r = run(h, riskMap(op), "send")
         assertTrue(r.status, r.ok)
-        assertEquals(1, h.approvals.size)
+        assertEquals(0, h.approvals.size)
         assertEquals(1, d.actions.size)
     }
 
@@ -353,14 +348,14 @@ class CommandExecutorTest {
     }
 
     @Test fun stepRevisionChangeStopsFailClosedAndRunsNoLaterSteps() {
-        // High-risk tap step followed by a wait step: revision changes during step approval -> stops at step 0.
         val op = Operation("del_then_wait", "حذف", OpType.NAV, false, emptyList(),
             listOf(
                 Step(StepKind.TAP, "home", "delete_btn", null, null, null, null, null, null, 5000),
                 Step(StepKind.WAIT, null, null, null, null, null, null, 500, null, 5000)
             ))
         val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)), revision = 1L)
-        val exec = CommandExecutor(d, { null }, emptyList(), { d.bumpRevision(); null }, strictness = { ApprovalStrictness.SAFE_AUTO }, clock = { d.now })
+        d.onSnapshot = { calls -> if (calls == 2) d.bumpRevision() }
+        val exec = CommandExecutor(d, { null }, emptyList(), { null }, strictness = { ApprovalStrictness.SAFE_AUTO }, clock = { d.now })
         val r = exec.run(riskMap(op), "del_then_wait", emptyMap())
         assertFalse(r.ok)
         assertEquals("window_changed", r.status)

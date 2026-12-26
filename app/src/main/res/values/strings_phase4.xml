@@ -9,13 +9,13 @@
     <string name="strictness_level_safe_auto">تلقائي آمن</string>
     <string name="strictness_level_balanced">متوازن</string>
     <string name="strictness_level_strict">صارم</string>
-    <string name="strictness_desc_safe_auto">يسأل فقط عن الأفعال عالية الخطورة: فتح الروابط، الرد على الإشعارات، الأوامر التنفيذية، وأزرار الإرسال والحذف والدفع.</string>
-    <string name="strictness_desc_balanced">يضيف موافقة قبل فتح التطبيقات والكتابة، فوق الأفعال عالية الخطورة دائماً.</string>
-    <string name="strictness_desc_strict">موافقة قبل كل فعل تحكم، دون استثناء.</string>
+    <string name="strictness_desc_safe_auto">أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة عند تفعيل السماح بالتحكم.</string>
+    <string name="strictness_desc_balanced">أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة عند تفعيل السماح بالتحكم.</string>
+    <string name="strictness_desc_strict">أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة عند تفعيل السماح بالتحكم.</string>
     <string name="strictness_slider_label">مستوى صرامة الموافقة: %1$s — %2$s</string>
     <string name="strictness_slider_state">مستوى صرامة الموافقة: %1$s، %2$s</string>
     <string name="notification_access_title">جسر الإشعارات (اختياري)</string>
-    <string name="notification_access_detail">معطّل حتى تمنحه في إعدادات النظام. يقرأ إشعارات التطبيقات غير الحساسة مع حجب رموز التحقق، ويتيح الرد بعد موافقتك.</string>
+    <string name="notification_access_detail">معطّل حتى تمنحه في إعدادات النظام. يقرأ إشعارات التطبيقات غير الحساسة مع حجب رموز التحقق، ويتيح الرد عند تفعيل التحكم.</string>
     <string name="notification_access_button">فتح إعدادات الوصول إلى الإشعارات</string>
     <string name="control_indicator_running">نبض فون ينفّذ: %1$s</string>
     <string name="control_indicator_pause">إيقاف</string>

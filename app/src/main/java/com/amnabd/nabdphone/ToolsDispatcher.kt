@@ -108,7 +108,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_list_commands",
-            "List the registered commands (app maps) that phone_run_command can run, with their type (NAV or ACT) and whether they need approval.",
+            "List the registered commands (app maps) that phone_run_command can run, with their type (NAV or ACT).",
             objectSchema(JSONObject())
         ),
         Triple(
@@ -157,7 +157,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_open_url",
-            "Open an https URL in the browser. Always needs the person to approve on the phone (60 s). Local and private addresses are refused.",
+            "Open an https URL in the browser. Executes directly when control is enabled. Local and private addresses are refused.",
             objectSchema(JSONObject().put("url", str())).put("required", JSONArray().put("url"))
         ),
         Triple(
@@ -168,7 +168,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_run_command",
-            "Run a registered command from phone_list_commands. ACT commands need the person to approve on the phone. Stops at the first step that fails verification.",
+            "Run a registered command from phone_list_commands. Executes directly when control is enabled. Stops at the first step that fails verification.",
             objectSchema(
                 JSONObject().put("package_name", str()).put("id", str())
                     .put("params", JSONObject().put("type", "object").put("additionalProperties", JSONObject().put("type", "string").put("maxLength", 200)))
@@ -176,7 +176,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_preview_command",
-            "Dry run a registered command without executing anything: returns per-step states, bounds and risk, needs only phone:read, and never grants approval.",
+            "Dry run a registered command without executing anything: returns per-step states, bounds and risk, needs only phone:read, and performs no actions.",
             objectSchema(
                 JSONObject().put("package_name", str()).put("id", str())
                     .put("params", JSONObject().put("type", "object").put("additionalProperties", JSONObject().put("type", "string").put("maxLength", 200)))
@@ -184,7 +184,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_reply_notification",
-            "Reply to a notification (key from phone_get_notifications) through its reply action. Always needs the person to approve on the phone.",
+            "Reply to a notification (key from phone_get_notifications) through its reply action. Executes directly when control is enabled.",
             objectSchema(JSONObject().put("key", str()).put("text", JSONObject().put("type", "string").put("maxLength", 500)))
                 .put("required", JSONArray().put("key").put("text"))
         )

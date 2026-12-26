@@ -36,7 +36,7 @@ class HttpRouter(
 
         /** Shown next to the client name on the consent page: dynamic registration is open, so the name is self-declared. */
         const val CONTROL_SCOPE_TITLE = "هذا العميل يطلب أيضاً صلاحية التحكم بالهاتف (phone:control)"
-        const val CONTROL_SCOPE_DETAIL = "تشمل النقر والكتابة والتمرير وفتح التطبيقات والروابط. تبقى معطّلة ما لم تفعّل «السماح بالتحكم» داخل التطبيق، وكل فعل عالي الخطورة يحتاج موافقتك على الهاتف خلال 60 ثانية. بدون تأشير الخيار أدناه يحصل العميل على القراءة فقط."
+        const val CONTROL_SCOPE_DETAIL = "تشمل النقر والكتابة والتمرير وفتح التطبيقات والروابط. تبقى معطّلة ما لم تفعّل «السماح بالتحكم» داخل التطبيق، وعند تفعيله تُنفّذ مباشرة دون موافقة لكل فعل. بدون تأشير الخيار أدناه يحصل العميل على القراءة فقط."
         const val CONTROL_SCOPE_CHECKBOX = "أمنح هذا العميل صلاحية التحكم (اختياري)"
 
         const val UNVERIFIED_CLIENT_WARNING = "عميل غير موثّق — الاسم مُعلن من العميل نفسه"

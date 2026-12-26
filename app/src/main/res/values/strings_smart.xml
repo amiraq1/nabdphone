@@ -25,7 +25,7 @@
     <string name="one_task_minutes_3">3 دقائق</string>
     <string name="one_task_minutes_5">5 دقائق</string>
     <string name="one_task_scope_read_only">قراءة فقط</string>
-    <string name="one_task_scope_read_control">قراءة وتحكم (تبقى الموافقة البشرية للأفعال الخطرة)</string>
+    <string name="one_task_scope_read_control">قراءة وتحكم (تنفّذ أوامر التحكم مباشرة)</string>
     <string name="one_task_grant">منح السماح المؤقت</string>
     <string name="one_task_cancel">إلغاء السماح الآن</string>
     <string name="one_task_banner_active">%1$s — %2$s — متبقٍ %3$s</string>

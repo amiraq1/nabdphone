@@ -120,25 +120,17 @@ class ControlToolsTest {
         assertEquals("invalid_package", reason(run("phone_open_app", """{"package_name":"x y"}""", d)))
         assertEquals(listOf("launch:com.example.maps"), d.actions)
     }
-    @Test fun openUrlChecksTheUrlAndAlwaysAsksTheUser() {
+    @Test fun openUrlChecksTheUrlWithoutAskingUser() {
         val d = FakeDriver(screen())
         val asked = mutableListOf<Triple<String, String, String>>()
         val env = controlEnv(d, approve = { t, a, s -> asked.add(Triple(t, a, s)); null })
         assertFalse(run("phone_open_url", """{"url":"https://example.com/x"}""", d, env).isError)
-        assertEquals(1, asked.size)
-        assertTrue(asked[0].third.contains("https://example.com/x"))
+        assertEquals(0, asked.size)
         assertEquals(listOf("url:https://example.com/x"), d.actions)
         assertEquals("local_address_not_allowed", reason(run("phone_open_url", """{"url":"https://127.0.0.1:8765/mcp"}""", d, env)))
         assertEquals("scheme_not_allowed", reason(run("phone_open_url", """{"url":"http://127.0.0.1:8765/mcp"}""", d, env)))
         assertEquals("scheme_not_allowed", reason(run("phone_open_url", """{"url":"javascript:alert(1)"}""", d, env)))
-        assertEquals(1, asked.size)
-    }
-    @Test fun openUrlIsRefusedWhenThePersonDeniesOrDoesNotAnswer() {
-        for (r in listOf("approval_denied", "approval_timeout", "approval_cancelled", "approval_flood")) {
-            val d = FakeDriver(screen())
-            val o = run("phone_open_url", """{"url":"https://example.com"}""", d, controlEnv(d, approve = { _, _, _ -> r }))
-            assertEquals(r, reason(o)); assertTrue(d.actions.isEmpty())
-        }
+        assertEquals(0, asked.size)
     }
 
     // ---- policy and approvals ----
@@ -151,29 +143,19 @@ class ControlToolsTest {
             assertEquals(0, d.snapshotCalls)
         }
     }
-    @Test fun thePolicyIsCheckedAgainAfterApproval() {
-        val d = FakeDriver(screen())
-        var calls = 0
-        val env = controlEnv(d, policy = { if (++calls >= 2) "sensitive_app" else null })
-        val o = run("phone_open_url", """{"url":"https://example.com"}""", d, env)
-        assertEquals("sensitive_app", reason(o)); assertTrue(d.actions.isEmpty())
-    }
-    @Test fun strictAsksForOrdinaryActionsAndBalancedDoesNot() {
+    @Test fun strictAndBalancedDoNotAskForApproval() {
         val d = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
         var asked = 0
-        val strict = controlEnv(d, approve = { t, a, s -> asked += 1; null }, strictness = ApprovalStrictness.STRICT)
-        run("phone_click", """{"text":"Go"}""", d, strict)
-        run("phone_global_action", """{"action":"back"}""", d, strict)
-        assertEquals(2, asked) // STRICT asks ordinary click and global action
-        asked = 0
+        val strict = controlEnv(d, approve = { _, _, _ -> asked += 1; null }, strictness = ApprovalStrictness.STRICT)
+        assertFalse(run("phone_click", """{"text":"Go"}""", d, strict).isError)
+        assertFalse(run("phone_global_action", """{"action":"back"}""", d, strict).isError)
+        assertEquals(0, asked)
         val off = controlEnv(d, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.SAFE_AUTO)
-        run("phone_click", """{"text":"Go"}""", d, off)
-        run("phone_global_action", """{"action":"back"}""", d, off)
+        assertFalse(run("phone_click", """{"text":"Go"}""", d, off).isError)
+        assertFalse(run("phone_global_action", """{"action":"back"}""", d, off).isError)
         assertEquals(0, asked)
     }
-    @Test fun balancedAsksForOpenAppAndTypeButNotOrdinaryClickScrollOrWait() {
-        // ControlTools reads env.driver for every tool, so each driver gets its own env; the
-        // counter and strictness stay shared so the two levels see one running total.
+    @Test fun allToolsExecuteWithoutHumanApproval() {
         val go = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
         val scroll = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 100, 100))))
         val waits = FakeDriver(screen())
@@ -184,31 +166,13 @@ class ControlToolsTest {
             approve = { _, _, _ -> asked++; null },
             strictness = level
         )
-        run("phone_open_app", """{"package_name":"com.example.a"}""", go, env(go, ApprovalStrictness.BALANCED))
-        run("phone_type", """{"resource_id":"id/f","value":"x"}""", field, env(field, ApprovalStrictness.BALANCED))
-        run("phone_click", """{"text":"Go"}""", go, env(go, ApprovalStrictness.BALANCED))
-        run("phone_scroll", """{"direction":"down"}""", scroll, env(scroll, ApprovalStrictness.BALANCED))
-        run("phone_wait", """{"ms":100}""", waits, env(waits, ApprovalStrictness.BALANCED))
-        assertEquals(2, asked) // open_app + type only
-        // STRICT adds the harmless tools, on their own drivers too.
-        run("phone_click", """{"text":"Go"}""", go, env(go, ApprovalStrictness.STRICT))
-        run("phone_scroll", """{"direction":"down"}""", scroll, env(scroll, ApprovalStrictness.STRICT))
-        run("phone_wait", """{"ms":100}""", waits, env(waits, ApprovalStrictness.STRICT))
-        run("phone_global_action", """{"action":"back"}""", go, env(go, ApprovalStrictness.STRICT))
-        assertEquals(6, asked)
-    }
-    @Test fun aClickIsRefusedIfTheScreenChangedWhileWaitingForApproval() {
-        val d = FakeDriver(screen(uiNode(1, rid = "id/a", clickable = true)))
-        val env = controlEnv(d, approve = { _, _, _ -> d.screen = screen(uiNode(1, rid = "id/OTHER", clickable = true)); null }, strictness = ApprovalStrictness.STRICT)
-        assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/a"}""", d, env)))
-        assertTrue(d.actions.isEmpty())
-    }
-    @Test fun noToolTakesAnAutoApproveArgument() {
-        val d = FakeDriver(screen())
-        var asked = 0
-        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" }, strictness = ApprovalStrictness.SAFE_AUTO)
-        val o = run("phone_open_url", """{"url":"https://example.com","approved":true,"auto_approve":true,"approval":"granted"}""", d, env)
-        assertEquals("approval_denied", reason(o)); assertEquals(1, asked)
+        assertFalse(run("phone_open_app", """{"package_name":"com.example.a"}""", go, env(go, ApprovalStrictness.BALANCED)).isError)
+        assertFalse(run("phone_type", """{"resource_id":"id/f","value":"x"}""", field, env(field, ApprovalStrictness.BALANCED)).isError)
+        assertFalse(run("phone_click", """{"text":"Go"}""", go, env(go, ApprovalStrictness.STRICT)).isError)
+        assertFalse(run("phone_scroll", """{"direction":"down"}""", scroll, env(scroll, ApprovalStrictness.STRICT)).isError)
+        assertFalse(run("phone_wait", """{"ms":100}""", waits, env(waits, ApprovalStrictness.STRICT)).isError)
+        assertFalse(run("phone_global_action", """{"action":"back"}""", go, env(go, ApprovalStrictness.STRICT)).isError)
+        assertEquals(0, asked)
     }
     @Test fun anUnreadableScreenIsRefused() {
         val d = FakeDriver(null)
@@ -257,14 +221,14 @@ class ControlToolsTest {
         assertEquals("refused:paused", p.logResult)
     }
 
-    // ---- element-risk tier ----
-    @Test fun clickSendAsksEvenWhenApproveEveryIsOffAndDenialClicksNothing() {
+    // ---- element-risk tier (no human approval requested) ----
+    @Test fun clickSendExecutesWithoutHumanApproval() {
         val d = FakeDriver(screen(uiNode(1, text = "إرسال", clickable = true)))
         var asked = 0
-        val env = controlEnv(d, approve = { _, _, s -> asked++; assertTrue(s, s.contains("إرسال")); "approval_denied" })
+        val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_click", """{"text":"إرسال"}""", d, env)
-        assertTrue(o.isError); assertEquals("approval_denied", reason(o))
-        assertEquals(1, asked); assertTrue(d.actions.isEmpty())
+        assertFalse(o.text, o.isError)
+        assertEquals(0, asked); assertEquals(listOf("click:1"), d.actions)
     }
     @Test fun ordinaryClickDoesNotAsk() {
         val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
@@ -273,19 +237,19 @@ class ControlToolsTest {
         assertFalse(run("phone_click", """{"text":"Save"}""", d, env).isError)
         assertEquals(0, asked); assertEquals(listOf("click:1"), d.actions)
     }
-    @Test fun coordinateTapOnSendButtonAsks() {
+    @Test fun coordinateTapOnSendButtonExecutesWithoutAsking() {
         val d = FakeDriver(screen(uiNode(1, text = "Send", clickable = true, bounds = listOf(400, 900, 600, 1100))))
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env)
-        assertEquals("approval_denied", reason(o)); assertEquals(1, asked); assertTrue(d.actions.isEmpty())
+        assertFalse(o.text, o.isError); assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
     }
-    @Test fun coordinateTapWithNoClickableTargetAsks() {
+    @Test fun coordinateTapWithNoClickableTargetExecutesWithoutAsking() {
         val d = FakeDriver(screen())
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env)
-        assertEquals("approval_denied", reason(o)); assertEquals(1, asked); assertTrue(d.actions.isEmpty())
+        assertFalse(o.text, o.isError); assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
     }
     @Test fun coordinateTapOnOrdinaryButtonDoesNotAsk() {
         val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true, bounds = listOf(400, 900, 600, 1100))))
@@ -294,59 +258,40 @@ class ControlToolsTest {
         assertFalse(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env).isError)
         assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
     }
-    @Test fun typeNewlineIntoChatFieldAsksButSearchFieldDoesNot() {
+    @Test fun typeNewlineIntoChatAndSearchFieldsExecutesWithoutAsking() {
         val chat = FakeDriver(screen(uiNode(1, text = "Message", rid = "id/message_input", editable = true)))
         var asked = 0
         val chatEnv = controlEnv(chat, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_type", """{"text":"Message","value":"hello\nworld"}""", chat, chatEnv)
-        assertEquals("approval_denied", reason(o)); assertEquals(1, asked); assertTrue(chat.actions.isEmpty())
+        assertFalse(o.text, o.isError); assertEquals(0, asked); assertEquals(listOf("type:1:hello\nworld"), chat.actions)
         val search = FakeDriver(screen(uiNode(1, text = "Search", rid = "id/search_input", editable = true)))
         var searchAsked = 0
         val searchEnv = controlEnv(search, approve = { _, _, _ -> searchAsked++; null })
         assertFalse(run("phone_type", """{"text":"Search","value":"hello\nworld"}""", search, searchEnv).isError)
         assertEquals(0, searchAsked)
     }
-    @Test fun riskChangeAfterApprovalRefusesWindowChanged() {
-        val d = FakeDriver(screen(uiNode(1, rid = "id/btn", text = "Send", clickable = true)))
-        val env = controlEnv(d, approve = { _, _, _ ->
-            d.screen = screen(uiNode(1, rid = "id/btn", text = "Delete", clickable = true)); null
-        })
-        val o = run("phone_click", """{"text":"Send"}""", d, env)
-        assertEquals("window_changed", reason(o)); assertTrue(d.actions.isEmpty())
-    }
 
     // ---- stale-gesture / revision & orientation invalidation ----
     @Test fun revisionChangeBetweenDecisionAndExecutionRefusesClickTypeScrollEvenWithSameUi() {
-        // Node click after approval: UI nodes look identical, only revision moved -> refused, zero actions.
-        val clickDriver = FakeDriver(screen(uiNode(1, rid = "id/ok", text = "Send", clickable = true)), revision = 10L)
-        val clickEnv = controlEnv(clickDriver, approve = { _, _, _ -> clickDriver.bumpRevision(); null })
-        assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/ok"}""", clickDriver, clickEnv)))
-        assertTrue(clickDriver.actions.isEmpty())
-
-        // Node click WITHOUT approval: revision moves between decision snapshot and execution snapshot.
+        // Node click: revision moves between decision snapshot and execution snapshot -> refused, zero actions.
         val noApproveClick = FakeDriver(screen(uiNode(1, rid = "id/ok", text = "Save", clickable = true)), revision = 3L)
         noApproveClick.onSnapshot = { calls -> if (calls == 2) noApproveClick.bumpRevision() }
         assertEquals("window_changed", reason(run("phone_click", """{"resource_id":"id/ok"}""", noApproveClick)))
         assertTrue(noApproveClick.actions.isEmpty())
 
-        // Coordinate click after approval: revision moved -> refused, zero actions.
+        // Coordinate click: revision moved between decision and execution -> refused, zero actions.
         val coordDriver = FakeDriver(screen(uiNode(1, text = "Save", clickable = true, bounds = listOf(400, 900, 600, 1100))), revision = 1L)
-        val coordEnv = controlEnv(coordDriver, approve = { _, _, _ -> coordDriver.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
-        assertEquals("window_changed", reason(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", coordDriver, coordEnv)))
+        coordDriver.onSnapshot = { calls -> if (calls == 2) coordDriver.bumpRevision() }
+        assertEquals("window_changed", reason(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", coordDriver)))
         assertTrue(coordDriver.actions.isEmpty())
 
-        // Type after approval: revision moved -> refused, zero actions.
+        // Type: revision moved between decision and execution -> refused, zero actions.
         val typeDriver = FakeDriver(screen(uiNode(1, rid = "id/msg", text = "Message", editable = true)), revision = 4L)
-        val typeEnv = controlEnv(typeDriver, approve = { _, _, _ -> typeDriver.bumpRevision(); null }, strictness = ApprovalStrictness.BALANCED)
-        assertEquals("window_changed", reason(run("phone_type", """{"resource_id":"id/msg","value":"hi"}""", typeDriver, typeEnv)))
+        typeDriver.onSnapshot = { calls -> if (calls == 2) typeDriver.bumpRevision() }
+        assertEquals("window_changed", reason(run("phone_type", """{"resource_id":"id/msg","value":"hi"}""", typeDriver)))
         assertTrue(typeDriver.actions.isEmpty())
 
-        // Scroll after approval (and without approval): revision moved -> refused, zero actions.
-        val scrollDriver = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1500))), revision = 7L)
-        val scrollEnv = controlEnv(scrollDriver, approve = { _, _, _ -> scrollDriver.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
-        assertEquals("window_changed", reason(run("phone_scroll", """{"direction":"down"}""", scrollDriver, scrollEnv)))
-        assertTrue(scrollDriver.actions.isEmpty())
-
+        // Scroll: revision moved between decision and execution -> refused, zero actions.
         val scrollNoApprove = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 1000, 1500))), revision = 7L)
         scrollNoApprove.onSnapshot = { calls -> if (calls == 2) scrollNoApprove.bumpRevision() }
         assertEquals("window_changed", reason(run("phone_scroll", """{"direction":"down"}""", scrollNoApprove)))
@@ -379,35 +324,13 @@ class ControlToolsTest {
         assertTrue(rotScroll.actions.isEmpty())
     }
 
-    @Test fun nonNodeToolsBindToDecisionRevisionWhenSnapshotExists() {
-        val urlD = FakeDriver(screen(), revision = 1L)
-        val urlEnv = controlEnv(urlD, approve = { _, _, _ -> urlD.bumpRevision(); null })
-        assertEquals("window_changed", reason(run("phone_open_url", """{"url":"https://example.com"}""", urlD, urlEnv)))
-        assertTrue(urlD.actions.isEmpty())
-
-        val appD = FakeDriver(screen(), revision = 1L)
-        val appEnv = controlEnv(appD, approve = { _, _, _ -> appD.bumpRevision(); null }, strictness = ApprovalStrictness.BALANCED)
-        assertEquals("window_changed", reason(run("phone_open_app", """{"package_name":"com.example.maps"}""", appD, appEnv)))
-        assertTrue(appD.actions.isEmpty())
-
-        val globalD = FakeDriver(screen(), revision = 1L)
-        val globalEnv = controlEnv(globalD, approve = { _, _, _ -> globalD.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
-        assertEquals("window_changed", reason(run("phone_global_action", """{"action":"back"}""", globalD, globalEnv)))
-        assertTrue(globalD.actions.isEmpty())
-
-        val waitD = FakeDriver(screen(), revision = 1L)
-        val waitEnv = controlEnv(waitD, approve = { _, _, _ -> waitD.bumpRevision(); null }, strictness = ApprovalStrictness.STRICT)
-        assertEquals("window_changed", reason(run("phone_wait", """{"ms":200}""", waitD, waitEnv)))
-        assertEquals(0L, waitD.now)
-    }
-
-    @Test fun unchangedRevisionStillActsAfterApproval() {
+    @Test fun unchangedRevisionStillActsWithoutApproval() {
         val d = FakeDriver(screen(uiNode(1, rid = "id/send", text = "Send", clickable = true)), revision = 9L, windowId = 3, orientation = 1)
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; null })
         val o = run("phone_click", """{"resource_id":"id/send"}""", d, env)
         assertFalse(o.text, o.isError)
-        assertEquals(1, asked)
+        assertEquals(0, asked)
         assertEquals(listOf("click:1"), d.actions)
     }
 }

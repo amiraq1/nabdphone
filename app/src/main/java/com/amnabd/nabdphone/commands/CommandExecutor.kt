@@ -8,6 +8,7 @@ import com.amnabd.nabdphone.Match
 import com.amnabd.nabdphone.NodeMatcher
 import com.amnabd.nabdphone.ScreenSnapshot
 import com.amnabd.nabdphone.Selector
+import com.amnabd.nabdphone.TouchStopGuard
 import com.amnabd.nabdphone.UiNode
 import com.amnabd.nabdphone.needsCommandApproval
 
@@ -43,8 +44,17 @@ class CommandExecutor(
     val strictness: () -> ApprovalStrictness = { ApprovalStrictness.STRICT },
     private val clock: () -> Long,
     private val pollIntervalMs: Long = 250,
-    private val maxTotalMs: Long = 60_000
+    private val maxTotalMs: Long = 60_000,
+    private val touchGuard: TouchStopGuard? = null
 ) {
+    private fun checkPolicyAndTouch(entryEpoch: Long?): String? = policy() ?: touchGuard?.checkRefusal(entryEpoch)
+
+    private inline fun runGuarded(entryEpoch: Long?, block: () -> String?): String? {
+        touchGuard?.checkRefusal(entryEpoch)?.let { return it }
+        val err = block()
+        touchGuard?.checkRefusal(entryEpoch)?.let { return it }
+        return err
+    }
     fun run(map: CommandMap, operationId: String, params: Map<String, String>): CommandResult {
         val op = map.operation(operationId)
             ?: return CommandResult(false, "unknown_command", 0, 0, null, operationId, "?")
@@ -55,35 +65,38 @@ class CommandExecutor(
         if (params.keys.any { it !in op.params } || op.params.any { it !in params }) return stop("invalid_params", 0, null)
         if (params.values.any { it.length > 200 || it.any { c -> c.isISOControl() } }) return stop("invalid_params", 0, null)
 
-        policy()?.let { return stop(it, 0, 0) }
-        // One pre-run approval for NAV too at BALANCED/STRICT (see needsCommandApproval): the old
-        // behaviour gave NAV commands no pre-run ask, which was the bypass this closes. ACT and
-        // requiresApproval always ask. Risk steps still ask individually below.
-        if (needsCommandApproval(strictness(), op.type.name, op.requiresApproval, op.hasLaunchOrTypeStep())) {
-            approve("${op.descriptionAr} (${op.id})")?.let { return stop(it, 0, 0) }
-        }
+        val entryEpoch = touchGuard?.currentStopEpoch()
+        touchGuard?.beginControl()
+        try {
+            checkPolicyAndTouch(entryEpoch)?.let { return stop(it, 0, 0) }
 
-        val started = clock()
-        var done = 0
-        for ((i, step) in op.steps.withIndex()) {
-            if (clock() - started > maxTotalMs) return stop("command_timeout", done, i)
-            policy()?.let { return stop(it, done, i) }
-            runStep(map, step, params, op.id)?.let { return stop(it, done, i) }
-            step.expectedScreen?.let { expected ->
-                if (!waitForScreen(map, expected, step.timeoutMs)) return stop("expected_screen_not_reached", done, i)
+            val started = clock()
+            var done = 0
+            for ((i, step) in op.steps.withIndex()) {
+                if (clock() - started > maxTotalMs) return stop("command_timeout", done, i)
+                checkPolicyAndTouch(entryEpoch)?.let { return stop(it, done, i) }
+                runStep(map, step, params, op.id, entryEpoch)?.let { return stop(it, done, i) }
+                touchGuard?.checkRefusal(entryEpoch)?.let { return stop(it, done, i) }
+                step.expectedScreen?.let { expected ->
+                    waitForScreen(map, expected, step.timeoutMs, entryEpoch)?.let { return stop(it, done, i) }
+                }
+                done++
             }
-            done++
+            return CommandResult(true, "completed", done, op.steps.size, null, op.id, op.type.name)
+        } finally {
+            touchGuard?.endControl()
         }
-        return CommandResult(true, "completed", done, op.steps.size, null, op.id, op.type.name)
     }
 
-    private fun waitForScreen(map: CommandMap, expected: String, timeoutMs: Int): Boolean {
+    private fun waitForScreen(map: CommandMap, expected: String, timeoutMs: Int, entryEpoch: Long?): String? {
         val deadline = clock() + timeoutMs
         while (true) {
+            touchGuard?.checkRefusal(entryEpoch)?.let { return it }
             val snap = driver.snapshot()
-            if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return true
-            if (clock() >= deadline) return false
+            if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return null
+            if (clock() >= deadline) return "expected_screen_not_reached"
             driver.sleep(pollIntervalMs)
+            touchGuard?.checkRefusal(entryEpoch)?.let { return it }
         }
     }
 
@@ -99,14 +112,28 @@ class CommandExecutor(
     }
 
     /** Returns null on success, otherwise the reason the run must stop. */
-    private fun runStep(map: CommandMap, step: Step, params: Map<String, String>, opId: String): String? {
+    private fun runStep(map: CommandMap, step: Step, params: Map<String, String>, opId: String, entryEpoch: Long?): String? {
         when (step.kind) {
             StepKind.LAUNCH -> {
                 val pkg = step.packageName ?: map.packageName
                 ControlPolicy.launchRefusal(pkg, extraSensitive)?.let { return it }
-                return driver.launchApp(pkg)
+                return runGuarded(entryEpoch) { driver.launchApp(pkg) }
             }
-            StepKind.WAIT -> { driver.sleep(step.ms!!.toLong()); return null }
+            StepKind.WAIT -> {
+                var remaining = step.ms!!.toLong()
+                if (touchGuard == null) {
+                    driver.sleep(remaining)
+                    return null
+                }
+                while (remaining > 0) {
+                    touchGuard.checkRefusal(entryEpoch)?.let { return it }
+                    val chunk = minOf(remaining, pollIntervalMs)
+                    driver.sleep(chunk)
+                    remaining -= chunk
+                    touchGuard.checkRefusal(entryEpoch)?.let { return it }
+                }
+                return null
+            }
             else -> {}
         }
         val snap = driver.snapshot() ?: return "unknown_foreground"
@@ -119,10 +146,10 @@ class CommandExecutor(
             StepKind.TAP -> {
                 val el = screen.elements[step.element] ?: return "element_not_in_screen"
                 when (val r = resolve(el, snap) { it.clickable }) {
-                    is Resolved.Node -> tapStep(opId, r.node, snap, map)
+                    is Resolved.Node -> tapStep(opId, r.node, snap, map, entryEpoch)
                     is Resolved.Fail -> {
                         if (r.reason != "element_not_found") return r.reason
-                        relativeTap(map, el, snap, opId)
+                        relativeTap(map, el, snap, opId, entryEpoch)
                     }
                 }
             }
@@ -134,7 +161,7 @@ class CommandExecutor(
                 }
                 if (node.password || node.sensitive) return "password_field_refused"
                 val value = step.literal ?: params[step.param] ?: return "invalid_params"
-                typeStep(opId, node, snap, map, el, value)
+                typeStep(opId, node, snap, map, el, value, entryEpoch)
             }
             StepKind.SCROLL -> {
                 val node = if (step.element != null) {
@@ -160,7 +187,7 @@ class CommandExecutor(
                     if (candidate != null) return "window_changed"
                     null
                 }
-                driver.scroll(fresh, step.direction!!)
+                runGuarded(entryEpoch) { driver.scroll(fresh, step.direction!!) }
             }
             else -> "invalid_step"
         }
@@ -180,7 +207,7 @@ class CommandExecutor(
         return now to null
     }
 
-    private fun relativeTap(map: CommandMap, el: MapElement, snap: ScreenSnapshot, opId: String): String? {
+    private fun relativeTap(map: CommandMap, el: MapElement, snap: ScreenSnapshot, opId: String, entryEpoch: Long?): String? {
         val rc = el.relativeCenter ?: return "element_not_found"
         if (map.layoutRtl != snap.rtl) return "layout_direction_mismatch"
         if (snap.widthPx <= 0 || snap.heightPx <= 0) return "unknown_foreground"
@@ -188,13 +215,6 @@ class CommandExecutor(
         val y = rc.second * snap.heightPx
         val under = snap.nodes.filter { it.visible && it.enabled && it.clickable && it.left <= x && x <= it.right && it.top <= y && y <= it.bottom }
             .minByOrNull { (it.right - it.left) * (it.bottom - it.top) }
-        val risk = ElementRisk.classifyCommandElement(el) ?: under?.let { ElementRisk.classifyNode(snap, it) }
-        if (risk != null || under == null) {
-            val summary = if (risk != null) summaryFor(risk, "خطوة نقر في أمر $opId")
-                else "خطر عالٍ: هدف النقر غير معروف — خطوة نقر في أمر $opId"
-            approve(summary)?.let { return it }
-            policy()?.let { return it }
-        }
         val (now, err) = verifySameWindow(snap, map, checkRtlForMap = true)
         if (err != null) return err
         val xNow = rc.first * now!!.widthPx
@@ -208,7 +228,7 @@ class CommandExecutor(
             val after = ElementRisk.classifyNode(now, underNow)?.category
             if (before != after) return "window_changed"
         }
-        return driver.clickAt(xNow.toInt(), yNow.toInt())
+        return runGuarded(entryEpoch) { driver.clickAt(xNow.toInt(), yNow.toInt()) }
     }
 
     /** Forced approval text for a high-risk step; never contains typed values or passwords. */
@@ -216,36 +236,26 @@ class CommandExecutor(
         "خطر عالٍ: ${risk.category.ar()} — ${risk.reason} — $action"
 
     /**
-     * TAP step: a high-risk target asks the person (even for a NAV command, even though the operation
-     * already had its one pre-run approval), then re-snapshots and verifies the same revision/window,
+     * TAP step: re-snapshots and verifies the same revision/window,
      * ref/hash, and risk immediately before acting. Returns the reason to stop, or null to proceed.
      */
-    private fun tapStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap): String? {
+    private fun tapStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap, entryEpoch: Long?): String? {
         val risk = ElementRisk.classifyNode(snap, node)
-        if (risk != null) {
-            approve(summaryFor(risk, "خطوة نقر في أمر $opId"))?.let { return it }
-            policy()?.let { return it }
-        }
         val (now, err) = verifySameWindow(snap, map)
         if (err != null) return err
         val fresh = now!!.byRef(node.ref)
         if (fresh == null || fresh.hash != node.hash) return "window_changed"
         val after = ElementRisk.classifyNode(now, fresh)
         if (after?.category != risk?.category) return "window_changed"
-        return driver.click(fresh)
+        return runGuarded(entryEpoch) { driver.click(fresh) }
     }
 
     /**
-     * TYPE step: typing a multi-line value into a chat-like field asks the person (never showing the
-     * value). The labels come from the node AND from the map element (id/aliases/resourceId), so a
-     * chat alias in the map still requires approval when the field node itself has no text.
+     * TYPE step: re-snapshots and verifies the same revision/window,
+     * ref/hash, and risk immediately before acting.
      */
-    private fun typeStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap, el: MapElement, value: String): String? {
+    private fun typeStep(opId: String, node: UiNode, snap: ScreenSnapshot, map: CommandMap, el: MapElement, value: String, entryEpoch: Long?): String? {
         val risk = submitRisk(node, el, value)
-        if (risk != null) {
-            approve(summaryFor(risk, "كتابة وإرسال في أمر $opId"))?.let { return it }
-            policy()?.let { return it }
-        }
         val (now, err) = verifySameWindow(snap, map)
         if (err != null) return err
         val fresh = now!!.byRef(node.ref)
@@ -253,7 +263,7 @@ class CommandExecutor(
         if (fresh.password || fresh.sensitive) return "password_field_refused"
         val after = submitRisk(fresh, el, value)
         if (after?.category != risk?.category) return "window_changed"
-        return driver.setText(fresh, value)
+        return runGuarded(entryEpoch) { driver.setText(fresh, value) }
     }
 
     /** The risk for typing [value] in [el]: a chat-like field on the node OR on the map element. */
@@ -263,6 +273,7 @@ class CommandExecutor(
             ElementRisk.isChatLikeField(ElementRisk.Labels(text = (listOf(el.id) + el.aliases).joinToString(" "), resourceId = el.resourceId))
         return if (chat) ElementRisk.Risk(ElementRisk.Category.SEND, "إرسال رسالة متعددة الأسطر") else null
     }
+
 
     private sealed interface Resolved {
         data class Node(val node: UiNode) : Resolved

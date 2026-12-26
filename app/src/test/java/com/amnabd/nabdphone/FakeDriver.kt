@@ -38,6 +38,7 @@ class FakeDriver(
     /** Called on each snapshot() before returning, so tests can simulate mid-step window/revision changes. */
     var onSnapshot: (Int) -> Unit = {}
     var snapshotCalls = 0
+    var gestureCancelledCount = 0
 
     fun bumpRevision(delta: Long = 1L): Long {
         revision += delta
@@ -65,6 +66,7 @@ class FakeDriver(
     override fun openUrl(url: String) = act("url:$url")
     override fun installedVersionCode(packageName: String) = versionCode
     override fun sleep(ms: Long) { now += ms }
+    override fun cancelGesture() { gestureCancelledCount++ }
 }
 
 fun controlEnv(
@@ -72,5 +74,6 @@ fun controlEnv(
     policy: () -> String? = { null },
     approve: (String, String, String) -> String? = { _, _, _ -> null },
     strictness: ApprovalStrictness = ApprovalStrictness.SAFE_AUTO,
-    resolveHost: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) }
-) = ControlEnv(driver, policy, emptyList(), approve, { strictness }, resolveHost = resolveHost)
+    resolveHost: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
+    touchGuard: TouchStopGuard? = null
+) = ControlEnv(driver, policy, emptyList(), approve, { strictness }, resolveHost = resolveHost, touchGuard = touchGuard)

@@ -66,4 +66,38 @@ class TimedControlTest {
         try { timer.start(TimedControl.MAX_DURATION_MS + 1L) } catch (_: IllegalArgumentException) { threwOver = true }
         assertTrue(threwOver)
     }
+
+    @Test
+    fun processStartResetDisablesControlUnconditionallyIncludingManualMode() {
+        var persistedControlEnabled = true
+        val timer = TimedControl { 1_000L }
+        // Manual mode (no active timer) -> resetOnProcessStart must still disable control.
+        timer.resetOnProcessStart { persistedControlEnabled = false }
+        assertFalse(timer.isActive())
+        assertFalse(persistedControlEnabled)
+
+        // Timed mode -> resetOnProcessStart clears timer and disables control.
+        persistedControlEnabled = true
+        timer.start(TimedControl.DURATION_15_MIN_MS)
+        assertTrue(timer.isActive())
+        timer.resetOnProcessStart { persistedControlEnabled = false }
+        assertFalse(timer.isActive())
+        assertFalse(persistedControlEnabled)
+    }
+
+    @Test
+    fun expiryBumpsStopEpochSoInFlightRequestRefusesEvenAfterResume() {
+        var now = 1_000L
+        val timer = TimedControl { now }
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+        val entryEpoch = guard.currentStopEpoch()
+
+        timer.start(TimedControl.DURATION_15_MIN_MS)
+        now += TimedControl.DURATION_15_MIN_MS + 1L
+        assertTrue(timer.expireIfDue { guard.onPaused() })
+
+        // Even if someone resumes the guard, the in-flight request's entryEpoch is rejected.
+        guard.resume()
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal(entryEpoch))
+    }
 }

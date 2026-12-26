@@ -121,7 +121,7 @@ jobs:
             "${RUNNER_TEMP}/release-out/nabdphone-${VERSION_TAG}.apk" \
             "${RUNNER_TEMP}/release-out/nabdphone-${VERSION_TAG}.apk.sha256" \
             --title "NabdPhone ${VERSION_TAG}" \
-            --notes "Release ${VERSION_TAG}. Signed with the owner's release key. Note: debug and release builds use different signatures and cannot update over each other (moving from debug to release requires a one-time uninstall/reinstall and re-pairing). Not distributed on Google Play." \
+            --notes "Release ${VERSION_TAG}. أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة (Human approval removed; control commands execute directly). Signed with the owner's release key. Note: debug and release builds use different signatures and cannot update over each other (moving from debug to release requires a one-time uninstall/reinstall and re-pairing). Not distributed on Google Play." \
             $PRERELEASE_FLAG
       - name: Shred temporary keystore
         if: always()

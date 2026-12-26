@@ -23,6 +23,8 @@ object Prefs {
     const val KEY_NET_MODE = "net_mode"
     const val KEY_TS_HOSTNAME = "ts_hostname"
     const val KEY_TS_AUTHKEY_WRAPPED = "ts_authkey_wrapped"
+    const val KEY_PAIRING_CLAIM_CLIENT = "pairing_claim_client"
+    const val KEY_PAIRING_CLAIM_ISSUED_AT = "pairing_claim_issued_at"
     const val KEY_PAIRING_FAILURES = "pairing_failures"
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
     /** UI-only: the first-run welcome slides are shown once, then never again. */

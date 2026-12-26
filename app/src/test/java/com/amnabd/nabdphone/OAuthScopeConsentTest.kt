@@ -16,7 +16,7 @@ class OAuthScopeConsentTest {
 
     private class Backend(val store: OAuthStore = OAuthStore()) : BridgeBackend, OAuthPort by store {
         val executed = mutableListOf<String>()
-        override fun checkPairingCode(code: String, nowMs: Long): PairingCheck = PairingCheck.Ok
+        override fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck = PairingCheck.Ok
         override fun isPairingWindowOpen(nowMs: Long) = true
         override fun isPaused() = false
         override fun callTool(name: String, arguments: JSONObject?): ToolOutcome { executed.add(name); return ToolOutcome(false, "{}", "ok") }

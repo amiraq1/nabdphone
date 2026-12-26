@@ -23,7 +23,7 @@ class LocalServerConnectionTest {
     private val store = OAuthStore()
 
     private class Backend(val store: OAuthStore) : BridgeBackend, OAuthPort by store {
-        override fun checkPairingCode(code: String, nowMs: Long) =
+        override fun checkPairingCode(code: String, clientId: String, nowMs: Long) =
             if (PairingDigits.normalize(code) == "424242") PairingCheck.Ok else PairingCheck.Invalid
         override fun isPairingWindowOpen(nowMs: Long) = true
         override fun isPaused() = false

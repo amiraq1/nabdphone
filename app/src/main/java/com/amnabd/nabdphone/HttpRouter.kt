@@ -404,7 +404,7 @@ class HttpRouter(
             )
         }
 
-        return when (val pairing = backend.checkPairingCode(form["pairing_code"].orEmpty(), clock())) {
+        return when (val pairing = backend.checkPairingCode(form["pairing_code"].orEmpty(), ok.client.clientId, clock())) {
             is PairingCheck.Locked -> {
                 logOAuth("oauth_authorize", ok.client.name, "error:pairing_locked")
                 val retrySeconds = ((pairing.retryAfterMs + 999) / 1000).coerceAtLeast(1)
@@ -421,6 +421,10 @@ class HttpRouter(
             is PairingCheck.Expired -> {
                 logOAuth("oauth_authorize", ok.client.name, "error:pairing_expired")
                 consentResponse(403, ok, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.")
+            }
+            is PairingCheck.Conflict -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_conflict")
+                consentResponse(403, ok, "هذا الرمز محجوز لعميل آخر بدأ الاقتران. أكمل الربط من العميل الأول، أو ولّد رمزاً جديداً من التطبيق.")
             }
             is PairingCheck.Invalid -> {
                 logOAuth("oauth_authorize", ok.client.name, "error:pairing_invalid")

@@ -76,7 +76,11 @@ class BridgeService : Service() {
             ApprovalGate.queue.cancelAll()
             unregisterNetworkCallback()
             PairingWindowController(PrefsWindowStore(this)).close()
-            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()
+            Prefs.prefs(this).edit()
+                .putBoolean(Prefs.KEY_PAUSE, true)
+                .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
+                .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
+                .apply()
             TunnelSupervisor.stop()
             stopSelf()
             return START_NOT_STICKY

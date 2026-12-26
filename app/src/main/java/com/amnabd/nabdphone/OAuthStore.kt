@@ -93,6 +93,9 @@ sealed interface PairingCheck {
     object Expired : PairingCheck
     /** There is no readable pairing code (never generated, or it could not be decrypted). */
     object Unavailable : PairingCheck
+
+    /** The correct code, but another client already claimed this pairing session. */
+    object Conflict : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 
@@ -164,6 +167,13 @@ interface OAuthPort {
 
     fun validateAccessToken(token: String, nowMs: Long): AccessOutcome
     fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean
+
+    /**
+     * Drops every unconsumed authorization code. Called when a claimed pairing completes, so a
+     * code issued to any other client during the window can never be exchanged afterwards.
+     * Consumed-code replay records are kept.
+     */
+    fun invalidatePendingAuthorizationCodes() {}
     fun revokeAll()
     fun listClients(): List<ClientRecord>
     fun clientCount(): Int
@@ -171,7 +181,12 @@ interface OAuthPort {
 
 /** Everything the HTTP/MCP router needs from the host application. */
 interface BridgeBackend : OAuthPort {
-    fun checkPairingCode(code: String, nowMs: Long): PairingCheck
+    /**
+     * Verifies the pairing code for [clientId]. The first correct presentation claims the
+     * pairing session for that client (see PairingClaim); the same client may re-present it
+     * to retry a failed token exchange, a different client gets [PairingCheck.Conflict].
+     */
+    fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck
 
     /** True only while the user-opened pairing window is open (and not paused). */
     fun isPairingWindowOpen(nowMs: Long): Boolean
@@ -434,6 +449,11 @@ class OAuthStore private constructor(
         if (!verifyClientSecret(rec.clientId, clientSecret)) return false
         if (rec.kind == "refresh") revokeFamily(rec.familyId) else tokens[hash] = rec.copy(revoked = true)
         return true
+    }
+
+    @Synchronized
+    override fun invalidatePendingAuthorizationCodes() {
+        codes.clear()
     }
 
     @Synchronized

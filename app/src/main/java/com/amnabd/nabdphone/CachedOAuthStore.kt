@@ -152,6 +152,13 @@ class CachedOAuthStore(
             revoked && durable
         }
 
+    override fun invalidatePendingAuthorizationCodes() {
+        synchronized(lock) {
+            if (checkLockdownLocked()) return
+            mutate(keepCacheOnFail = true) { it.invalidatePendingAuthorizationCodes() }
+        }
+    }
+
     override fun revokeAll() {
         synchronized(lock) {
             val s = store()

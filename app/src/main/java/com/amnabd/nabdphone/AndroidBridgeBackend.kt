@@ -82,7 +82,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     // ---- pairing gate ----
 
-    override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
+    override fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck {
         synchronized(pairingLock) {
             val prefs = Prefs.prefs(appCtx)
             val limiter = PairingRateLimiter().apply {
@@ -104,13 +104,28 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                 // A stored but unreadable code is not a wrong guess; no stored code means used/expired/revoked.
                 return if (prefs.contains(Prefs.KEY_PAIRING_WRAPPED)) PairingCheck.Unavailable else PairingCheck.Expired
             }
-            val session = PairingSession(expected, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L))
+            val issuedAtMs = prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L)
+            val session = PairingSession(expected, issuedAtMs)
             return when (session.check(PairingDigits.normalize(code), nowMs)) {
                 PairingSession.Result.OK -> {
-                    // Correct entry still resets the guess limiter; failures below still feed it.
-                    limiter.recordSuccess()
-                    persistLimiter(limiter)
-                    PairingCheck.Ok
+                    // Atomic claim: the first client to present the correct code owns this
+                    // pairing session. The same client may re-present it to retry a failed
+                    // token exchange; any other client is refused, so one window can never
+                    // produce two paired clients. The claim is persisted (commit) so process
+                    // death cannot reopen the session to a second client.
+                    when (val decision = PairingClaims.decide(readClaim(prefs), clientId, issuedAtMs)) {
+                        is PairingClaimDecision.Conflict -> PairingCheck.Conflict
+                        is PairingClaimDecision.Allow -> {
+                            prefs.edit()
+                                .putString(Prefs.KEY_PAIRING_CLAIM_CLIENT, decision.claim.clientId)
+                                .putLong(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT, decision.claim.issuedAtMs)
+                                .commit()
+                            // Correct entry still resets the guess limiter; failures below still feed it.
+                            limiter.recordSuccess()
+                            persistLimiter(limiter)
+                            PairingCheck.Ok
+                        }
+                    }
                 }
                 PairingSession.Result.EXPIRED, PairingSession.Result.NONE -> PairingCheck.Expired
                 PairingSession.Result.INVALID -> {
@@ -131,9 +146,23 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
      */
     override fun onPairingTokenIssued(clientId: String) {
         synchronized(pairingLock) {
+            val prefs = Prefs.prefs(appCtx)
+            // Only the client that claimed the live session completes it. A token issued to
+            // anyone else (stale code from an older session) must not burn a newer window.
+            if (!PairingClaims.completesSession(
+                    readClaim(prefs), clientId, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L)
+                )
+            ) return
+            // No authorization code issued during this window may exchange after completion.
+            oauth.invalidatePendingAuthorizationCodes()
             clearPairing()
             window.close()
         }
+    }
+
+    private fun readClaim(prefs: android.content.SharedPreferences): PairingClaim? {
+        val clientId = prefs.getString(Prefs.KEY_PAIRING_CLAIM_CLIENT, null) ?: return null
+        return PairingClaim(clientId, prefs.getLong(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT, 0L))
     }
 
     /**
@@ -144,19 +173,36 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     fun openPairingWindow(nowMs: Long): String? {
         synchronized(pairingLock) {
             val code = pairingCodes.rotate() ?: return null
-            Prefs.prefs(appCtx).edit().putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs).commit()
+            // A fresh code is a fresh session: any previous claim dies with the old code.
+            Prefs.prefs(appCtx).edit()
+                .putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs)
+                .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
+                .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
+                .commit()
             window.open(nowMs)
             return code
         }
     }
 
-    fun closePairingWindow() = window.close()
+    fun closePairingWindow() {
+        synchronized(pairingLock) {
+            Prefs.prefs(appCtx).edit()
+                .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
+                .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
+                .commit()
+            window.close()
+        }
+    }
 
     /** Deletes the active code. commit() so a process kill cannot resurrect a burned code. */
     @SuppressLint("ApplySharedPref")
     private fun clearPairing() {
         pairingCodes.invalidate()
-        Prefs.prefs(appCtx).edit().remove(Prefs.KEY_PAIRING_ISSUED_AT).commit()
+        Prefs.prefs(appCtx).edit()
+            .remove(Prefs.KEY_PAIRING_ISSUED_AT)
+            .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
+            .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
+            .commit()
     }
     private fun persistLimiter(limiter: PairingRateLimiter) {
         Prefs.prefs(appCtx).edit()

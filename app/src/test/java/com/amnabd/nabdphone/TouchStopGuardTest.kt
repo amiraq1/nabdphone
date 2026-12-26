@@ -577,4 +577,61 @@ class TouchStopGuardTest {
         assertTrue(waitRes.text.contains(TouchStopGuard.REASON_USER_TOUCH))
         assertEquals(1, sleepCalls)
     }
+
+    @Test
+    fun phoneWaitRechecksPolicyEverySlice() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d = FakeDriver(home)
+        var policyRefusal: String? = null
+        var sleepCalls = 0
+        val waitDriver = object : ControlDriver by d {
+            override fun sleep(ms: Long) {
+                sleepCalls++
+                if (sleepCalls == 1) policyRefusal = "control_disabled"
+            }
+        }
+        val env = ControlEnv(
+            driver = waitDriver,
+            policy = { policyRefusal },
+            extraSensitive = emptyList(),
+            approve = { _, _, _ -> null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            touchGuard = TouchStopGuard(isMonitoringAvailable = { true })
+        )
+        val res = ControlTools.run("phone_wait", JSONObject().put("ms", 2000), env)
+        assertTrue(res.isError)
+        val obj = JSONObject(res.text)
+        assertEquals("control_disabled", obj.getString("reason"))
+        assertFalse(obj.optBoolean("action_dispatched", false))
+        assertEquals(1, sleepCalls)
+    }
+
+    @Test
+    fun touchAfterDispatchReturnsActionDispatchedTrue() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d = FakeDriver(home)
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+        d.onAction = { guard.onRealUserTouch() }
+
+        val afterRes = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, touchGuard = guard)
+        )
+        assertTrue(afterRes.isError)
+        val afterJson = JSONObject(afterRes.text)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, afterJson.getString("reason"))
+        assertTrue(afterJson.getBoolean("action_dispatched"))
+
+        // Subsequent call where touch was already halted before dispatch must NOT set action_dispatched.
+        val beforeRes = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, touchGuard = guard)
+        )
+        assertTrue(beforeRes.isError)
+        val beforeJson = JSONObject(beforeRes.text)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, beforeJson.getString("reason"))
+        assertFalse(beforeJson.optBoolean("action_dispatched", false))
+    }
 }

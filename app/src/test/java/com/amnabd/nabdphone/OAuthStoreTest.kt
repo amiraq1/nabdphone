@@ -20,7 +20,7 @@ class OAuthStoreTest {
         val out = store.registerClient("Test", listOf(redirect), "phone:read", now)
         assertTrue(out is RegisterOutcome.Success)
         out as RegisterOutcome.Success
-        return out.client to out.clientSecret
+        return out.client to out.clientSecret!!
     }
 
     private fun codeFor(store: OAuthStore, clientId: String): String {
@@ -74,7 +74,7 @@ class OAuthStoreTest {
         val store = OAuthStore()
         val (client, secret) = registered(store)
         val pair = exchanged(store, client.clientId, secret)
-        assertEquals(600L, pair.expiresInSeconds)
+        assertEquals(3600L, pair.expiresInSeconds) // 1-hour access tokens
         assertEquals("phone:read", pair.scope)
         val valid = store.validateAccessToken(pair.accessToken, now)
         assertTrue(valid is AccessOutcome.Valid)
@@ -263,5 +263,95 @@ class OAuthStoreTest {
         redeem(store, client.clientId, secret, code)
         store.revokeAll()
         assertFalse(store.serialize().contains(TokenHash.sha256Hex(code)))
+    }
+
+    // ---------- public clients (token_endpoint_auth_method=none) ----------
+
+    @Test fun publicClientRegistersWithoutSecretAndExchangesWithPkceOnly() {
+        val store = OAuthStore()
+        val out = store.registerClient("GrokLike", listOf(redirect), "phone:read", now, "none")
+        assertTrue(out is RegisterOutcome.Success)
+        out as RegisterOutcome.Success
+        assertEquals("none", out.tokenEndpointAuthMethod)
+        assertNull(out.clientSecret)
+        assertNull(out.client.secretHash)
+        assertTrue(out.client.isPublic)
+        assertFalse(store.serialize().contains("secret_hash"))
+
+        // No secret at exchange or refresh: client_id + PKCE verifier is the whole proof.
+        val pair = exchanged(store, out.client.clientId, null)
+        assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
+        val rotated = store.rotateRefreshToken(pair.refreshToken, out.client.clientId, null, now + 1000)
+        assertTrue(rotated is TokenOutcome.Success)
+        // A blank secret (client_secret= / Basic with empty password) also counts as absent.
+        val again = store.rotateRefreshToken(
+            (rotated as TokenOutcome.Success).refreshToken, out.client.clientId, "", now + 2000
+        )
+        assertTrue(again is TokenOutcome.Success)
+    }
+
+    @Test fun publicClientStillNeedsPkceAndRejectsAPresentedSecret() {
+        val store = OAuthStore()
+        val out = store.registerClient("GrokLike", listOf(redirect), "phone:read", now, "none")
+            as RegisterOutcome.Success
+        // Wrong verifier: PKCE is mandatory for public clients too.
+        var code = codeFor(store, out.client.clientId)
+        var res = store.exchangeAuthorizationCode(code, out.client.clientId, redirect, "wrong-verifier-wrong-verifier-wrong-verifie", null, now)
+        assertEquals("invalid_grant", (res as TokenOutcome.Failure).error)
+        // Presenting a secret the client was never issued is refused, not ignored.
+        code = codeFor(store, out.client.clientId)
+        res = store.exchangeAuthorizationCode(code, out.client.clientId, redirect, verifier, "invented-secret", now)
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+    }
+
+    @Test fun confidentialMethodsKeepIssuingSecrets() {
+        val store = OAuthStore()
+        for (method in listOf(null, "client_secret_post", "client_secret_basic")) {
+            val out = store.registerClient("Conf", listOf(redirect), "phone:read", now, method)
+                as RegisterOutcome.Success
+            assertEquals(method ?: "client_secret_post", out.tokenEndpointAuthMethod)
+            assertNotNull(out.clientSecret)
+            assertFalse(out.client.isPublic)
+            val pair = exchanged(store, out.client.clientId, out.clientSecret)
+            assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
+        }
+    }
+
+    @Test fun unsupportedAuthMethodIsRejected() {
+        val store = OAuthStore()
+        for (method in listOf("private_key_jwt", "tls_client_auth", "NONE")) {
+            val out = store.registerClient("X", listOf(redirect), "phone:read", now, method)
+            assertTrue("$method", out is RegisterOutcome.Failure)
+            assertEquals("invalid_client_metadata", (out as RegisterOutcome.Failure).error)
+        }
+        assertEquals(0, store.clientCount())
+    }
+
+    @Test fun publicClientSurvivesSerializationRoundTrip() {
+        val store = OAuthStore()
+        val pub = store.registerClient("Pub", listOf(redirect), "phone:read", now, "none")
+            as RegisterOutcome.Success
+        val conf = store.registerClient("Conf", listOf(redirect), "phone:read", now, null)
+            as RegisterOutcome.Success
+        val restored = OAuthStore.deserialize(store.serialize())
+        val clients = restored.listClients().associateBy { it.name }
+        assertTrue(clients.getValue("Pub").isPublic)
+        assertNull(clients.getValue("Pub").secretHash)
+        assertFalse(clients.getValue("Conf").isPublic)
+        assertEquals(conf.client.secretHash, clients.getValue("Conf").secretHash)
+        // And the restored public client can still complete the flow without a secret.
+        val code = codeFor(restored, pub.client.clientId)
+        val pair = restored.exchangeAuthorizationCode(code, pub.client.clientId, redirect, verifier, null, now)
+        assertTrue(pair is TokenOutcome.Success)
+    }
+
+    @Test fun unknownClientFailsClosedEvenWithNullOrBlankSecret() {
+        val store = OAuthStore()
+        for (secret in listOf(null, "")) {
+            val res = store.exchangeAuthorizationCode("bogus-code", "nonexistent-client", redirect, verifier, secret, now)
+            assertTrue(res is TokenOutcome.Failure)
+            val rot = store.rotateRefreshToken("bogus-refresh", "nonexistent-client", secret, now)
+            assertTrue(rot is TokenOutcome.Failure)
+        }
     }
 }

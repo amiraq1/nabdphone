@@ -23,7 +23,10 @@ data class ClientRecord(
     val createdAtMs: Long,
     /** False until the client completes one authorization-code exchange; unactivated clients are pruned. */
     val activated: Boolean = true
-)
+) {
+    /** A public client (token_endpoint_auth_method=none) has no secret; PKCE is its only proof. */
+    val isPublic: Boolean get() = secretHash == null
+}
 
 data class TokenRecord(
     val tokenHash: String,
@@ -51,7 +54,12 @@ data class CodeRecord(
 )
 
 sealed interface RegisterOutcome {
-    data class Success(val client: ClientRecord, val clientSecret: String) : RegisterOutcome
+    /** [clientSecret] is null for a public client; [tokenEndpointAuthMethod] is the method actually issued. */
+    data class Success(
+        val client: ClientRecord,
+        val clientSecret: String?,
+        val tokenEndpointAuthMethod: String
+    ) : RegisterOutcome
     data class Failure(val error: String, val description: String) : RegisterOutcome
 }
 
@@ -130,7 +138,17 @@ data class ToolOutcome(
 /** Auth surface the HTTP router needs. Implemented by OAuthStore (in-memory) and
  * by PersistentOAuthStore (SharedPreferences-backed) on Android. */
 interface OAuthPort {
-    fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome
+    /**
+     * [tokenEndpointAuthMethod] is the RFC 7591 method the client asked for: "none" registers a
+     * public client (no secret, PKCE mandatory as for every client here), "client_secret_post" /
+     * "client_secret_basic" / null register a confidential client. Anything else is refused.
+     * Many MCP clients only implement the public flow, so ignoring a "none" request and issuing a
+     * secret they never present makes pairing fail after consent with invalid_client.
+     */
+    fun registerClient(
+        name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
+        tokenEndpointAuthMethod: String? = null
+    ): RegisterOutcome
     fun createAuthorizationCode(
         clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
     ): CreateCodeOutcome
@@ -157,6 +175,14 @@ interface BridgeBackend : OAuthPort {
 
     /** True only while the user-opened pairing window is open (and not paused). */
     fun isPairingWindowOpen(nowMs: Long): Boolean
+
+    /**
+     * Called by the router after an authorization-code exchange actually issued tokens.
+     * This — not consent approval — is when the pairing code is burned and the window closes,
+     * so a client whose token exchange fails can retry inside the same window instead of
+     * hitting pairing_closed. Default: nothing to burn (test fakes override to mirror Android).
+     */
+    fun onPairingTokenIssued(clientId: String) {}
     fun isPaused(): Boolean
     fun callTool(name: String, arguments: JSONObject?): ToolOutcome
 
@@ -200,8 +226,11 @@ class OAuthStore private constructor(
 
     private fun verifyClientSecret(clientId: String, secret: String?): Boolean {
         val hash = clients[clientId]?.secretHash
-        if (hash == null) return secret == null // only a client registered without a secret is public
-        if (secret == null) return false // a client that was issued a secret must present it
+        // Fail closed if the client does not exist; only a registered client with no secret is public.
+        if (!clients.containsKey(clientId)) return false
+        // A blank secret counts as absent: some clients send client_secret= or Basic with an empty password.
+        if (hash == null) return secret.isNullOrBlank()
+        if (secret.isNullOrBlank()) return false // a client that was issued a secret must present it
         return TokenHash.equalsHash(secret, hash)
     }
 
@@ -230,8 +259,18 @@ class OAuthStore private constructor(
     }
 
     @Synchronized
-    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome {
+    override fun registerClient(
+        name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
+        tokenEndpointAuthMethod: String?
+    ): RegisterOutcome {
         pruneExpired(nowMs)
+        val authMethod = tokenEndpointAuthMethod?.trim()?.takeIf { it.isNotEmpty() }
+        if (authMethod != null && authMethod !in SUPPORTED_AUTH_METHODS) {
+            return RegisterOutcome.Failure(
+                "invalid_client_metadata",
+                "unsupported token_endpoint_auth_method"
+            )
+        }
         if (clients.size >= MAX_CLIENTS) {
             return RegisterOutcome.Failure("invalid_client_metadata", "client limit reached")
         }
@@ -252,18 +291,23 @@ class OAuthStore private constructor(
         Scope.validate(effective)?.let {
             return RegisterOutcome.Failure(it, "unsupported scope")
         }
-        val secret = randomToken()
+        // Honor "none": a public client gets no secret at all (secretHash stays null, which is
+        // also how persistence round-trips the distinction). PKCE S256 remains mandatory for
+        // every client in authorize/token, so a public client still proves possession of the
+        // verifier. Absent a request we keep the previous confidential default.
+        val issuedMethod = authMethod ?: "client_secret_post"
+        val secret = if (issuedMethod == "none") null else randomToken()
         val client = ClientRecord(
             clientId = UUID.randomUUID().toString(),
             name = cleanName.ifBlank { "MCP client" },
             redirectUris = redirectUris.distinct(),
             scope = effective.joinToString(" "),
-            secretHash = TokenHash.sha256Hex(secret),
+            secretHash = secret?.let { TokenHash.sha256Hex(it) },
             createdAtMs = nowMs,
             activated = false
         )
         clients[client.clientId] = client
-        return RegisterOutcome.Success(client, secret)
+        return RegisterOutcome.Success(client, secret, issuedMethod)
     }
 
     @Synchronized
@@ -478,6 +522,8 @@ class OAuthStore private constructor(
     }
 
     companion object {
+        /** Token-endpoint client authentication methods this server issues and accepts. */
+        val SUPPORTED_AUTH_METHODS = listOf("none", "client_secret_post", "client_secret_basic")
         const val CODE_TTL_MS = 5 * 60 * 1000L
         const val REFRESH_TTL_MS = 30L * 24 * 60 * 60 * 1000L
         /** A redeemed code stays recognisable as long as the refresh token of its family can live. */

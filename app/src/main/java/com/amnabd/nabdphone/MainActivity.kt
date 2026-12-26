@@ -1034,6 +1034,9 @@ class MainActivity : AppCompatActivity() {
         LogPresenter.Tool.RUN_COMMAND -> getString(R.string.log_tool_run_command)
         LogPresenter.Tool.PREVIEW_COMMAND -> getString(R.string.log_tool_preview_command)
         LogPresenter.Tool.REPLY_NOTIFICATION -> getString(R.string.log_tool_reply_notification)
+        LogPresenter.Tool.OAUTH_REGISTER -> getString(R.string.log_tool_oauth_register)
+        LogPresenter.Tool.OAUTH_AUTHORIZE -> getString(R.string.log_tool_oauth_authorize)
+        LogPresenter.Tool.OAUTH_TOKEN -> getString(R.string.log_tool_oauth_token)
         LogPresenter.Tool.UNKNOWN -> getString(R.string.log_tool_unknown)
     }
 
@@ -1062,7 +1065,13 @@ class MainActivity : AppCompatActivity() {
                 getString(R.string.log_result_refused)
             }
         }
-        LogPresenter.ResultKind.ERROR -> getString(R.string.log_result_error)
+        // OAuth failures carry their error code ("error:invalid_client") so a broken pairing
+        // is diagnosable from the log; the code is a fixed machine word, never a secret.
+        LogPresenter.ResultKind.ERROR ->
+            if (result.startsWith("error:")) {
+                val code = "\u200E" + result.removePrefix("error:") + "\u200E"
+                getString(R.string.log_result_error_code, code)
+            } else getString(R.string.log_result_error)
         LogPresenter.ResultKind.OTHER -> getString(R.string.log_result_other)
     }
 
@@ -1732,10 +1741,17 @@ class MainActivity : AppCompatActivity() {
         val inflater = LayoutInflater.from(this)
         for ((index, c) in clients.withIndex()) {
             val row = inflater.inflate(R.layout.item_client, clientsContainer, false)
+            // Name first (self-declared at registration), UUID secondary. The state line is what
+            // tells a completed pairing from an abandoned registration that never got tokens.
+            val displayName = c.name.ifBlank { getString(R.string.client_name_fallback) }
+            row.findViewById<TextView>(R.id.clientNameText).text = displayName
             row.findViewById<TextView>(R.id.clientIdText).text = c.clientId
             val created = getString(R.string.client_created_line, "\u200E" + df.format(java.util.Date(c.createdAtMs)) + "\u200E")
-            row.findViewById<TextView>(R.id.clientCreated).text = created
-            row.contentDescription = getString(R.string.client_row_a11y, c.clientId, created)
+            val state = getString(
+                if (c.activated) R.string.client_state_activated else R.string.client_state_pending
+            )
+            row.findViewById<TextView>(R.id.clientCreated).text = getString(R.string.client_meta_line, created, state)
+            row.contentDescription = getString(R.string.client_row_a11y, displayName, state, created)
             clientsContainer.addView(row)
             if (animateRows && index < 8) {
                 row.alpha = 0f

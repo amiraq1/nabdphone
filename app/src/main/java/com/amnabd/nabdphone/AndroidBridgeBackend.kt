@@ -33,8 +33,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     // ---- OAuthPort delegation ----
 
-    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome =
-        oauth.registerClient(name, redirectUris, scope, nowMs)
+    override fun registerClient(
+        name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
+        tokenEndpointAuthMethod: String?
+    ): RegisterOutcome =
+        oauth.registerClient(name, redirectUris, scope, nowMs, tokenEndpointAuthMethod)
 
     override fun createAuthorizationCode(
         clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
@@ -92,7 +95,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                 return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
             }
             // One code source (PairingCodes, shared with the UI). Digit scripts and invisible direction
-            // marks are normalized; the 10-minute life and single use are enforced by PairingSession.
+            // marks are normalized; the 10-minute life is enforced by PairingSession. Single use is
+            // enforced at token issuance (onPairingTokenIssued), not here: burning the code on
+            // consent alone stranded clients whose token exchange then failed — their retry hit
+            // pairing_closed and every attempt created yet another registered client.
             val expected = pairingCodes.current()
             if (expected == null) {
                 // A stored but unreadable code is not a wrong guess; no stored code means used/expired/revoked.
@@ -101,9 +107,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             val session = PairingSession(expected, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L))
             return when (session.check(PairingDigits.normalize(code), nowMs)) {
                 PairingSession.Result.OK -> {
-                    // Single use: burn the code before anything else can happen.
-                    clearPairing()
-                    window.close() // one pairing per window
+                    // Correct entry still resets the guess limiter; failures below still feed it.
                     limiter.recordSuccess()
                     persistLimiter(limiter)
                     PairingCheck.Ok
@@ -119,6 +123,18 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     override fun isPairingWindowOpen(nowMs: Long): Boolean = window.isOpen(nowMs, isPaused())
+
+    /**
+     * One pairing per window, completed: only once tokens were actually issued is the code
+     * burned and the window closed. Until then the user can retry a failed exchange with the
+     * same code inside the same window.
+     */
+    override fun onPairingTokenIssued(clientId: String) {
+        synchronized(pairingLock) {
+            clearPairing()
+            window.close()
+        }
+    }
 
     /**
      * Opens the 10-minute pairing window with a freshly rotated code (through the shared PairingCodes,

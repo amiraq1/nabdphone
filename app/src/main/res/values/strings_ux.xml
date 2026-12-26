@@ -79,7 +79,11 @@
     <string name="undo_action">تراجع</string>
     <string name="clients_section_title">العملاء والوصول</string>
     <string name="client_created_line">أُنشئ في %1$s</string>
-    <string name="client_row_a11y">العميل %1$s، %2$s</string>
+    <string name="client_name_fallback">عميل MCP</string>
+    <string name="client_state_activated">مفعّل — اكتمل الربط</string>
+    <string name="client_state_pending">بانتظار إكمال الربط</string>
+    <string name="client_meta_line">%1$s · %2$s</string>
+    <string name="client_row_a11y">العميل %1$s، %2$s، %3$s</string>
 
     <!-- Protection: remote access (collapsed by default) -->
     <string name="remote_summary_local">محلي فقط — لا حاجة لتغييره عادةً</string>
@@ -138,7 +142,11 @@
     <string name="log_tool_run_command">تشغيل أمر مسجّل</string>
     <string name="log_tool_preview_command">معاينة أمر مسجّل</string>
     <string name="log_tool_reply_notification">الرد على إشعار</string>
+    <string name="log_tool_oauth_register">تسجيل عميل جديد (اقتران)</string>
+    <string name="log_tool_oauth_authorize">موافقة الاقتران</string>
+    <string name="log_tool_oauth_token">إصدار رمز الوصول</string>
     <string name="log_tool_unknown">عملية أخرى</string>
+    <string name="log_result_error_code">تعذّرت العملية — %1$s</string>
     <string name="log_row_a11y">%1$s، %2$s، %3$s</string>
     <string name="log_meta_with_client">%1$s · %2$s</string>
     <string name="log_time_now">الآن</string>

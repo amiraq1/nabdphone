@@ -31,6 +31,12 @@ class TimedControl(private val clock: () -> Long = System::currentTimeMillis) {
         }
     }
 
+    /** Unconditionally clears any in-memory timer and invokes [disablePersisted] at process start. */
+    fun resetOnProcessStart(disablePersisted: () -> Unit) {
+        clear()
+        disablePersisted()
+    }
+
     fun isActive(): Boolean = synchronized(lock) { expiresAtMs != null }
 
     fun remainingMs(): Long? = synchronized(lock) {
@@ -87,6 +93,19 @@ object TimedControlGate {
         timer.clear()
     }
 
+    /**
+     * Called once per OS process from [NabdPhoneApplication.onCreate]: clears any in-memory timer
+     * and forces [Prefs.KEY_CONTROL_ENABLED] to false (for both timed and manual sessions).
+     */
+    @Synchronized
+    fun resetControlOnProcessStart(ctx: Context) {
+        cancelScheduled()
+        val appCtx = ctx.applicationContext
+        timer.resetOnProcessStart {
+            Prefs.prefs(appCtx).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).commit()
+        }
+    }
+
     @Synchronized
     fun clearAndDisableIfActive(ctx: Context) {
         val wasActive = timer.isActive()
@@ -111,7 +130,9 @@ object TimedControlGate {
     }
 
     private fun disableControl(ctx: Context, reason: String) {
-        Prefs.prefs(ctx).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).apply()
+        Prefs.prefs(ctx).edit()
+            .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
+            .commit()
         PhoneAccessibilityService.instance?.touchGuard?.onPaused()
         try {
             OperationLog.append(ctx, "timed_control", "system", reason)

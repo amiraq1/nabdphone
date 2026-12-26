@@ -68,7 +68,9 @@ set CLASSPATH=%APP_HOME%\gradle\wrapper\gradle-wrapper.jar
 
 :end
 @rem End local scope for the variables with windows NT shell
+if not "%ERRORLEVEL%"=="0" goto fail
 if "%OS%"=="Windows_NT" endlocal
+exit /b 0
 
 :fail
 exit /b 1

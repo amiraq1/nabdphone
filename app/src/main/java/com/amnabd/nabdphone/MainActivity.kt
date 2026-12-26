@@ -106,6 +106,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var guardSwitch: MaterialSwitch
     private lateinit var pauseSwitch: MaterialSwitch
     private lateinit var controlEnabledSwitch: MaterialSwitch
+    private lateinit var controlEnabledDetail: TextView
     private lateinit var controlIndicatorSwitch: MaterialSwitch
     private lateinit var startOnBootSwitch: MaterialSwitch
     private lateinit var packagesChips: ChipGroup
@@ -176,6 +177,7 @@ class MainActivity : AppCompatActivity() {
     private val ticker = object : Runnable {
         override fun run() {
             refreshBridgeUi()
+            refreshControlTimerUi()
             showPendingApproval()
             updateOneTaskBanner()
             handler.postDelayed(this, 1000)
@@ -301,6 +303,7 @@ class MainActivity : AppCompatActivity() {
         guardSwitch = findViewById(R.id.guardSwitch)
         pauseSwitch = findViewById(R.id.pauseSwitch)
         controlEnabledSwitch = findViewById(R.id.controlEnabledSwitch)
+        controlEnabledDetail = findViewById(R.id.controlEnabledDetail)
         controlIndicatorSwitch = findViewById(R.id.controlIndicatorSwitch)
         startOnBootSwitch = findViewById(R.id.startOnBootSwitch)
         packagesChips = findViewById(R.id.packagesChips)
@@ -612,27 +615,75 @@ class MainActivity : AppCompatActivity() {
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, checked).apply()
             if (checked) {
                 OneTaskAllow.get(this).onPause()
+                TimedControlGate.clearAndDisableIfActive(this)
                 ApprovalGate.queue.cancelAll()
                 refreshOpsLog()
             }
             updateOneTaskBanner()
+            refreshControlTimerUi()
             refreshBridgeUi()
         }
         findViewById<MaterialButton>(R.id.openAccessibility).setOnClickListener { openAccessibilitySettings() }
         findViewById<MaterialButton>(R.id.openSmartTools).setOnClickListener { showSmartToolsSheet() }
 
         controlEnabledSwitch.isChecked = Prefs.controlEnabled(this)
+        refreshControlTimerUi()
         controlEnabledSwitch.setOnCheckedChangeListener { sw, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener
             if (!checked) {
+                TimedControlGate.clear()
                 Prefs.prefs(this).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).apply()
                 ApprovalGate.queue.cancelAll()
+                refreshControlTimerUi()
             } else {
+                val options = arrayOf(
+                    getString(R.string.control_duration_15m),
+                    getString(R.string.control_duration_1h),
+                    getString(R.string.control_duration_manual)
+                )
+                val durations = longArrayOf(
+                    TimedControl.DURATION_15_MIN_MS,
+                    TimedControl.DURATION_1_HOUR_MS,
+                    -1L
+                )
+                var selectedIdx = 0
+                val container = android.widget.LinearLayout(this).apply {
+                    orientation = android.widget.LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(12), dp(20), dp(4))
+                }
+                val msgView = TextView(this).apply {
+                    text = getString(R.string.control_confirm_message)
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink))
+                    textSize = 14f
+                }
+                val radioGroup = RadioGroup(this).apply {
+                    orientation = RadioGroup.VERTICAL
+                    setPadding(0, dp(12), 0, 0)
+                }
+                options.forEachIndexed { idx, label ->
+                    val rb = android.widget.RadioButton(this).apply {
+                        id = View.generateViewId()
+                        text = label
+                        setTextColor(ContextCompat.getColor(this@MainActivity, R.color.ink))
+                        isChecked = idx == 0
+                        setOnCheckedChangeListener { _, isChecked -> if (isChecked) selectedIdx = idx }
+                    }
+                    radioGroup.addView(rb)
+                }
+                container.addView(msgView)
+                container.addView(radioGroup)
                 AlertDialog.Builder(this)
                     .setTitle(R.string.control_confirm_title)
-                    .setMessage(R.string.control_confirm_message)
+                    .setView(container)
                     .setPositiveButton(R.string.control_confirm_ok) { _, _ ->
+                        val chosen = durations[selectedIdx]
+                        if (chosen > 0L) {
+                            TimedControlGate.start(this, chosen)
+                        } else {
+                            TimedControlGate.clear()
+                        }
                         Prefs.prefs(this).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, true).apply()
+                        refreshControlTimerUi()
                     }
                     .setNegativeButton(R.string.cancel_button) { _, _ -> syncSwitch(sw, false) }
                     .setOnCancelListener { syncSwitch(sw, false) }
@@ -1322,6 +1373,7 @@ class MainActivity : AppCompatActivity() {
         statusDetail.setText(if (enabled) R.string.status_on_detail else R.string.status_off_detail)
         loadPairingCode()
         refreshBridgeUi()
+        refreshControlTimerUi()
         refreshClients()
         currentLogFilter = filterFromChip(logFilterGroup.checkedChipId)
         refreshOpsLog()
@@ -1330,6 +1382,24 @@ class MainActivity : AppCompatActivity() {
         handler.removeCallbacks(ticker)
         handler.postDelayed(ticker, 1000)
         if (onboardingVisible) startOnboardingMotion(settledOnly = true)
+    }
+
+    private fun refreshControlTimerUi() {
+        TimedControlGate.checkAndExpire(this)
+        val enabled = Prefs.controlEnabled(this)
+        if (controlEnabledSwitch.isChecked != enabled) {
+            syncSwitch(controlEnabledSwitch, enabled)
+        }
+        val rem = TimedControlGate.timer.remainingMs()
+        if (enabled && rem != null) {
+            val totalSec = ((rem + 999L) / 1000L).coerceAtLeast(0L)
+            val mins = totalSec / 60L
+            val secs = totalSec % 60L
+            val formatted = String.format(java.util.Locale.US, "%02d:%02d", mins, secs)
+            controlEnabledDetail.text = getString(R.string.control_enabled_timed_detail, formatted)
+        } else {
+            controlEnabledDetail.setText(R.string.control_enabled_detail)
+        }
     }
 
     override fun onPause() {

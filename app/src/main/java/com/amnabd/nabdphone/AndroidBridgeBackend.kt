@@ -68,6 +68,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         window.close()
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
+        TimedControlGate.clearAndDisableIfActive(appCtx)
         ApprovalGate.queue.cancelAll()
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
@@ -194,6 +195,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
         // Cheap refusals first so a disabled bridge never touches the screen.
         if (isPaused()) return ControlTools.refuse("paused")
+        TimedControlGate.checkAndExpire(appCtx)
         if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         return ControlTools.run(name, arguments, controlEnv(service, name, call))
@@ -219,6 +221,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     private fun runCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (isPaused()) return ControlTools.refuse("paused")
+        TimedControlGate.checkAndExpire(appCtx)
         if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         val pkg = arguments?.optString("package_name", "").orEmpty()
@@ -302,7 +305,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             ?: return ControlTools.refuse("accessibility_unavailable")
         return executeNotificationReply(
             isPaused = { isPaused() },
-            controlEnabled = { Prefs.controlEnabled(appCtx) },
+            controlEnabled = {
+                TimedControlGate.checkAndExpire(appCtx)
+                Prefs.controlEnabled(appCtx)
+            },
             touchGuard = guard,
             validate = {
                 val extras = Prefs.extraSensitive(appCtx)

@@ -1,0 +1,121 @@
+package com.amnabd.nabdphone
+
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+
+/**
+ * Pure JVM, memory-only timed control session.
+ *
+ * Uses a monotonic [clock] (in production, [SystemClock.elapsedRealtime]) so wall-clock
+ * adjustments cannot extend an active session, and stores nothing on disk so any process or
+ * service restart clears the timed grant.
+ */
+class TimedControl(private val clock: () -> Long = System::currentTimeMillis) {
+    private val lock = Any()
+    private var expiresAtMs: Long? = null
+
+    fun start(durationMs: Long): Long {
+        require(durationMs in 1..MAX_DURATION_MS) { "durationMs must be in 1..$MAX_DURATION_MS" }
+        synchronized(lock) {
+            val exp = clock() + durationMs
+            expiresAtMs = exp
+            return exp
+        }
+    }
+
+    fun clear() {
+        synchronized(lock) {
+            expiresAtMs = null
+        }
+    }
+
+    fun isActive(): Boolean = synchronized(lock) { expiresAtMs != null }
+
+    fun remainingMs(): Long? = synchronized(lock) {
+        val exp = expiresAtMs ?: return@synchronized null
+        (exp - clock()).coerceAtLeast(0L)
+    }
+
+    fun isExpired(): Boolean = synchronized(lock) {
+        val exp = expiresAtMs ?: return@synchronized false
+        clock() >= exp
+    }
+
+    /**
+     * Atomically clears the session and invokes [onExpired] if the deadline has been reached.
+     * Returns true when this call expired an active session.
+     */
+    fun expireIfDue(onExpired: () -> Unit): Boolean {
+        val due = synchronized(lock) {
+            val exp = expiresAtMs ?: return@synchronized false
+            if (clock() < exp) return@synchronized false
+            expiresAtMs = null
+            true
+        }
+        if (due) onExpired()
+        return due
+    }
+
+    companion object {
+        const val DURATION_15_MIN_MS = 15 * 60_000L
+        const val DURATION_1_HOUR_MS = 60 * 60_000L
+        const val MAX_DURATION_MS = 24 * 60 * 60_000L
+    }
+}
+
+/** Process-wide memory-only gate for timed control on Android. */
+object TimedControlGate {
+    val timer = TimedControl { SystemClock.elapsedRealtime() }
+    private val main = Handler(Looper.getMainLooper())
+    private var expiryRunnable: Runnable? = null
+
+    @Synchronized
+    fun start(ctx: Context, durationMs: Long) {
+        cancelScheduled()
+        timer.start(durationMs)
+        val appCtx = ctx.applicationContext
+        val r = Runnable { checkAndExpire(appCtx) }
+        expiryRunnable = r
+        main.postDelayed(r, durationMs)
+    }
+
+    @Synchronized
+    fun clear() {
+        cancelScheduled()
+        timer.clear()
+    }
+
+    @Synchronized
+    fun clearAndDisableIfActive(ctx: Context) {
+        val wasActive = timer.isActive()
+        cancelScheduled()
+        timer.clear()
+        if (wasActive) {
+            disableControl(ctx.applicationContext, "cleared")
+        }
+    }
+
+    fun checkAndExpire(ctx: Context): Boolean {
+        val appCtx = ctx.applicationContext
+        return timer.expireIfDue {
+            synchronized(this) { cancelScheduled() }
+            disableControl(appCtx, "expired")
+        }
+    }
+
+    private fun cancelScheduled() {
+        expiryRunnable?.let { main.removeCallbacks(it) }
+        expiryRunnable = null
+    }
+
+    private fun disableControl(ctx: Context, reason: String) {
+        Prefs.prefs(ctx).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).apply()
+        PhoneAccessibilityService.instance?.touchGuard?.onPaused()
+        try {
+            OperationLog.append(ctx, "timed_control", "system", reason)
+        } catch (_: Exception) {
+        }
+    }
+}

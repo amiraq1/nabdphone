@@ -72,6 +72,7 @@ class BridgeService : Service() {
         if (intent?.action == ACTION_PAUSE) {
             // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
             OneTaskAllow.get(this).onPause()
+            TimedControlGate.clearAndDisableIfActive(this)
             ApprovalGate.queue.cancelAll()
             unregisterNetworkCallback()
             PairingWindowController(PrefsWindowStore(this)).close()
@@ -120,6 +121,7 @@ class BridgeService : Service() {
     }
     override fun onDestroy() {
         OneTaskAllow.get(this).onBridgeStopped()
+        TimedControlGate.clearAndDisableIfActive(this)
         unregisterNetworkCallback()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(prefsListener)
         TunnelSupervisor.removeListener(tunnelListener)

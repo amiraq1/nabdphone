@@ -106,4 +106,28 @@ class NotificationFilterTest {
             NotificationFilter.replyRefusal("com.chat.app", true, "ok", emptyList(), replyAllowlist = setOf("com.chat.app"))
         )
     }
+
+    @Test
+    fun notificationReadAndReplyAreRefusedWhenScreenLocked() {
+        assertEquals(
+            "screen_locked",
+            AndroidBridgeBackend.notificationReadRefusal(paused = false, screenLocked = true, bridgeAvailable = true)
+        )
+        assertNull(
+            AndroidBridgeBackend.notificationReadRefusal(paused = false, screenLocked = false, bridgeAvailable = true)
+        )
+
+        var replySent = false
+        val replyRes = AndroidBridgeBackend.executeNotificationReply(
+            isPaused = { false },
+            isScreenLocked = { true },
+            controlEnabled = { false },
+            touchGuard = null,
+            validate = { null },
+            sendReply = { replySent = true; null }
+        )
+        assertTrue(replyRes.isError)
+        assertFalse(replySent)
+        assertEquals("screen_locked", org.json.JSONObject(replyRes.text).getString("reason"))
+    }
 }

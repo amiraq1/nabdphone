@@ -25,9 +25,11 @@ object ReadPolicy {
         guard: Boolean,
         packageName: String?,
         extras: List<String>,
-        allow: OneTaskAllowManager? = null
+        allow: OneTaskAllowManager? = null,
+        screenLocked: Boolean = false
     ): String? = when {
         paused -> "paused"
+        screenLocked -> "screen_locked"
         packageName.isNullOrBlank() -> "unknown_foreground"
         isSelf(packageName) -> "self_app"
         guard && SensitiveApps.isSensitive(packageName, extras) ->

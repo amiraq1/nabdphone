@@ -334,10 +334,13 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun denied(pkg: String?): String? = ReadPolicy.refusal(
-        Prefs.pauseOn(this), Prefs.guardOn(this), pkg, Prefs.extraSensitive(this), OneTaskAllow.get(this)
+        Prefs.pauseOn(this), Prefs.guardOn(this), pkg, Prefs.extraSensitive(this),
+        OneTaskAllow.get(this), screenLocked = isDeviceLocked()
     )
 
     fun readTree(mode: String = "full"): String {
+        if (Prefs.pauseOn(this)) return refusal("paused")
+        if (isDeviceLocked()) return refusal("screen_locked")
         if (mode == "interactive") {
             val pkg = currentForegroundPackage()
             denied(pkg)?.let { return refusal(it) }
@@ -371,6 +374,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     fun screenshot(maxWidth: Int, onResult: (String) -> Unit) {
         if (maxWidth !in 1..4096) { onResult(refusal("invalid_width")); return }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(refusal("unsupported")); return }
+        if (isDeviceLocked()) { onResult(refusal("screen_locked")); return }
         val pkg = currentForegroundPackage()
         denied(pkg)?.let { onResult(refusal(it)); return }
         windowsRefusal()?.let { onResult(refusal(it.reason, it.detail)); return }

@@ -254,9 +254,13 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
      * Read-only: the control switch does not gate it, only the pause does. The orb shows READING via
      * notifyOrbRead (never the control indicator/driver). Refusals are fail-closed.
      */
+    private fun isDeviceLocked(): Boolean =
+        (appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+
     private fun previewCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (Scope.READ !in call.scopes) return ControlTools.refuse("insufficient_scope")
         if (isPaused()) return ControlTools.refuse("paused")
+        if (isDeviceLocked()) return ControlTools.refuse("screen_locked")
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         // Exact argument shape and param parsing as runCommand: non-string values are invalid_params.
         val pkg = arguments?.optString("package_name", "").orEmpty()
@@ -403,6 +407,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private fun readTreeTool(arguments: JSONObject?): ToolOutcome {
         try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_tree") } catch (_: Exception) {}
         if (isPaused()) return refuse("paused")
+        if (isDeviceLocked()) return refuse("screen_locked")
         val mode = arguments?.optString("mode", "full")?.lowercase() ?: "full"
         if (mode != "full" && mode != "interactive") return refuse("invalid_arguments")
         val service = PhoneAccessibilityService.instance ?: return refuse("accessibility_unavailable")
@@ -412,6 +417,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     private fun screenshotTool(arguments: JSONObject?): ToolOutcome {
         if (isPaused()) return refuse("paused")
+        if (isDeviceLocked()) return refuse("screen_locked")
         val service = PhoneAccessibilityService.instance ?: return refuse("accessibility_unavailable")
         val maxWidth = arguments?.optInt("maxWidth", 1080) ?: 1080
         if (maxWidth !in 1..4096) return refuse("invalid_width")

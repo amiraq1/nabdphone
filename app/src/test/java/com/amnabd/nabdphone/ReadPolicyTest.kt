@@ -16,4 +16,9 @@ class ReadPolicyTest {
         assertNull(ReadPolicy.refusal(false, true, "com.example.app", emptyList()))
         assertEquals("sensitive_app", ReadPolicy.refusal(false, true, "com.foo.app.debug", listOf("com.foo.app")))
     }
+    @Test fun screenLockedRefusesReadsEvenWhenPackageUnknownOrAllowed() {
+        assertEquals("screen_locked", ReadPolicy.refusal(false, false, "com.example.app", emptyList(), screenLocked = true))
+        assertEquals("screen_locked", ReadPolicy.refusal(false, true, null, emptyList(), screenLocked = true))
+        assertEquals("paused", ReadPolicy.refusal(true, true, "com.example.app", emptyList(), screenLocked = true))
+    }
 }

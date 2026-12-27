@@ -1,3 +1,26 @@
+# Verification - Screen Lock Read Refusal (`fix/screen-lock-read-refusal`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Verified on real device
+
+- **Screen lock (`phone_status`)**: `"foreground_state":"locked"`, `"foreground_package":"com.android.systemui"`, `"control_enabled":false`.
+- **`phone_get_tree` (`mode="full"`)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_tree` (`mode="interactive"`)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_screenshot`**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_scroll`**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_notifications` (inspected unchanged)**: Returned `isError: false` (`10,469` chars) while locked (no `screen_locked` check on `getNotifications()`).
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`ReadPolicyTest.screenLockedRefusesReadsEvenWhenPackageUnknownOrAllowed`).
+
+## Not tested on device
+
+- `phone_preview_command` on lock screen (لم يُختبر على الهاتف).
+- `phone_reply_notification` on lock screen (لم يُختبر على الهاتف؛ في الكود لا يتحقق من `isDeviceLocked()` مباشرة).
+
+---
 # Verification - Phase 0 Real-Device Check (main + TouchWatchOverlay fix)
 
 Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`.

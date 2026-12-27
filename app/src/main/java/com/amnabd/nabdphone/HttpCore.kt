@@ -22,6 +22,12 @@ class HttpRequest(
     /** Framing could not be parsed (bad chunk size, bad Content-Length). Router answers 400. */
     val malformed: Boolean = false
 ) {
+    /**
+     * Set by the router only when credential validation actually succeeded.
+     * Default false: presenting a token, or reaching a public route, is not
+     * authentication. Gates diagnostic headers (Server-Timing) on public Funnel.
+     */
+    var authenticated: Boolean = false
     val path: String get() = target.substringBefore('?')
     val query: Map<String, String> get() = HttpCore.parseParameters(target.substringAfter('?', ""))
 

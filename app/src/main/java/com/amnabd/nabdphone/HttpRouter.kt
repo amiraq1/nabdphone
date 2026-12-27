@@ -591,6 +591,8 @@ class HttpRouter(
                 mapOf("WWW-Authenticate" to www)
             )
         }
+        // Validation succeeded: this, and only this, marks the request authenticated.
+        req.authenticated = true
         val clientId = valid.clientId
         val scopes = Scope.parse(valid.scope).toSet()
         val text = req.bodyText().trim()

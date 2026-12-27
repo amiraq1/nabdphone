@@ -233,12 +233,11 @@ object LocalServer {
                     )
                 }
                 val routedNs = System.nanoTime()
-                // Funnel is public: timing goes only to a request that presented
-                // credentials and was not refused for them (401/403). Discovery and
-                // other unauthenticated responses carry no Server-Timing.
-                val authenticated = request.header("Authorization") != null &&
-                    response.status != 401 && response.status != 403
-                val timed = if (!authenticated) response else HttpResponse(
+                // Funnel is public: timing goes only to a request whose credentials
+                // the router actually validated (request.authenticated, default false).
+                // A random token on a public route, or an error answered before auth,
+                // carries no Server-Timing.
+                val timed = if (!request.authenticated) response else HttpResponse(
                     response.status,
                     LinkedHashMap(response.headers).apply {
                         put(

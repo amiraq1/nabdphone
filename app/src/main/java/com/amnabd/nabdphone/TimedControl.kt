@@ -141,6 +141,20 @@ object TimedControlGate {
     }
 
     @Synchronized
+    fun stopControl(ctx: Context, reason: String) {
+        val appCtx = ctx.applicationContext
+        val wasActive = Prefs.controlEnabled(appCtx) || timer.isActive()
+        cancelScheduled()
+        timer.clear()
+        if (wasActive) {
+            disableControl(appCtx, reason)
+        } else {
+            PhoneAccessibilityService.instance?.touchGuard?.onPaused()
+        }
+        PhoneAccessibilityService.instance?.cancelActiveGesture()
+    }
+
+    @Synchronized
     fun forceDisable(ctx: Context) {
         val wasActive = timer.isActive()
         cancelScheduled()
@@ -169,6 +183,7 @@ object TimedControlGate {
             .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
             .commit()
         PhoneAccessibilityService.instance?.touchGuard?.onPaused()
+        StopControlTileService.requestTileUpdate(ctx)
         if (reason != null) {
             try {
                 OperationLog.append(ctx, "timed_control", "system", reason)

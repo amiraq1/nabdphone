@@ -1,3 +1,31 @@
+# Verification - Stop Control Notification Action & Quick Settings Tile (`feat/stop-tile-and-notification`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Verified on real device
+
+- **Persistent notification `إيقاف التحكم` (`BridgeService.ACTION_STOP_CONTROL`)**:
+  - Uses `VISIBILITY_PRIVATE` + `setPublicVersion` so the lock screen only shows the title (`جسر نبض فون`) and `إيقاف التحكم` action (no hostnames, IPs, URLs, pairing codes, or app names).
+  - After `phone_scroll` (`ok: true`) and opening the notification shade via `adb shell cmd statusbar expand-notifications` (`control_enabled: true`, `control_mode: timed`), tapping `إيقاف التحكم` immediately set `control_enabled=false`, `control_mode=off`, kept `paused=false` and `bridge_running=true`.
+  - When pulling down the notification shade manually during an active `phone_scroll` loop, `stop_source=user_touch deviceId=5` arrived first (on the shade-pull touch) and halted the session at `NOTIF_SCROLL_17` with `user_touch`.
+- **Quick Settings Tile `إيقاف التحكم` (`StopControlTileService`)**:
+  - After `phone_scroll` (`ok: true`) and opening Quick Settings via `adb shell cmd statusbar expand-settings` (`control_enabled: true`, `control_mode: timed`), tapping the `إيقاف التحكم` tile immediately set `control_enabled=false`, `control_mode=off`, kept `paused=false` and `bridge_running=true`.
+- **Lock screen**:
+  - Tapping `إيقاف التحكم` in the notification and the `إيقاف التحكم` Quick Settings Tile on the lock screen did not enable or resume control (`control_enabled=false`, `control_mode=off`, `paused=false`, `bridge_running=true`), and `phone_scroll` remained refused with `screen_locked`.
+
+## Not proven on this device
+
+- `adb shell cmd statusbar click-tile` (even after `add-tile`) did not trigger `TileService.onClick()` on Xiaomi MIUI Control Center, so no-touch `click-tile` isolation was not proven on this device.
+
+## Refusal code after button stop
+
+- When `TimedControlGate.stopControl` runs without a prior `user_touch`, `control_enabled` becomes `false` (`touchGuard.isHalted()` remains `false`), so subsequent control calls refuse with `control_disabled` (verified in `StopControlTest`). When the user physically taps the screen to pull the shade/tap the button, `TouchWatchOverlay` also fires `user_touch`.
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`StopControlTest.tileStateReflectsControlActiveOnlyAndActionsAreDistinct`, `StopControlTest.stopDuringInFlightWaitCancelsImmediatelyAndNeverResumesControl`).
+
+---
 # Verification - Final `main` (`7c988f9`) Real-Device Run
 
 Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`.

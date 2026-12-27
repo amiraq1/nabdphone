@@ -708,6 +708,7 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_START_ON_BOOT, checked).apply()
         }
+        setupSessionAllowlists()
         findViewById<MaterialButton>(R.id.openNotificationAccess).setOnClickListener {
             try {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
@@ -740,10 +741,14 @@ class MainActivity : AppCompatActivity() {
         expandRemote(Prefs.netMode(this).external)
     }
 
-    private fun renderPackages() {
-        val list = Prefs.extraSensitive(this)
-        packagesChips.removeAllViews()
-        packagesEmpty.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
+    private fun renderPackageChips(
+        list: List<String>,
+        chips: ChipGroup,
+        emptyView: TextView,
+        onRemove: (String) -> Unit
+    ) {
+        chips.removeAllViews()
+        emptyView.visibility = if (list.isEmpty()) View.VISIBLE else View.GONE
         val muted = ContextCompat.getColor(this, R.color.muted)
         val card = ContextCompat.getColor(this, R.color.card)
         val stroke = ContextCompat.getColor(this, R.color.stroke)
@@ -760,9 +765,70 @@ class MainActivity : AppCompatActivity() {
                 chipMinHeight = dp(48).toFloat()
                 textDirection = View.TEXT_DIRECTION_LTR
                 contentDescription = getString(R.string.package_chip_a11y, pkg)
-                setOnCloseIconClickListener { removePackage(pkg) }
+                setOnCloseIconClickListener { onRemove(pkg) }
             }
-            packagesChips.addView(chip)
+            chips.addView(chip)
+        }
+    }
+
+    private fun renderPackages() {
+        renderPackageChips(Prefs.extraSensitive(this), packagesChips, packagesEmpty, ::removePackage)
+    }
+
+    private fun setupSessionAllowlists() {
+        findViewById<MaterialButton>(R.id.addControlAllowlist).setOnClickListener {
+            addToPackagePref(
+                findViewById(R.id.controlAllowlistInput),
+                Prefs.KEY_CONTROL_ALLOWLIST,
+                ::refreshAllowlists
+            )
+        }
+        findViewById<MaterialButton>(R.id.addReplyAllowlist).setOnClickListener {
+            addToPackagePref(
+                findViewById(R.id.replyAllowlistInput),
+                Prefs.KEY_REPLY_ALLOWLIST,
+                ::refreshAllowlists
+            )
+        }
+        refreshAllowlists()
+    }
+
+    private fun refreshAllowlists() {
+        renderPackageChips(
+            Prefs.controlAllowlist(this).toList().sorted(),
+            findViewById(R.id.controlAllowlistChips),
+            findViewById(R.id.controlAllowlistEmpty)
+        ) { pkg -> removeFromPackagePref(Prefs.KEY_CONTROL_ALLOWLIST, pkg, ::refreshAllowlists) }
+        renderPackageChips(
+            Prefs.replyAllowlist(this).toList().sorted(),
+            findViewById(R.id.replyAllowlistChips),
+            findViewById(R.id.replyAllowlistEmpty)
+        ) { pkg -> removeFromPackagePref(Prefs.KEY_REPLY_ALLOWLIST, pkg, ::refreshAllowlists) }
+    }
+
+    private fun addToPackagePref(input: EditText, prefKey: String, onUpdated: () -> Unit) {
+        val parsed = PackageList.parse(input.text.toString())
+        if (parsed.isEmpty() || PackageList.invalid(parsed).isNotEmpty()) {
+            input.error = getString(R.string.packages_invalid)
+            showMessage(getString(R.string.packages_invalid))
+            return
+        }
+        val current = PackageList.parse(Prefs.prefs(this).getString(prefKey, "").orEmpty())
+        val merged = (current + parsed).distinct()
+        Prefs.prefs(this).edit().putString(prefKey, merged.joinToString(",")).apply()
+        input.setText("")
+        input.error = null
+        onUpdated()
+        showMessage(getString(R.string.package_added_ux))
+    }
+
+    private fun removeFromPackagePref(prefKey: String, pkg: String, onUpdated: () -> Unit) {
+        val before = PackageList.parse(Prefs.prefs(this).getString(prefKey, "").orEmpty())
+        Prefs.prefs(this).edit().putString(prefKey, before.filter { it != pkg }.joinToString(",")).apply()
+        onUpdated()
+        showMessage(getString(R.string.package_removed_ux), getString(R.string.undo_action)) {
+            Prefs.prefs(this).edit().putString(prefKey, before.joinToString(",")).apply()
+            onUpdated()
         }
     }
 
@@ -1389,6 +1455,7 @@ class MainActivity : AppCompatActivity() {
         refreshBridgeUi()
         refreshClients()
         refreshOpsLog()
+        refreshAllowlists()
         updateOneTaskBanner()
         showMessage(getString(R.string.revoked_all_toast))
     }

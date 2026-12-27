@@ -360,14 +360,41 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     private fun phoneStatusJson(): String {
+        TimedControlGate.checkAndExpire(appCtx)
+        val service = PhoneAccessibilityService.instance
+        val locked = (appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+        val fgPkg = service?.foregroundPackage()
+        val fgState = when {
+            service == null -> "unavailable"
+            locked -> "locked"
+            fgPkg.isNullOrBlank() -> "unknown"
+            ReadPolicy.isSelf(fgPkg) -> "self_app"
+            fgPkg == WindowPolicy.SYSTEM_UI_PACKAGE -> "system_ui"
+            SensitiveApps.isSensitive(fgPkg, Prefs.extraSensitive(appCtx)) -> "sensitive"
+            else -> "ready"
+        }
+        val controlEnabled = Prefs.controlEnabled(appCtx)
+        val remainingMs = TimedControlGate.timer.remainingMs()
+        val controlMode = when {
+            !controlEnabled -> "off"
+            TimedControlGate.timer.isActive() -> "timed"
+            else -> "manual"
+        }
         val obj = JSONObject()
             .put("paused", isPaused())
             .put("guard_on", Prefs.guardOn(appCtx))
-            .put("accessibility_enabled", PhoneAccessibilityService.instance != null)
+            .put("accessibility_enabled", service != null)
             .put("bridge_running", LocalServer.running)
             .put("paired_clients", clientCount())
             .put("mcp_url", HttpRouter.MCP_URL)
             .put("bind", "127.0.0.1")
+            .put("foreground_state", fgState)
+            .put("foreground_package", fgPkg ?: JSONObject.NULL)
+            .put("control_enabled", controlEnabled)
+            .put("control_mode", controlMode)
+            .put("control_remaining_ms", remainingMs ?: JSONObject.NULL)
+            .put("net_mode", Prefs.netMode(appCtx).name.lowercase())
+            .put("allow_control_in_funnel", Prefs.allowControlInFunnel(appCtx))
         return obj.toString()
     }
 
@@ -453,7 +480,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private fun refuse(reason: String): ToolOutcome =
         ToolOutcome(
             true,
-            JSONObject().put("refused", true).put("reason", reason).toString(),
+            ToolsDispatcher.refusalText(reason),
             "refused:$reason"
         )
 }

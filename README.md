@@ -49,7 +49,10 @@
 
 ## حدود التحقق
 
-راجع `VERIFICATION.md`. لم يُشغَّل التطبيق على جهاز أو محاكي، ولم يُختبر مع عميل MCP حقيقي أو عبر Funnel. الاختبارات الآلية JVM فقط.
+راجع `VERIFICATION.md`. تم التحقق على جهاز حقيقي (`23078PND5G`، Android 16) من:
+- مسار OAuth 2.1 + PKCE الكامل (`initialize`، `phone_status`، `phone_get_tree`، `phone_screenshot`، `phone_global_action` (`home`)) عبر `http://127.0.0.1:8765/mcp`.
+- إطفاء `control_enabled` بعد `force-stop` في الوضعين (15 دقيقة واليدوي)، ومنع التحكم في وضع `Funnel` افتراضياً (`funnel_control_disabled`)، وحجب التطبيق نفسه (`self_app`).
+- اختبارات JVM وGo (`go vet ./...` و`go test -v ./...`، 21 اختباراً) ناجحة؛ ما لم يُختبر بعد على الجهاز يُذكر في `VERIFICATION.md`.
 
 ## ملاحظة: لقطات الشاشة ورمز الاقتران
 

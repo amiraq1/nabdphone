@@ -2,6 +2,8 @@
 <resources>
     <string name="control_enabled_title">السماح بالتحكم</string>
     <string name="control_enabled_detail">معطّل افتراضياً. عند تفعيله يستطيع عميل يملك نطاق phone:control النقر والكتابة والتمرير وفتح التطبيقات. التطبيقات الحساسة وهذا التطبيق محظورة دائماً.</string>
+    <string name="allow_funnel_control_title">السماح بالتحكم عبر Funnel</string>
+    <string name="allow_funnel_control_detail">معطّل افتراضياً لحماية الهاتف عند النشر على الإنترنت العام؛ تفعيله يعرّض أوامر التحكم عبر نفق Funnel.</string>
     <string name="pulse_orb_title">كرة النبض المتحركة</string>
     <string name="pulse_orb_detail">تظهر كرة نابضة صغيرة أثناء تنفيذ إجراءات التحكم. عند إيقافها يعود مؤشر التحكم السابق.</string>
     <!-- Approval strictness levels (replaces the approve_each switch). -->

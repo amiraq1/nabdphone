@@ -77,4 +77,24 @@ class ControlPolicyTest {
     @Test fun refusesSystemUiForeground() {
         assertEquals("system_ui_active", ControlPolicy.refusal(false, true, control, WindowPolicy.SYSTEM_UI_PACKAGE, emptyList(), okWindows, false))
     }
+
+    @Test fun refusesControlInFunnelByDefaultUnlessAllowed() {
+        assertEquals(
+            "funnel_control_disabled",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, netMode = NetMode.FUNNEL, allowControlInFunnel = false)
+        )
+        assertNull(
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, netMode = NetMode.FUNNEL, allowControlInFunnel = true)
+        )
+        assertNull(
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, netMode = NetMode.TAILNET, allowControlInFunnel = false)
+        )
+    }
+
+    @Test fun refusesControlWhenScreenLocked() {
+        assertEquals(
+            "screen_locked",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, screenLocked = true)
+        )
+    }
 }

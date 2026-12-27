@@ -140,4 +140,39 @@ class WindowPolicyTest {
         assertEquals("self_app", selfRefusal?.reason)
         assertNull(selfRefusal?.detail)
     }
+
+    @Test fun touchWatchOverlayExemptionRequiresTinyBoundsNotTitleAlone() {
+        // Tiny 0x0 TYPE_ACCESSIBILITY_OVERLAY with our exact title while attached -> resolved as self and allowed when allowOwnIndicator=true.
+        val tinyPkg = TouchWatchOverlay.resolveWindowPackage(
+            windowType = WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY,
+            rootPackage = null,
+            title = TouchWatchOverlay.WINDOW_TITLE,
+            widthPx = 0,
+            heightPx = 0,
+            isAttached = true
+        )
+        assertEquals(ReadPolicy.SELF_PACKAGE, tinyPkg)
+        assertNull(
+            WindowPolicy.refusalWithDetail(
+                listOf(app("com.example.app"), WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, tinyPkg, false, false)),
+                guard = true, extras = emptyList(), allowOwnIndicator = true
+            )
+        )
+
+        // Large 200x200 window with the same spoofed title -> NOT exempted, refused as overlay_present.
+        val largePkg = TouchWatchOverlay.resolveWindowPackage(
+            windowType = WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY,
+            rootPackage = null,
+            title = TouchWatchOverlay.WINDOW_TITLE,
+            widthPx = 200,
+            heightPx = 200,
+            isAttached = true
+        )
+        assertNull(largePkg)
+        val r = WindowPolicy.refusalWithDetail(
+            listOf(app("com.example.app"), WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, largePkg, false, false)),
+            guard = true, extras = emptyList(), allowOwnIndicator = true
+        )
+        assertEquals("overlay_present", r?.reason)
+    }
 }

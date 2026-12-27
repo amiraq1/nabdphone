@@ -100,4 +100,35 @@ class TimedControlTest {
         guard.resume()
         assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal(entryEpoch))
     }
+
+    @Test
+    fun revokeControlDisablesManualAndTimedModesAndBumpsStopEpoch() {
+        val timer = TimedControl { 1_000L }
+        val guard = TouchStopGuard(isMonitoringAvailable = { true })
+        var persistedControlEnabled = true
+
+        // Manual mode (no active timer) -> revokeControl disables control and increments stopEpoch.
+        val manualEpoch = guard.currentStopEpoch()
+        timer.revokeControl {
+            persistedControlEnabled = false
+            guard.onPaused()
+        }
+        assertFalse(timer.isActive())
+        assertFalse(persistedControlEnabled)
+        assertEquals(manualEpoch + 1, guard.currentStopEpoch())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal(manualEpoch))
+
+        // Timed mode -> revokeControl clears timer, disables control, and increments stopEpoch.
+        persistedControlEnabled = true
+        timer.start(TimedControl.DURATION_15_MIN_MS)
+        val timedEpoch = guard.currentStopEpoch()
+        timer.revokeControl {
+            persistedControlEnabled = false
+            guard.onPaused()
+        }
+        assertFalse(timer.isActive())
+        assertFalse(persistedControlEnabled)
+        assertEquals(timedEpoch + 1, guard.currentStopEpoch())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal(timedEpoch))
+    }
 }

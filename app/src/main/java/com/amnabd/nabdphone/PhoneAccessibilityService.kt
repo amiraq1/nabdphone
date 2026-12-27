@@ -61,8 +61,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
-        val attached = touchOverlay.attach()
-        if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "touchOverlay.attach=$attached")
+        touchOverlay.attach()
         windowTracker.seed(
             currentForegroundPackage(),
             windowModels(),
@@ -297,19 +296,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         activeGestureLatch?.countDown()
     }
 
-    private fun isDebuggable(): Boolean =
-        (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
-
     private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
         val nowUptime = android.os.SystemClock.uptimeMillis()
-        val ignoredSynthetic = syntheticTouches.shouldIgnoreOutsideTouch(deviceId, eventTimeMs, nowUptime)
-        if (isDebuggable()) {
-            android.util.Log.d(
-                "NabdTouchDiag",
-                "ACTION_OUTSIDE deviceId=$deviceId ignoredSynthetic=$ignoredSynthetic"
-            )
-        }
-        if (ignoredSynthetic) return
+        if (syntheticTouches.shouldIgnoreOutsideTouch(deviceId, eventTimeMs, nowUptime)) return
         touchGuard.onRealUserTouch()
     }
 
@@ -321,15 +310,12 @@ class PhoneAccessibilityService : AccessibilityService() {
         syntheticTouches.onGestureStart(android.os.SystemClock.uptimeMillis())
         activeGestureLatch = latch
         return try {
-            if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_start")
             val ok = dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(g: android.accessibilityservice.GestureDescription?) {
-                    if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_onCompleted")
                     done = true
                     latch.countDown()
                 }
                 override fun onCancelled(g: android.accessibilityservice.GestureDescription?) {
-                    if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_onCancelled")
                     // Any gesture cancellation triggers a precautionary stop, without attributing
                     // the cancellation to a specific cause.
                     if (syntheticTouches.isGestureActive()) {

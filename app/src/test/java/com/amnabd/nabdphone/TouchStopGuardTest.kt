@@ -697,4 +697,38 @@ class TouchStopGuardTest {
         tracker.onGestureStart(nowUptimeMs = 2000L)
         assertFalse(tracker.shouldIgnoreOutsideTouch(deviceId = 4, eventTimeMs = 2050L, nowUptimeMs = 2050L))
     }
+
+    @Test
+    fun realTouchWithNullForegroundDuringSessionHaltsSession() {
+        var sessionEnabled = true
+        val fgPkg: String? = null
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            isSessionActive = { sessionEnabled && !ReadPolicy.isSelf(fgPkg) },
+            onSessionHalted = { sessionEnabled = false }
+        )
+
+        guard.onRealUserTouch()
+
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+    }
+
+    @Test
+    fun realTouchWithUnknownForegroundDuringSessionHaltsSession() {
+        var sessionEnabled = true
+        val fgPkg = "unknown"
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            isSessionActive = { sessionEnabled && !ReadPolicy.isSelf(fgPkg) },
+            onSessionHalted = { sessionEnabled = false }
+        )
+
+        guard.onRealUserTouch()
+
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+    }
 }

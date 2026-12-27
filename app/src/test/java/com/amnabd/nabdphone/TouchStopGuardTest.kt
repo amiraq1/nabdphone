@@ -634,4 +634,101 @@ class TouchStopGuardTest {
         assertEquals(TouchStopGuard.REASON_USER_TOUCH, beforeJson.getString("reason"))
         assertFalse(beforeJson.optBoolean("action_dispatched", false))
     }
+
+    @Test
+    fun realTouchBetweenCommandsHaltsActiveSessionAndDisablesControl() {
+        val home = snapshot(app, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val d = FakeDriver(home)
+        var sessionEnabled = true
+        val logged = mutableListOf<String>()
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            onStopLogged = { logged.add(it) },
+            isSessionActive = { sessionEnabled },
+            onSessionHalted = { sessionEnabled = false }
+        )
+
+        // Touch occurs between commands when activeControlCount == 0.
+        guard.onRealUserTouch()
+
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+        assertEquals(listOf(TouchStopGuard.REASON_USER_TOUCH), logged)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+
+        val nextCmd = ControlTools.run(
+            "phone_click",
+            JSONObject().put("text", "Go"),
+            controlEnv(d, touchGuard = guard)
+        )
+        assertTrue(nextCmd.isError)
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, JSONObject(nextCmd.text).getString("reason"))
+        assertTrue(d.actions.isEmpty())
+    }
+
+    @Test
+    fun realTouchOutsideSessionChangesNothing() {
+        var sessionEnabled = false
+        var haltCalled = false
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            isSessionActive = { sessionEnabled },
+            onSessionHalted = { haltCalled = true }
+        )
+
+        guard.onRealUserTouch()
+
+        assertFalse(guard.isHalted())
+        assertFalse(haltCalled)
+        assertNull(guard.checkRefusal())
+    }
+
+    @Test
+    fun lateSyntheticGestureEventIsIgnoredWhileRealTouchTriggersHalt() {
+        val tracker = SyntheticTouchTracker(graceMs = 400L)
+        tracker.onGestureStart(nowUptimeMs = 1000L)
+        tracker.onGestureEnd(nowUptimeMs = 1120L)
+
+        // Late deviceId == 0 event from the same dispatched gesture arrives 100ms after completion.
+        assertTrue(tracker.shouldIgnoreOutsideTouch(deviceId = 0, eventTimeMs = 1010L, nowUptimeMs = 1220L))
+        // A second deviceId == 0 event is NOT ignored (one synthetic touch per gesture).
+        assertFalse(tracker.shouldIgnoreOutsideTouch(deviceId = 0, eventTimeMs = 1230L, nowUptimeMs = 1230L))
+        // Any physical touchscreen touch (deviceId != 0) is NEVER ignored, even during active gesture.
+        tracker.onGestureStart(nowUptimeMs = 2000L)
+        assertFalse(tracker.shouldIgnoreOutsideTouch(deviceId = 4, eventTimeMs = 2050L, nowUptimeMs = 2050L))
+    }
+
+    @Test
+    fun realTouchWithNullForegroundDuringSessionHaltsSession() {
+        var sessionEnabled = true
+        val fgPkg: String? = null
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            isSessionActive = { sessionEnabled && !ReadPolicy.isSelf(fgPkg) },
+            onSessionHalted = { sessionEnabled = false }
+        )
+
+        guard.onRealUserTouch()
+
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+    }
+
+    @Test
+    fun realTouchWithUnknownForegroundDuringSessionHaltsSession() {
+        var sessionEnabled = true
+        val fgPkg = "unknown"
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            isSessionActive = { sessionEnabled && !ReadPolicy.isSelf(fgPkg) },
+            onSessionHalted = { sessionEnabled = false }
+        )
+
+        guard.onRealUserTouch()
+
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
+    }
 }

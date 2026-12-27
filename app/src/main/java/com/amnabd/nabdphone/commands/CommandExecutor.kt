@@ -8,7 +8,7 @@ import com.amnabd.nabdphone.Match
 import com.amnabd.nabdphone.NodeMatcher
 import com.amnabd.nabdphone.ScreenSnapshot
 import com.amnabd.nabdphone.Selector
-import com.amnabd.nabdphone.TouchStopGuard
+import com.amnabd.nabdphone.ControlStopEpoch
 import com.amnabd.nabdphone.UiNode
 import com.amnabd.nabdphone.needsCommandApproval
 
@@ -45,14 +45,14 @@ class CommandExecutor(
     private val clock: () -> Long,
     private val pollIntervalMs: Long = 250,
     private val maxTotalMs: Long = 60_000,
-    private val touchGuard: TouchStopGuard? = null
+    private val stopEpochTracker: ControlStopEpoch? = null
 ) {
-    private fun checkPolicyAndTouch(entryEpoch: Long?): String? = policy() ?: touchGuard?.checkRefusal(entryEpoch)
+    private fun checkPolicyAndStopEpoch(entryEpoch: Long?): String? = policy() ?: stopEpochTracker?.refusalIfChanged(entryEpoch)
 
     private inline fun runGuarded(entryEpoch: Long?, block: () -> String?): String? {
-        touchGuard?.checkRefusal(entryEpoch)?.let { return it }
+        stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return it }
         val err = block()
-        touchGuard?.checkRefusal(entryEpoch)?.let { return it }
+        stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return it }
         return err
     }
     fun run(map: CommandMap, operationId: String, params: Map<String, String>): CommandResult {
@@ -65,38 +65,33 @@ class CommandExecutor(
         if (params.keys.any { it !in op.params } || op.params.any { it !in params }) return stop("invalid_params", 0, null)
         if (params.values.any { it.length > 200 || it.any { c -> c.isISOControl() } }) return stop("invalid_params", 0, null)
 
-        val entryEpoch = touchGuard?.currentStopEpoch()
-        touchGuard?.beginControl()
-        try {
-            checkPolicyAndTouch(entryEpoch)?.let { return stop(it, 0, 0) }
+        val entryEpoch = stopEpochTracker?.current()
+        checkPolicyAndStopEpoch(entryEpoch)?.let { return stop(it, 0, 0) }
 
-            val started = clock()
-            var done = 0
-            for ((i, step) in op.steps.withIndex()) {
-                if (clock() - started > maxTotalMs) return stop("command_timeout", done, i)
-                checkPolicyAndTouch(entryEpoch)?.let { return stop(it, done, i) }
-                runStep(map, step, params, op.id, entryEpoch)?.let { return stop(it, done, i) }
-                touchGuard?.checkRefusal(entryEpoch)?.let { return stop(it, done, i) }
-                step.expectedScreen?.let { expected ->
-                    waitForScreen(map, expected, step.timeoutMs, entryEpoch)?.let { return stop(it, done, i) }
-                }
-                done++
+        val started = clock()
+        var done = 0
+        for ((i, step) in op.steps.withIndex()) {
+            if (clock() - started > maxTotalMs) return stop("command_timeout", done, i)
+            checkPolicyAndStopEpoch(entryEpoch)?.let { return stop(it, done, i) }
+            runStep(map, step, params, op.id, entryEpoch)?.let { return stop(it, done, i) }
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return stop(it, done, i) }
+            step.expectedScreen?.let { expected ->
+                waitForScreen(map, expected, step.timeoutMs, entryEpoch)?.let { return stop(it, done, i) }
             }
-            return CommandResult(true, "completed", done, op.steps.size, null, op.id, op.type.name)
-        } finally {
-            touchGuard?.endControl()
+            done++
         }
+        return CommandResult(true, "completed", done, op.steps.size, null, op.id, op.type.name)
     }
 
     private fun waitForScreen(map: CommandMap, expected: String, timeoutMs: Int, entryEpoch: Long?): String? {
         val deadline = clock() + timeoutMs
         while (true) {
-            touchGuard?.checkRefusal(entryEpoch)?.let { return it }
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return it }
             val snap = driver.snapshot()
             if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return null
             if (clock() >= deadline) return "expected_screen_not_reached"
             driver.sleep(pollIntervalMs)
-            touchGuard?.checkRefusal(entryEpoch)?.let { return it }
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return it }
         }
     }
 
@@ -121,16 +116,16 @@ class CommandExecutor(
             }
             StepKind.WAIT -> {
                 var remaining = step.ms!!.toLong()
-                if (touchGuard == null) {
+                if (stopEpochTracker == null) {
                     driver.sleep(remaining)
                     return null
                 }
                 while (remaining > 0) {
-                    touchGuard.checkRefusal(entryEpoch)?.let { return it }
+                    stopEpochTracker.refusalIfChanged(entryEpoch)?.let { return it }
                     val chunk = minOf(remaining, pollIntervalMs)
                     driver.sleep(chunk)
                     remaining -= chunk
-                    touchGuard.checkRefusal(entryEpoch)?.let { return it }
+                    stopEpochTracker.refusalIfChanged(entryEpoch)?.let { return it }
                 }
                 return null
             }

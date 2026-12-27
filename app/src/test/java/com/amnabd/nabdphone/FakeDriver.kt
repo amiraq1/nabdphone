@@ -75,5 +75,5 @@ fun controlEnv(
     approve: (String, String, String) -> String? = { _, _, _ -> null },
     strictness: ApprovalStrictness = ApprovalStrictness.SAFE_AUTO,
     resolveHost: (String) -> List<java.net.InetAddress> = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93, 184.toByte(), 216.toByte(), 34))) },
-    touchGuard: TouchStopGuard? = null
-) = ControlEnv(driver, policy, emptyList(), approve, { strictness }, resolveHost = resolveHost, touchGuard = touchGuard)
+    stopEpochTracker: ControlStopEpoch? = null
+) = ControlEnv(driver, policy, emptyList(), approve, { strictness }, resolveHost = resolveHost, stopEpochTracker = stopEpochTracker)

@@ -176,17 +176,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         strictness = { ApprovalStrictness.SAFE_AUTO },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
-        touchGuard = service.touchGuard,
+        stopEpochTracker = service.stopEpochTracker,
         allowedPackages = Prefs.controlAllowlist(appCtx),
         snapshotStore = InteractiveSnapshotStore.global
     )
-
-    private fun controlDisabledOrUserTouch(): ToolOutcome =
-        if (PhoneAccessibilityService.instance?.touchGuard?.isHalted() == true) {
-            ControlTools.refuse(TouchStopGuard.REASON_USER_TOUCH)
-        } else {
-            ControlTools.refuse("control_disabled")
-        }
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
         // Cheap refusals first so a disabled bridge never touches the screen.
@@ -196,7 +189,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             TimedControlGate.disableForScreenLock(appCtx)
             return ControlTools.refuse("screen_locked")
         }
-        if (!Prefs.controlEnabled(appCtx)) return controlDisabledOrUserTouch()
+        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
         if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
             return ControlTools.refuse("funnel_control_disabled")
         }
@@ -229,7 +222,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             TimedControlGate.disableForScreenLock(appCtx)
             return ControlTools.refuse("screen_locked")
         }
-        if (!Prefs.controlEnabled(appCtx)) return controlDisabledOrUserTouch()
+        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
         if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
             return ControlTools.refuse("funnel_control_disabled")
         }
@@ -246,7 +239,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             approve = { null },
             strictness = { ApprovalStrictness.SAFE_AUTO },
             clock = System::currentTimeMillis,
-            touchGuard = service.touchGuard
+            stopEpochTracker = service.stopEpochTracker
         )
         val r = executor.run(map, id, params)
         val body = JSONObject().put("ok", r.ok).put("status", r.status).put("steps_completed", r.stepsCompleted)
@@ -320,7 +313,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         val text = arguments?.optString("text", "")
         if (key.isEmpty() || key.length > 256) return ControlTools.refuse("invalid_arguments")
         val svc = NotificationBridgeService.instance ?: return ControlTools.refuse("notification_bridge_disabled")
-        val guard = PhoneAccessibilityService.instance?.touchGuard
+        val stopEpochTracker = PhoneAccessibilityService.instance?.stopEpochTracker
             ?: return ControlTools.refuse("accessibility_unavailable")
         return executeNotificationReply(
             isPaused = { isPaused() },
@@ -333,7 +326,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                 TimedControlGate.checkAndExpire(appCtx)
                 Prefs.controlEnabled(appCtx)
             },
-            touchGuard = guard,
+            stopEpochTracker = stopEpochTracker,
             validate = {
                 val extras = Prefs.extraSensitive(appCtx)
                 val target = svc.models().firstOrNull { it.key == key } ?: return@executeNotificationReply "notification_not_found"
@@ -359,34 +352,29 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         }
 
         /**
-         * Captures [touchGuard]'s stopEpoch at entry, holds control active across validation,
-         * and re-checks pause, screen lock, controlEnabled, and stopEpoch immediately before sending the reply.
+         * Captures the stop epoch at entry and re-checks pause, screen lock, controlEnabled,
+         * and the stop epoch immediately before sending the reply.
          */
         internal fun executeNotificationReply(
             isPaused: () -> Boolean,
             isScreenLocked: () -> Boolean = { false },
             controlEnabled: () -> Boolean,
-            touchGuard: TouchStopGuard?,
+            stopEpochTracker: ControlStopEpoch?,
             validate: () -> String?,
             sendReply: () -> String?
         ): ToolOutcome {
-            val entryEpoch = touchGuard?.currentStopEpoch()
-            touchGuard?.beginControl()
-            try {
-                if (isPaused()) return ControlTools.refuse("paused")
-                if (isScreenLocked()) return ControlTools.refuse("screen_locked")
-                touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
-                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
-                validate()?.let { return ControlTools.refuse(it) }
-                if (isPaused()) return ControlTools.refuse("paused")
-                if (isScreenLocked()) return ControlTools.refuse("screen_locked")
-                touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
-                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
-                sendReply()?.let { return ControlTools.refuse(it) }
-                return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
-            } finally {
-                touchGuard?.endControl()
-            }
+            val entryEpoch = stopEpochTracker?.current()
+            if (isPaused()) return ControlTools.refuse("paused")
+            if (isScreenLocked()) return ControlTools.refuse("screen_locked")
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }
+            if (!controlEnabled()) return ControlTools.refuse("control_disabled")
+            validate()?.let { return ControlTools.refuse(it) }
+            if (isPaused()) return ControlTools.refuse("paused")
+            if (isScreenLocked()) return ControlTools.refuse("screen_locked")
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }
+            if (!controlEnabled()) return ControlTools.refuse("control_disabled")
+            sendReply()?.let { return ControlTools.refuse(it) }
+            return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
         }
     }
 

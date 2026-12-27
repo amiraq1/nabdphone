@@ -20,10 +20,7 @@ class StopControlTest {
     fun stopDuringInFlightWaitCancelsImmediatelyAndNeverResumesControl() {
         var controlEnabled = true
         var gestureCancelled = 0
-        val guard = TouchStopGuard(
-            isMonitoringAvailable = { true },
-            onCancelGesture = { gestureCancelled++ }
-        )
+        val tracker = ControlStopEpoch()
 
         val home = snapshot(
             "com.example.app",
@@ -37,7 +34,7 @@ class StopControlTest {
                 if (waitCalls == 1) {
                     // Simulate Stop button / QS Tile tapped during an in-flight command.
                     controlEnabled = false
-                    guard.onPaused()
+                    tracker.bump()
                     gestureCancelled++
                 }
             }
@@ -49,7 +46,7 @@ class StopControlTest {
             extraSensitive = emptyList(),
             approve = { _, _, _ -> null },
             strictness = { ApprovalStrictness.SAFE_AUTO },
-            touchGuard = guard
+            stopEpochTracker = tracker
         )
 
         val res = ControlTools.run("phone_wait", JSONObject().put("ms", 3000), env)
@@ -60,7 +57,7 @@ class StopControlTest {
         assertEquals("control_disabled", JSONObject(res.text).getString("reason"))
 
         // Tapping stop again when already inactive never re-enables control.
-        guard.onPaused()
+        tracker.bump()
         assertFalse(controlEnabled)
         val after = ControlTools.run("phone_wait", JSONObject().put("ms", 500), env)
         assertTrue(after.isError)

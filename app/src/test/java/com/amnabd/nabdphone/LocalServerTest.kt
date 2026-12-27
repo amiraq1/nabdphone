@@ -80,6 +80,61 @@ class LocalServerTest {
         assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
     }
 
+    @Test fun serverTimingOnlyForAuthenticatedRequests() {
+        // Backend that validates exactly one token; everything else is refused/unused.
+        val authRouter = HttpRouter(
+            Proxy.newProxyInstance(javaClass.classLoader, arrayOf(BridgeBackend::class.java)) { _, m, args ->
+                when (m.name) {
+                    "validateAccessToken" ->
+                        if (args[0] == "good") AccessOutcome.Valid("client", "phone:read", Long.MAX_VALUE)
+                        else AccessOutcome.Invalid("bad_token")
+                    "isPaused" -> false
+                    "logOperation" -> Unit
+                    else -> throw UnsupportedOperationException(m.name)
+                }
+            } as BridgeBackend
+        )
+        val port = freePort()
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(authRouter, port))
+        fun raw(request: String): String = Socket(loopback, port).use { s ->
+            s.soTimeout = 10_000
+            s.getOutputStream().write(request.toByteArray())
+            s.getOutputStream().flush()
+            String(s.getInputStream().readBytes(), Charsets.UTF_8)
+        }
+        // Anonymous on a public route: no timing header at all.
+        val anon = get(port, "/.well-known/oauth-protected-resource")
+        assertTrue(anon, anon.startsWith("HTTP/1.1 200"))
+        assertFalse(anon, anon.contains("Server-Timing:"))
+        // Wrong token on a public route (route never validates it, still 200): no timing.
+        val wrongToken = raw(
+            "GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+                "Authorization: Bearer wrong\r\n\r\n"
+        )
+        assertTrue(wrongToken, wrongToken.startsWith("HTTP/1.1 200"))
+        assertFalse(wrongToken, wrongToken.contains("Server-Timing:"))
+        // Wrong token on /mcp (401): no timing.
+        val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+        val refused = raw(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                "Authorization: Bearer wrong\r\nContent-Length: ${ping.length}\r\n\r\n$ping"
+        )
+        assertTrue(refused, refused.startsWith("HTTP/1.1 401"))
+        assertFalse(refused, refused.contains("Server-Timing:"))
+        // Validated token on /mcp: full split, queue included.
+        val authed = raw(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                "Authorization: Bearer good\r\nContent-Length: ${ping.length}\r\n\r\n$ping"
+        )
+        assertTrue(authed, authed.startsWith("HTTP/1.1 200"))
+        val timing = authed.lineSequence().firstOrNull { it.startsWith("Server-Timing:") }
+        assertNotNull(authed, timing)
+        assertTrue(timing!!, timing.contains("queue;dur="))
+        assertTrue(timing, timing.contains("parse;dur="))
+        assertTrue(timing, timing.contains("route;dur="))
+        assertTrue(timing, timing.contains("total;dur="))
+    }
+
     @Test fun overloadGets503InsteadOfNewThreads() {
         val port = freePort()
         val config = LocalServer.Config(maxThreads = 2, queueSize = 1, requestDeadlineMs = 5_000)

@@ -139,8 +139,11 @@ object LocalServer {
         try {
             while (!socket.isClosed) {
                 val client = socket.accept()
+                // Accept time is the timing origin: queue wait before a worker picks the
+                // connection up must be visible, not hidden before handle() starts.
+                val acceptedNs = System.nanoTime()
                 val limit = synchronized(this) { watchdog }
-                pool.execute(ClientTask(client, router, config, limit))
+                pool.execute(ClientTask(client, router, config, limit, acceptedNs))
             }
         } catch (e: Exception) {
             // A deliberate stop() clears serverSocket first, so only unexpected failures are recorded.
@@ -162,7 +165,8 @@ object LocalServer {
         private val client: Socket,
         private val router: HttpRouter,
         private val config: Config,
-        private val watchdog: ScheduledExecutorService?
+        private val watchdog: ScheduledExecutorService?,
+        private val acceptedNs: Long = System.nanoTime()
     ) : Runnable {
 
         fun rejectBusy() {
@@ -200,6 +204,11 @@ object LocalServer {
         }
 
         private fun handle() {
+            // Timing split for latency diagnosis, origin at accept(): queue = accept ->
+            // worker start, parse = worker start -> request fully read, route = router/tool
+            // execution -> response ready. Reported in the standard Server-Timing header,
+            // durations only, never request or screen content.
+            val startedNs = System.nanoTime()
             try {
                 client.tcpNoDelay = true
                 val output = client.getOutputStream()
@@ -214,6 +223,7 @@ object LocalServer {
                 } catch (e: Throwable) {
                     null
                 } ?: return
+                val parsedNs = System.nanoTime()
                 val response = try {
                     router.handle(request)
                 } catch (e: Throwable) {
@@ -222,8 +232,26 @@ object LocalServer {
                         JSONObject().put("error", "internal_error").put("error_description", "internal error")
                     )
                 }
+                val routedNs = System.nanoTime()
+                // Funnel is public: timing goes only to a request whose credentials
+                // the router actually validated (request.authenticated, default false).
+                // A random token on a public route, or an error answered before auth,
+                // carries no Server-Timing.
+                val timed = if (!request.authenticated) response else HttpResponse(
+                    response.status,
+                    LinkedHashMap(response.headers).apply {
+                        put(
+                            "Server-Timing",
+                            "queue;dur=${(startedNs - acceptedNs) / 1_000_000}, " +
+                                "parse;dur=${(parsedNs - startedNs) / 1_000_000}, " +
+                                "route;dur=${(routedNs - parsedNs) / 1_000_000}, " +
+                                "total;dur=${(routedNs - acceptedNs) / 1_000_000}"
+                        )
+                    },
+                    response.body
+                )
                 try {
-                    output.write(response.toBytes())
+                    output.write(timed.toBytes())
                     output.flush()
                 } catch (_: Exception) {
                 }

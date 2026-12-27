@@ -57,7 +57,7 @@ class InteractiveSnapshotStoreTest {
             listOf(
                 node(0, "android.widget.FrameLayout", text = "Header"), // non-interactive -> excluded
                 node(1, "android.widget.Button", text = "Submit", clickable = true),
-                node(2, "android.widget.EditText", text = "secret123", editable = true, password = true),
+                node(2, "android.widget.EditText", text = "secret123", editable = true, password = true).copy(description = "hidden-desc"),
                 node(3, "android.widget.EditText", text = "482913", editable = true, sensitive = true),
                 node(4, "android.widget.ScrollView", scrollable = true)
             )
@@ -75,6 +75,7 @@ class InteractiveSnapshotStoreTest {
         assertEquals(InteractiveSnapshotStore.REDACTED, els.getJSONObject(2).getString("text"))
         assertFalse(json.toString().contains("secret123"))
         assertFalse(json.toString().contains("482913"))
+        assertFalse(json.toString().contains("hidden-desc"))
     }
 
     @Test
@@ -99,26 +100,41 @@ class InteractiveSnapshotStoreTest {
         )
         assertFalse(clickRes.isError)
 
+        // Immediately reusing the same ref_id after an action must be rejected as stale_ref.
+        val reuseStale = ControlTools.run(
+            "phone_click",
+            JSONObject().put("snapshot_id", snap1.snapshotId).put("ref_id", "r0"),
+            e
+        )
+        assertTrue(reuseStale.isError)
+        assertEquals("stale_ref", JSONObject(reuseStale.text).getString("code"))
+
+        // Re-capture for type & scroll tests.
+        val snapType = store.capture(s1)
         val typeRes = ControlTools.run(
             "phone_type",
-            JSONObject().put("snapshot_id", snap1.snapshotId).put("ref_id", "r1").put("value", "hello"),
+            JSONObject().put("snapshot_id", snapType.snapshotId).put("ref_id", "r1").put("value", "hello"),
             e
         )
         assertFalse(typeRes.isError)
 
+        val snapScroll = store.capture(s1)
         val scrollRes = ControlTools.run(
             "phone_scroll",
-            JSONObject().put("snapshot_id", snap1.snapshotId).put("ref_id", "r2").put("direction", "down"),
+            JSONObject().put("snapshot_id", snapScroll.snapshotId).put("ref_id", "r2").put("direction", "down"),
             e
         )
         assertFalse(scrollRes.isError)
+
+        // Re-capture for stale-condition tests below.
+        val snapActive = store.capture(s1)
 
         // 1. Window revision changed -> stale_ref with retryable=true
         d.revision = 2L
         d.screen = screen(s1.nodes, revision = 2L)
         val revStale = ControlTools.run(
             "phone_click",
-            JSONObject().put("snapshot_id", snap1.snapshotId).put("ref_id", "r0"),
+            JSONObject().put("snapshot_id", snapActive.snapshotId).put("ref_id", "r0"),
             e
         )
         assertTrue(revStale.isError)
@@ -138,18 +154,34 @@ class InteractiveSnapshotStoreTest {
         )
         val hashStale = ControlTools.run(
             "phone_click",
-            JSONObject().put("snapshot_id", snap1.snapshotId).put("ref_id", "r0"),
+            JSONObject().put("snapshot_id", snapActive.snapshotId).put("ref_id", "r0"),
             e
         )
         assertTrue(hashStale.isError)
         assertEquals("stale_ref", JSONObject(hashStale.text).getString("code"))
+
+        // 2b. Recycled list row: same bounds & hash, different text/description -> stale_ref
+        d.screen = screen(
+            listOf(
+                node(0, "android.widget.Button", text = "Delete Account", clickable = true),
+                s1.nodes[1], s1.nodes[2]
+            ),
+            revision = 1L
+        )
+        val recycledStale = ControlTools.run(
+            "phone_click",
+            JSONObject().put("snapshot_id", snapActive.snapshotId).put("ref_id", "r0"),
+            e
+        )
+        assertTrue(recycledStale.isError)
+        assertEquals("stale_ref", JSONObject(recycledStale.text).getString("code"))
 
         // 3. Newer snapshot issued -> older snapshot_id is stale_ref
         d.screen = s1
         val snap2 = store.capture(s1)
         val olderStale = ControlTools.run(
             "phone_click",
-            JSONObject().put("snapshot_id", snap1.snapshotId).put("ref_id", "r0"),
+            JSONObject().put("snapshot_id", snapActive.snapshotId).put("ref_id", "r0"),
             e
         )
         assertTrue(olderStale.isError)
@@ -208,13 +240,16 @@ class InteractiveSnapshotStoreTest {
         assertTrue(policyRes.isError)
         assertEquals("app_not_allowlisted", JSONObject(policyRes.text).getString("code"))
 
-        // Mixing snapshot_id/ref_id with text/node_id is rejected as invalid_arguments
-        val mixRes = ControlTools.run(
-            "phone_click",
+        // Mixing snapshot_id/ref_id with other selectors or coordinates, or omitting snapshot_id/ref_id -> invalid_arguments
+        for (bad in listOf(
             JSONObject().put("snapshot_id", snap.snapshotId).put("ref_id", "r1").put("text", "Ok"),
-            env(d, store)
-        )
-        assertTrue(mixRes.isError)
-        assertEquals("invalid_arguments", JSONObject(mixRes.text).getString("code"))
+            JSONObject().put("snapshot_id", snap.snapshotId).put("ref_id", "r1").put("x", 0.5).put("y", 0.5).put("layout_direction", "ltr"),
+            JSONObject().put("ref_id", "r1"),
+            JSONObject().put("snapshot_id", snap.snapshotId)
+        )) {
+            val res = ControlTools.run("phone_click", bad, env(d, store))
+            assertTrue(res.isError)
+            assertEquals("invalid_arguments", JSONObject(res.text).getString("code"))
+        }
     }
 }

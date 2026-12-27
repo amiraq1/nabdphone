@@ -19,6 +19,7 @@ class InteractiveSnapshotStore(
         val screen: ScreenSnapshot,
         val createdAtMs: Long,
         val refs: Map<String, UiNode>,
+        val signatures: Map<String, String>,
         val orderedElements: List<Pair<String, UiNode>>
     )
 
@@ -34,6 +35,7 @@ class InteractiveSnapshotStore(
     fun capture(screen: ScreenSnapshot): InteractiveSnapshot {
         val id = "snap-${seq.incrementAndGet()}-${screen.revision}"
         val refs = LinkedHashMap<String, UiNode>()
+        val signatures = LinkedHashMap<String, String>()
         val ordered = ArrayList<Pair<String, UiNode>>()
         var idx = 0
         for (n in screen.nodes) {
@@ -41,9 +43,10 @@ class InteractiveSnapshotStore(
             if (!n.clickable && !n.editable && !n.scrollable) continue
             val refId = "r${idx++}"
             refs[refId] = n
+            signatures[refId] = elementSignature(n)
             ordered.add(refId to n)
         }
-        val snap = InteractiveSnapshot(id, screen, clock(), refs, ordered)
+        val snap = InteractiveSnapshot(id, screen, clock(), refs, signatures, ordered)
         synchronized(lock) {
             active = snap
         }
@@ -57,8 +60,9 @@ class InteractiveSnapshotStore(
         if (clock() - snap.createdAtMs > ttlMs) return ResolveResult.Stale
         if (!snap.screen.sameWindowState(currentScreen)) return ResolveResult.Stale
         val captured = snap.refs[refId] ?: return ResolveResult.Stale
+        val expectedSig = snap.signatures[refId] ?: return ResolveResult.Stale
         val live = currentScreen.byRef(captured.ref) ?: return ResolveResult.Stale
-        if (live.hash != captured.hash || live.password != captured.password || live.sensitive != captured.sensitive) {
+        if (elementSignature(live) != expectedSig) {
             return ResolveResult.Stale
         }
         return ResolveResult.Found(live)
@@ -75,6 +79,16 @@ class InteractiveSnapshotStore(
         const val REDACTED = "[محجوب]"
 
         val global = InteractiveSnapshotStore()
+
+        /**
+         * Content-aware fingerprint including bounds (via [UiNode.hash]), text, description, and flags
+         * so recycled list rows with different content at the same position are rejected as stale_ref.
+         */
+        fun elementSignature(n: UiNode): String {
+            val safeText = if (n.password || n.sensitive) REDACTED else n.text.orEmpty()
+            val safeDesc = if (n.password || n.sensitive) "" else n.description.orEmpty()
+            return "${n.hash}|${n.left},${n.top},${n.right},${n.bottom}|$safeText|$safeDesc|${n.clickable}|${n.editable}|${n.scrollable}|${n.password}|${n.sensitive}"
+        }
 
         fun toInteractiveJson(snap: InteractiveSnapshot): JSONObject {
             val elements = JSONArray()

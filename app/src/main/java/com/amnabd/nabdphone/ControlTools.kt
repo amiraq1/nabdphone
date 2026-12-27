@@ -82,6 +82,8 @@ object ControlTools {
             env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return refuse(it) }
             return refuse(err)
         }
+        // Any dispatched control action invalidates the active interactive snapshot immediately.
+        env.snapshotStore?.clear()
         env.touchGuard?.checkRefusal(env.stopEpoch)?.let {
             return refuse(it, actionDispatched = true)
         }

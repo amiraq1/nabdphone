@@ -351,7 +351,20 @@ class PhoneAccessibilityService : AccessibilityService() {
         Prefs.pauseOn(this), Prefs.guardOn(this), pkg, Prefs.extraSensitive(this), OneTaskAllow.get(this)
     )
 
-    fun readTree(): String {
+    fun readTree(mode: String = "full"): String {
+        if (mode == "interactive") {
+            val pkg = currentForegroundPackage()
+            denied(pkg)?.let { return refusal(it) }
+            val revision = windowRevision.get()
+            val screen = AndroidControlDriver(this).snapshot() ?: return refusal("unknown_foreground")
+            val laterReason = denied(currentForegroundPackage())
+            if (laterReason != null) return refusal(laterReason)
+            if (revision != windowRevision.get() || screen.packageName != currentForegroundPackage()) {
+                return refusal("window_changed")
+            }
+            val interactive = InteractiveSnapshotStore.global.capture(screen)
+            return InteractiveSnapshotStore.toInteractiveJson(interactive).toString()
+        }
         // Check the same root that is serialized, rather than querying the active window twice.
         val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return refusal("unknown_foreground")
         return try {

@@ -210,6 +210,23 @@
                     android:textSize="14sp" />
 
                 <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/allowFunnelControlSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:minHeight="48dp"
+                    android:text="@string/allow_funnel_control_title"
+                    android:textColor="@color/ink"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/allow_funnel_control_detail"
+                    android:textColor="@color/muted"
+                    android:textSize="14sp" />
+
+                <com.google.android.material.materialswitch.MaterialSwitch
                     android:id="@+id/pulseOrbSwitch"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

@@ -68,7 +68,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         window.close()
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
-        TimedControlGate.clearAndDisableIfActive(appCtx)
+        TimedControlGate.forceDisable(appCtx)
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
 
@@ -182,7 +182,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         // Cheap refusals first so a disabled bridge never touches the screen.
         if (isPaused()) return ControlTools.refuse("paused")
         TimedControlGate.checkAndExpire(appCtx)
+        if ((appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true) {
+            TimedControlGate.disableForScreenLock(appCtx)
+            return ControlTools.refuse("screen_locked")
+        }
         if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
+            return ControlTools.refuse("funnel_control_disabled")
+        }
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         return ControlTools.run(name, arguments, controlEnv(service, name, call))
     }
@@ -208,7 +215,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private fun runCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (isPaused()) return ControlTools.refuse("paused")
         TimedControlGate.checkAndExpire(appCtx)
+        if ((appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true) {
+            TimedControlGate.disableForScreenLock(appCtx)
+            return ControlTools.refuse("screen_locked")
+        }
         if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
+            return ControlTools.refuse("funnel_control_disabled")
+        }
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         val pkg = arguments?.optString("package_name", "").orEmpty()
         val id = arguments?.optString("id", "").orEmpty()

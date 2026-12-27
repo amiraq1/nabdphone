@@ -18,9 +18,13 @@ object ControlPolicy {
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
         approvalPending: Boolean = false,
-        allow: OneTaskAllowManager? = null
+        allow: OneTaskAllowManager? = null,
+        netMode: NetMode = NetMode.LOCAL_ONLY,
+        allowControlInFunnel: Boolean = true,
+        screenLocked: Boolean = false
     ): String? = refusalWithDetail(
-        paused, controlEnabled, scopes, foregroundPackage, extras, windows, allowOwnIndicator, approvalPending, allow
+        paused, controlEnabled, scopes, foregroundPackage, extras, windows,
+        allowOwnIndicator, approvalPending, allow, netMode, allowControlInFunnel, screenLocked
     )?.reason
 
     fun refusalWithDetail(
@@ -32,10 +36,15 @@ object ControlPolicy {
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
         approvalPending: Boolean = false,
-        allow: OneTaskAllowManager? = null
+        allow: OneTaskAllowManager? = null,
+        netMode: NetMode = NetMode.LOCAL_ONLY,
+        allowControlInFunnel: Boolean = true,
+        screenLocked: Boolean = false
     ): WindowPolicy.Refusal? {
         if (paused) return WindowPolicy.Refusal("paused")
         if (!controlEnabled) return WindowPolicy.Refusal("control_disabled")
+        if (screenLocked) return WindowPolicy.Refusal("screen_locked")
+        if (netMode == NetMode.FUNNEL && !allowControlInFunnel) return WindowPolicy.Refusal("funnel_control_disabled")
         if (Scope.CONTROL !in scopes) return WindowPolicy.Refusal("insufficient_scope")
         if (approvalPending) return WindowPolicy.Refusal("approval_pending")
         if (foregroundPackage == WindowPolicy.SYSTEM_UI_PACKAGE) return WindowPolicy.Refusal("system_ui_active")

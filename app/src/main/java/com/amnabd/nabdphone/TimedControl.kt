@@ -37,6 +37,15 @@ class TimedControl(private val clock: () -> Long = System::currentTimeMillis) {
         disablePersisted()
     }
 
+    /**
+     * Unconditionally clears any in-memory timer and invokes [onRevoke] (which disables
+     * control_enabled and increments stopEpoch) on Revoke All, regardless of timed vs manual mode.
+     */
+    fun revokeControl(onRevoke: () -> Unit) {
+        clear()
+        onRevoke()
+    }
+
     fun isActive(): Boolean = synchronized(lock) { expiresAtMs != null }
 
     fun remainingMs(): Long? = synchronized(lock) {
@@ -116,6 +125,23 @@ object TimedControlGate {
         }
     }
 
+    @Synchronized
+    fun disableForScreenLock(ctx: Context) {
+        cancelScheduled()
+        timer.clear()
+        disableControl(ctx.applicationContext, "screen_locked")
+    }
+
+    @Synchronized
+    fun forceDisable(ctx: Context) {
+        val wasActive = timer.isActive()
+        cancelScheduled()
+        val appCtx = ctx.applicationContext
+        timer.revokeControl {
+            disableControl(appCtx, if (wasActive) "revoked" else null)
+        }
+    }
+
     fun checkAndExpire(ctx: Context): Boolean {
         val appCtx = ctx.applicationContext
         return timer.expireIfDue {
@@ -129,14 +155,16 @@ object TimedControlGate {
         expiryRunnable = null
     }
 
-    private fun disableControl(ctx: Context, reason: String) {
+    private fun disableControl(ctx: Context, reason: String?) {
         Prefs.prefs(ctx).edit()
             .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
             .commit()
         PhoneAccessibilityService.instance?.touchGuard?.onPaused()
-        try {
-            OperationLog.append(ctx, "timed_control", "system", reason)
-        } catch (_: Exception) {
+        if (reason != null) {
+            try {
+                OperationLog.append(ctx, "timed_control", "system", reason)
+            } catch (_: Exception) {
+            }
         }
     }
 }

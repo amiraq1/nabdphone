@@ -10,11 +10,15 @@ Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HP
 - **`phone_get_tree`**: Returned full live accessibility tree (`isError: false`, 9,613 chars).
 - **`phone_screenshot`**: Returned live JPEG image content (`isError: false`, `type: "image"`, `mimeType: "image/jpeg"`, 258,840 base64 chars). During Phase 0 testing, `TouchWatchOverlay` (0x0 `TYPE_ACCESSIBILITY_OVERLAY`) had `root == null` so `WindowPolicy` saw `TYPE_ACCESSIBILITY_OVERLAY:?` and refused screenshots; fixed by setting `TouchWatchOverlay.WINDOW_TITLE` on `LayoutParams.title` and matching it in `TouchWatchOverlay.resolveWindowPackage()` only when `type == TYPE_ACCESSIBILITY_OVERLAY`, `isAttached == true`, and bounds are `<= 4x4 px`.
 - **`force-stop` reset**: Verified on device in both 15-minute timed mode and manual mode that `control_enabled` returns disabled after `force-stop`.
+- **Phase 1 `phone_status` & structured errors**: Verified on device (`foreground_state`, `foreground_package`, `control_enabled`, `control_mode`, `control_remaining_ms`, `net_mode`, `allow_control_in_funnel`; and structured `code`, `reason`, `retryable`, `user_action` on refusals).
+- **Session allowlist & `revokeAll` end-to-end**: Verified on device: empty `controlAllowlist` refuses `phone_scroll` and `phone_open_app` with `app_not_allowlisted`; adding `com.android.settings` allows `phone_scroll`; holding `revokeAll` immediately returns `401` on existing token, sets `control_enabled=false`, and clears `control_allowlist_packages` & `reply_allowlist_packages`.
+- **Banking/sensitive app priority over allowlist**: Verified on device with `mobi.foo.zaincash` (first screen only, no login) added to `controlAllowlist`: both `phone_get_tree` and `phone_scroll` still refused with `sensitive_app_blocked`.
+- **Screen lock (`screen_locked`)**: Verified on device after `KEYCODE_POWER`: `phone_scroll` refused with `screen_locked` and ended active control.
 - **Go (`funnel-daemon/`)**: `go vet ./...` clean; `go test -v -timeout 60s ./...` passed (21 tests).
 
 ## Not yet verified on real device (JVM-tested only)
 
-- Screen lock (`screen_locked` / `ACTION_SCREEN_OFF`), password field redaction & `password_field_refused`, banking app blocking (`sensitive_app_blocked` / `OneTaskAllow`), immediate stop on real user touch (`user_touch`), and `revokeAll` end-to-end on the live device.
+- Password field redaction & `password_field_refused` on a live password screen, immediate stop on real user touch (`user_touch` via `TouchWatchOverlay` — `PhoneAccessibilityService` entered `Crashed services` on MIUI after process restart), and `phone_reply_notification` (`reply_not_allowlisted` — `NotificationBridgeService` was not enabled in system Notification Access).
 
 ---
 # Verification - phase 4 (phase4/control-and-commands, from phase3/tailscale-funnel 0a1f629)

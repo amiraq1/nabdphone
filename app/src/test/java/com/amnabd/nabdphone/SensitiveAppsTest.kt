@@ -20,4 +20,24 @@ class SensitiveAppsTest {
         assertTrue(SensitiveApps.isSensitive("com.infonow.bofa"))
         assertTrue(SensitiveApps.isSensitive("com.wf.wellsfargomobile"))
     }
+
+    @Test fun verifiedBankingAndWalletPackages() {
+        for (pkg in listOf(
+            "mobi.foo.zaincash",
+            "iq.qicard.qipay.prod",
+            "com.icsfs.rtb",
+            "iq.tabadul.x",
+            "com.nymcard.neo",
+            "com.revolut.revolut",
+            "com.binance.dev",
+            "com.ap.asiapay",
+            "com.nasswallet.customer",
+            "eg.gov.cbe.instapay",
+            "com.alrajhibank.mobile",
+            "com.snb.mobile",
+            "com.qnb.mobile.android"
+        )) {
+            assertTrue("Expected $pkg to be sensitive", SensitiveApps.isSensitive(pkg))
+        }
+    }
 }

@@ -68,7 +68,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         window.close()
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
-        TimedControlGate.clearAndDisableIfActive(appCtx)
+        TimedControlGate.forceDisable(appCtx)
         ApprovalGate.queue.cancelAll()
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }

@@ -1,3 +1,29 @@
+# Verification - Final `main` (`7c988f9`) Real-Device Run
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`.
+Built & installed `main` (`7c988f9`, Merge PR #51) via `installDebug` without wiping data.
+
+## Verified on real device (`main` `7c988f9`)
+
+1. **Touch during scrolling (5/5 attempts, control re-enabled each time)**:
+   - Attempt 1: stopped at `A1_SCROLL_13` with `user_touch`, `control_enabled=false`.
+   - Attempt 2: stopped at `A2_SCROLL_6` with `user_touch`, `control_enabled=false`.
+   - Attempt 3: stopped at `A3_SCROLL_15` with `user_touch`, `control_enabled=false`.
+   - Attempt 4: stopped at `A4_SCROLL_5` with `user_touch`, `control_enabled=false`.
+   - Attempt 5: stopped at `A5_SCROLL_6` with `user_touch`, `control_enabled=false`.
+2. **Touch between two commands**:
+   - `phone_status` became `"control_enabled": false`, `"control_mode": "off"`.
+   - Next `phone_scroll` refused with `{"refused":true,"code":"user_touch","reason":"user_touch","retryable":false,"user_action":"ask_user_to_resume_after_touch"}` (`isError: true`).
+3. **Screen lock (`phone_status`: `"foreground_state":"locked"`, `"foreground_package":"com.android.systemui"`, `"control_enabled":false`)**:
+   - `phone_get_notifications`: refused with `screen_locked` (`isError: true`).
+   - `phone_get_tree` (`mode="full"`): refused with `screen_locked` (`isError: true`).
+   - `phone_get_tree` (`mode="interactive"`): refused with `screen_locked` (`isError: true`).
+   - `phone_screenshot`: refused with `screen_locked` (`isError: true`).
+   - `phone_scroll`: refused with `screen_locked` (`isError: true`).
+4. **10 consecutive `phone_scroll` commands without touch**:
+   - `9/10` succeeded (`ok: true`); `SCROLL_4` returned retryable `window_changed`; `0` false `user_touch` stops; `phone_status` remained `"control_enabled": true`, `"control_mode": "timed"`.
+
+---
 # Verification - Synthetic Touch `deviceId = -1` Fix (`fix/synthetic-touch-device-id`)
 
 Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.

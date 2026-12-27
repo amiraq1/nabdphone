@@ -293,7 +293,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     private fun getNotifications(): ToolOutcome {
         try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_notifications") } catch (_: Exception) {}
-        if (isPaused()) return refuse("paused")
+        notificationReadRefusal(isPaused(), isDeviceLocked(), NotificationBridgeService.instance != null)?.let {
+            return refuse(it)
+        }
         val svc = NotificationBridgeService.instance ?: return refuse("notification_bridge_disabled")
         val views = NotificationFilter.filter(svc.models(), Prefs.extraSensitive(appCtx))
         val arr = JSONArray()
@@ -309,6 +311,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     private fun replyNotification(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (Scope.CONTROL !in call.scopes) return ControlTools.refuse("insufficient_scope")
+        if (isPaused()) return ControlTools.refuse("paused")
+        if (isDeviceLocked()) {
+            TimedControlGate.disableForScreenLock(appCtx)
+            return ControlTools.refuse("screen_locked")
+        }
         val key = arguments?.optString("key", "").orEmpty()
         val text = arguments?.optString("text", "")
         if (key.isEmpty() || key.length > 256) return ControlTools.refuse("invalid_arguments")
@@ -317,6 +324,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             ?: return ControlTools.refuse("accessibility_unavailable")
         return executeNotificationReply(
             isPaused = { isPaused() },
+            isScreenLocked = {
+                val locked = isDeviceLocked()
+                if (locked) TimedControlGate.disableForScreenLock(appCtx)
+                locked
+            },
             controlEnabled = {
                 TimedControlGate.checkAndExpire(appCtx)
                 Prefs.controlEnabled(appCtx)
@@ -335,12 +347,24 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     internal companion object {
+        internal fun notificationReadRefusal(
+            paused: Boolean,
+            screenLocked: Boolean,
+            bridgeAvailable: Boolean
+        ): String? = when {
+            paused -> "paused"
+            screenLocked -> "screen_locked"
+            !bridgeAvailable -> "notification_bridge_disabled"
+            else -> null
+        }
+
         /**
          * Captures [touchGuard]'s stopEpoch at entry, holds control active across validation,
-         * and re-checks pause, controlEnabled, and stopEpoch immediately before sending the reply.
+         * and re-checks pause, screen lock, controlEnabled, and stopEpoch immediately before sending the reply.
          */
         internal fun executeNotificationReply(
             isPaused: () -> Boolean,
+            isScreenLocked: () -> Boolean = { false },
             controlEnabled: () -> Boolean,
             touchGuard: TouchStopGuard?,
             validate: () -> String?,
@@ -350,10 +374,12 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             touchGuard?.beginControl()
             try {
                 if (isPaused()) return ControlTools.refuse("paused")
+                if (isScreenLocked()) return ControlTools.refuse("screen_locked")
                 touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
                 if (!controlEnabled()) return ControlTools.refuse("control_disabled")
                 validate()?.let { return ControlTools.refuse(it) }
                 if (isPaused()) return ControlTools.refuse("paused")
+                if (isScreenLocked()) return ControlTools.refuse("screen_locked")
                 touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
                 if (!controlEnabled()) return ControlTools.refuse("control_disabled")
                 sendReply()?.let { return ControlTools.refuse(it) }

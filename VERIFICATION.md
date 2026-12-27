@@ -5,20 +5,24 @@ Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HP
 ## Verified on real device
 
 - **Screen lock (`phone_status`)**: `"foreground_state":"locked"`, `"foreground_package":"com.android.systemui"`, `"control_enabled":false`.
-- **`phone_get_tree` (`mode="full"`)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
-- **`phone_get_tree` (`mode="interactive"`)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
-- **`phone_screenshot`**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
-- **`phone_scroll`**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
-- **`phone_get_notifications` (inspected unchanged)**: Returned `isError: false` (`10,469` chars) while locked (no `screen_locked` check on `getNotifications()`).
+- **`phone_get_notifications` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_reply_notification` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_preview_command` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_tree` (`mode="full"`) (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_tree` (`mode="interactive"`) (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_screenshot` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_scroll` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_notifications` (after unlock)**: Succeeded (`isError: false`, `14,650` chars).
+- **`phone_wait` (500 ms, unlocked)**: Succeeded (`{"ms":500,"ok":true,"tool":"phone_wait"}`), `control_enabled` remained `true`.
 
 ## JVM tests
 
-- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`ReadPolicyTest.screenLockedRefusesReadsEvenWhenPackageUnknownOrAllowed`).
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`ReadPolicyTest.screenLockedRefusesReadsEvenWhenPackageUnknownOrAllowed`, `NotificationFilterTest.notificationReadAndReplyAreRefusedWhenScreenLocked`).
 
-## Not tested on device
+## Known issue (inherited from `main` `cc46dcd`)
 
-- `phone_preview_command` on lock screen (لم يُختبر على الهاتف).
-- `phone_reply_notification` on lock screen (لم يُختبر على الهاتف؛ في الكود لا يتحقق من `isDeviceLocked()` مباشرة).
+- **`phone_scroll` false `user_touch` (`deviceId=-1`)**: On `23078PND5G`, `phone_scroll` triggered a false `user_touch` (`1/1` on diagnostic run) because `TouchWatchOverlay` received `ACTION_OUTSIDE` with `deviceId=-1` (`KeyCharacterMap.VIRTUAL_KEYBOARD`) during `dispatchGesture`, while `SyntheticTouchTracker` (merged from `main` PR #49) only ignores `deviceId == 0`. To be fixed in a separate PR.
+- Touch-between-commands using `phone_scroll` was blocked by this `deviceId=-1` issue on this run (though touch-between-commands and touch-during-`phone_wait` were verified on PR #49).
 
 ---
 # Verification - Phase 0 Real-Device Check (main + TouchWatchOverlay fix)

@@ -52,9 +52,14 @@ object ControlTools {
     fun needsApproval(tool: String, level: ApprovalStrictness, elementRisk: Boolean): Boolean =
         needsApproval(level, tool, elementRisk)
 
-    fun refuse(reason: String, detail: String? = null): ToolOutcome {
-        val log = if (!detail.isNullOrBlank()) "refused:$reason($detail)" else "refused:$reason"
-        return ToolOutcome(true, ToolsDispatcher.refusalText(reason, detail), log)
+    fun refuse(reason: String, detail: String? = null, actionDispatched: Boolean = false): ToolOutcome {
+        val log = buildString {
+            append("refused:")
+            append(reason)
+            if (!detail.isNullOrBlank()) append("($detail)")
+            if (actionDispatched) append(":dispatched")
+        }
+        return ToolOutcome(true, ToolsDispatcher.refusalText(reason, detail, actionDispatched), log)
     }
 
     private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
@@ -62,12 +67,22 @@ object ControlTools {
             ?: env.policy()?.let { WindowPolicy.Refusal(it) }
             ?: env.touchGuard?.checkRefusal(env.stopEpoch)?.let { WindowPolicy.Refusal(it) }
 
-    /** Checks [env.touchGuard] before and after [block], so a touch during an action or gesture fails closed. */
-    private inline fun runGuarded(env: ControlEnv, block: () -> String?): String? {
-        env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return it }
+    /**
+     * Checks [env.touchGuard] before and after [block], so a touch during an action or gesture
+     * fails closed. If [block] already dispatched the action (`err == null`) and a touch/stop
+     * occurred afterwards, the refusal includes `action_dispatched=true`.
+     */
+    private inline fun runGuarded(env: ControlEnv, block: () -> String?): ToolOutcome? {
+        env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return refuse(it) }
         val err = block()
-        env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return it }
-        return err
+        if (err != null) {
+            env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return refuse(it) }
+            return refuse(err)
+        }
+        env.touchGuard?.checkRefusal(env.stopEpoch)?.let {
+            return refuse(it, actionDispatched = true)
+        }
+        return null
     }
 
     private fun ok(tool: String, extra: JSONObject = JSONObject()): ToolOutcome =
@@ -180,7 +195,7 @@ object ControlTools {
         if (againNode == null || againNode.hash != node.hash) return refuse("window_changed")
         val riskAgain = riskOf(again, againNode)
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
-        runGuarded(env) { env.driver.click(againNode) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.click(againNode) }?.let { return it }
         return ok("phone_click", JSONObject().put("target", "node"))
     }
 
@@ -210,13 +225,13 @@ object ControlTools {
         if (target == null) {
             // The screen changed in a way that now gives the coordinates a target: refuse, never guess.
             if (againTarget != null) return refuse("window_changed")
-            runGuarded(env) { env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt()) }?.let { return refuse(it) }
+            runGuarded(env) { env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt()) }?.let { return it }
             return ok("phone_click", JSONObject().put("target", "coordinates"))
         }
         if (againTarget?.ref != target.ref || againTarget?.hash != target.hash) return refuse("window_changed")
         val riskAgain = againTarget?.let { riskOf(again, it) }
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
-        runGuarded(env) { env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt()) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.clickAt((x * again.widthPx).toInt(), (y * again.heightPx).toInt()) }?.let { return it }
         return ok("phone_click", JSONObject().put("target", "coordinates"))
     }
 
@@ -243,7 +258,7 @@ object ControlTools {
         if (target.password || target.sensitive) return refuse("password_field_refused")
         val riskAgain = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(target), value)
         if (riskAgain?.category != risk?.category) return refuse("window_changed")
-        runGuarded(env) { env.driver.setText(target, value) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.setText(target, value) }?.let { return it }
         return ok("phone_type", JSONObject().put("chars", value.length))
     }
 
@@ -273,7 +288,7 @@ object ControlTools {
             if (candidate != null) return refuse("window_changed")
             null
         }
-        runGuarded(env) { env.driver.scroll(againNode, dir) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.scroll(againNode, dir) }?.let { return it }
         return ok("phone_scroll", JSONObject().put("direction", dir.name.lowercase()))
     }
 
@@ -290,7 +305,7 @@ object ControlTools {
             val (_, errOutcome) = resnapshotUnchanged(snap, env)
             if (errOutcome != null) return errOutcome
         }
-        runGuarded(env) { env.driver.globalAction(action) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.globalAction(action) }?.let { return it }
         return ok("phone_global_action", JSONObject().put("action", action))
     }
 
@@ -303,7 +318,7 @@ object ControlTools {
             val (_, errOutcome) = resnapshotUnchanged(snap, env)
             if (errOutcome != null) return errOutcome
         }
-        runGuarded(env) { env.driver.launchApp(pkg) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.launchApp(pkg) }?.let { return it }
         return ok("phone_open_app", JSONObject().put("package", pkg))
     }
 
@@ -319,7 +334,7 @@ object ControlTools {
             val (_, errOutcome) = resnapshotUnchanged(snap, env)
             if (errOutcome != null) return errOutcome
         }
-        runGuarded(env) { env.driver.openUrl(url) }?.let { return refuse(it) }
+        runGuarded(env) { env.driver.openUrl(url) }?.let { return it }
         return ok("phone_open_url")
     }
 
@@ -335,9 +350,11 @@ object ControlTools {
         var remaining = ms.toLong()
         val chunkMs = 250L
         while (remaining > 0) {
+            checkPolicy(env)?.let { return refuse(it.reason, it.detail) }
             val chunk = minOf(remaining, chunkMs)
-            runGuarded(env) { env.driver.sleep(chunk); null }?.let { return refuse(it) }
+            env.driver.sleep(chunk)
             remaining -= chunk
+            checkPolicy(env)?.let { return refuse(it.reason, it.detail) }
         }
         return ok("phone_wait", JSONObject().put("ms", ms))
     }

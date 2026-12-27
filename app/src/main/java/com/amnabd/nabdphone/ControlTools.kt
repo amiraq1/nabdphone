@@ -17,16 +17,16 @@ class ControlEnv(
     val resolveHost: (String) -> List<java.net.InetAddress> = SafeUrlPolicy::defaultResolve,
     /** In-memory One-Task Allow; lets a protected app pass only while an active allow matches. */
     val oneTaskAllow: OneTaskAllowManager? = null,
-    /** Stops control fail-closed on real user touch or when touch monitoring is unavailable. */
-    val touchGuard: TouchStopGuard? = null,
-    val stopEpoch: Long? = null,
+    /** Invalidates in-flight requests when control is explicitly stopped (pause/disable/lock/revoke). */
+    val stopEpochTracker: ControlStopEpoch? = null,
+    val entryStopEpoch: Long? = null,
     /** Per-session allowed packages for control; null disables allowlist check (JVM tests), empty blocks all apps. */
     val allowedPackages: Set<String>? = null,
     val snapshotStore: InteractiveSnapshotStore? = null
 ) {
     internal fun withStopEpoch(epoch: Long?): ControlEnv = ControlEnv(
         driver, policy, extraSensitive, approve, strictness, allowHttp,
-        policyDetail, resolveHost, oneTaskAllow, touchGuard, epoch, allowedPackages, snapshotStore
+        policyDetail, resolveHost, oneTaskAllow, stopEpochTracker, epoch, allowedPackages, snapshotStore
     )
 }
 
@@ -68,23 +68,23 @@ object ControlTools {
     private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
         env.policyDetail?.invoke()
             ?: env.policy()?.let { WindowPolicy.Refusal(it) }
-            ?: env.touchGuard?.checkRefusal(env.stopEpoch)?.let { WindowPolicy.Refusal(it) }
+            ?: env.stopEpochTracker?.refusalIfChanged(env.entryStopEpoch)?.let { WindowPolicy.Refusal(it) }
 
     /**
-     * Checks [env.touchGuard] before and after [block], so a touch during an action or gesture
-     * fails closed. If [block] already dispatched the action (`err == null`) and a touch/stop
+     * Checks the stop epoch before and after [block], so an explicit stop during an action or
+     * gesture fails closed. If [block] already dispatched the action (`err == null`) and a stop
      * occurred afterwards, the refusal includes `action_dispatched=true`.
      */
     private inline fun runGuarded(env: ControlEnv, block: () -> String?): ToolOutcome? {
-        env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return refuse(it) }
+        env.stopEpochTracker?.refusalIfChanged(env.entryStopEpoch)?.let { return refuse(it) }
         val err = block()
         if (err != null) {
-            env.touchGuard?.checkRefusal(env.stopEpoch)?.let { return refuse(it) }
+            env.stopEpochTracker?.refusalIfChanged(env.entryStopEpoch)?.let { return refuse(it) }
             return refuse(err)
         }
         // Any dispatched control action invalidates the active interactive snapshot immediately.
         env.snapshotStore?.clear()
-        env.touchGuard?.checkRefusal(env.stopEpoch)?.let {
+        env.stopEpochTracker?.refusalIfChanged(env.entryStopEpoch)?.let {
             return refuse(it, actionDispatched = true)
         }
         return null
@@ -95,8 +95,7 @@ object ControlTools {
 
     fun run(tool: String, args: JSONObject?, env: ControlEnv): ToolOutcome {
         val a = args ?: JSONObject()
-        val guardedEnv = env.withStopEpoch(env.touchGuard?.currentStopEpoch())
-        guardedEnv.touchGuard?.beginControl()
+        val guardedEnv = env.withStopEpoch(env.stopEpochTracker?.current())
         return try {
             checkPolicy(guardedEnv)?.let { return refuse(it.reason, it.detail) }
             when (tool) {
@@ -113,8 +112,6 @@ object ControlTools {
             refuse("tree_too_large")
         } catch (e: Exception) {
             refuse("action_failed")
-        } finally {
-            guardedEnv.touchGuard?.endControl()
         }
     }
 

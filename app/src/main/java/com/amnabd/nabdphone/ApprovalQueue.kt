@@ -18,7 +18,6 @@ enum class ApprovalOutcome(val reason: String?) {
     DENIED("approval_denied"),
     TIMEOUT("approval_timeout"),
     CANCELLED("approval_cancelled"),
-    USER_TOUCH("user_touch"),
     WINDOW_CHANGED("window_changed")
 }
 
@@ -96,23 +95,6 @@ class ApprovalQueue(
     /** Pause, Revoke All or service shutdown: every waiting request ends as cancelled. */
     fun cancelAll(): Int = cancelWith(ApprovalOutcome.CANCELLED)
 
-    /** Real user touch: every waiting request fails closed as user_touch (never approved). */
-    fun cancelForUserTouch(): Int = cancelWith(ApprovalOutcome.USER_TOUCH)
-
-    /**
-     * Atomically cancels only [requestId] as user_touch if it is still pending.
-     * Returns true iff [requestId] existed and was transitioned from pending to USER_TOUCH.
-     */
-    fun cancelForUserTouch(requestId: String): Boolean = synchronized(lock) {
-        expireDue()
-        val entry = entries[requestId] ?: return@synchronized false
-        if (entry.outcome != null) return@synchronized false
-        entry.outcome = ApprovalOutcome.USER_TOUCH
-        lock.notifyAll()
-        true
-    }
-
-    /** Foreground package change or rotation: every waiting request fails closed as window_changed. */
     fun cancelForWindowChange(): Int = cancelWith(ApprovalOutcome.WINDOW_CHANGED)
 
     private fun cancelWith(outcome: ApprovalOutcome): Int = synchronized(lock) {

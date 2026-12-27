@@ -1,3 +1,25 @@
+# Verification - Remove stop-on-touch (`refactor/remove-touch-stop`)
+
+- Removed the immediate stop-on-real-touch path entirely: `TouchWatchOverlay`, `SyntheticTouchTracker`,
+  `TouchStopGuard`, the `user_touch` / `touch_monitor_unavailable` refusals, and the
+  `TouchWatchOverlay.WINDOW_TITLE` overlay exemption. Touching the screen no longer halts a control
+  session or refuses subsequent commands.
+- Explicit stops are unchanged and independent of any touch overlay: notification "Stop Control"
+  action and Quick Settings Tile (`TimedControlGate.stopControl`, PR #53), in-app stop buttons,
+  screen lock (`disableForScreenLock`), timer expiry, pause, and revoke-all (`forceDisable`).
+  Each bumps `ControlStopEpoch`, cancels the active gesture wait (`cancelActiveGesture()`), and
+  in-flight requests refuse with `control_stopped` even if control is re-enabled immediately.
+- Allowlist / sensitive-app guard, timed control, and `self_app` refusal are untouched.
+- JVM tests: `TouchStopGuardTest` removed; stop-epoch behaviour is covered by
+  `ControlStopEpochTest`, `StopControlTest`, and `TimedControlTest`; overlay policy by
+  `WindowPolicyTest.ownIndicatorOverlayAllowedOnlyWhenExplicitlyAllowed`.
+- Not yet verified on a real device for this change: that touching the screen during/between
+  control commands no longer stops the session, and that notification/QS-tile stop still halts
+  an in-flight command immediately. Owner to verify on device before merge. (Notification/QS-tile
+  stop itself was device-verified in PR #53, before this removal.)
+- Historical sections below describe earlier builds that still had stop-on-touch; they are kept
+  as a record and do not describe current behaviour.
+
 # Verification - Stop Control Notification Action & Quick Settings Tile (`feat/stop-tile-and-notification`)
 
 Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.

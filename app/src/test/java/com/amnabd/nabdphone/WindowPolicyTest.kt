@@ -141,36 +141,27 @@ class WindowPolicyTest {
         assertNull(selfRefusal?.detail)
     }
 
-    @Test fun touchWatchOverlayExemptionRequiresTinyBoundsNotTitleAlone() {
-        // Tiny 0x0 TYPE_ACCESSIBILITY_OVERLAY with our exact title while attached -> resolved as self and allowed when allowOwnIndicator=true.
-        val tinyPkg = TouchWatchOverlay.resolveWindowPackage(
-            windowType = WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY,
-            rootPackage = null,
-            title = TouchWatchOverlay.WINDOW_TITLE,
-            widthPx = 0,
-            heightPx = 0,
-            isAttached = true
-        )
-        assertEquals(ReadPolicy.SELF_PACKAGE, tinyPkg)
+    @Test fun ownIndicatorOverlayAllowedOnlyWhenExplicitlyAllowed() {
+        // Our own control indicator / pulse orb overlay passes only with allowOwnIndicator=true.
+        val ownOverlay = WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, ReadPolicy.SELF_PACKAGE, false, false)
         assertNull(
             WindowPolicy.refusalWithDetail(
-                listOf(app("com.example.app"), WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, tinyPkg, false, false)),
+                listOf(app("com.example.app"), ownOverlay),
                 guard = true, extras = emptyList(), allowOwnIndicator = true
             )
         )
-
-        // Large 200x200 window with the same spoofed title -> NOT exempted, refused as overlay_present.
-        val largePkg = TouchWatchOverlay.resolveWindowPackage(
-            windowType = WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY,
-            rootPackage = null,
-            title = TouchWatchOverlay.WINDOW_TITLE,
-            widthPx = 200,
-            heightPx = 200,
-            isAttached = true
+        assertEquals(
+            "self_app",
+            WindowPolicy.refusalWithDetail(
+                listOf(app("com.example.app"), ownOverlay),
+                guard = true, extras = emptyList(), allowOwnIndicator = false
+            )?.reason
         )
-        assertNull(largePkg)
+
+        // An unidentified accessibility overlay is never exempted by title or size.
+        val unknownOverlay = WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, null, false, false)
         val r = WindowPolicy.refusalWithDetail(
-            listOf(app("com.example.app"), WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, largePkg, false, false)),
+            listOf(app("com.example.app"), unknownOverlay),
             guard = true, extras = emptyList(), allowOwnIndicator = true
         )
         assertEquals("overlay_present", r?.reason)

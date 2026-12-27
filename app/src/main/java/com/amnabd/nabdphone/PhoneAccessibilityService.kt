@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.Bitmap
-import android.graphics.Rect
 import android.hardware.display.DisplayManager
 import android.os.Build
 import android.util.Base64
@@ -26,25 +25,11 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val windowRevision = WindowRevision()
     private val windowTracker = WindowChangeTracker()
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    private val touchOverlay by lazy {
-        TouchWatchOverlay(this) { rawX, rawY, eventTimeMs, deviceId ->
-            onOverlayOutsideTouch(rawX, rawY, eventTimeMs, deviceId)
-        }
-    }
-    private val syntheticTouches = SyntheticTouchTracker()
     @Volatile private var activeGestureLatch: java.util.concurrent.CountDownLatch? = null
     @Volatile private var activeGestureCancelled = false
 
-    internal val touchGuard = TouchStopGuard(
-        isMonitoringAvailable = { touchOverlay.isAttached() },
-        onCancelGesture = { cancelActiveGesture() },
-        approvalQueue = null,
-        onStopLogged = { reason ->
-            try { OperationLog.append(this, "touch_guard", "system", "stop:$reason") } catch (_: Exception) {}
-        },
-        isSessionActive = { Prefs.controlEnabled(this) && !ReadPolicy.isSelf(currentForegroundPackage()) },
-        onSessionHalted = { TimedControlGate.disableForUserTouch(this) }
-    )
+    /** Bumped on every explicit control stop so in-flight requests refuse after a stop. */
+    internal val stopEpochTracker = ControlStopEpoch()
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         windowRevision.onPreferenceChanged(key)
         onPreferenceChanged(key)
@@ -61,7 +46,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
-        touchOverlay.attach()
         windowTracker.seed(
             currentForegroundPackage(),
             windowModels(),
@@ -71,7 +55,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         orb().showIfSafe()
     }
     override fun onDestroy() {
-        touchOverlay.detach()
         orbController?.destroy()
         orbController = null
         if (instance === this) instance = null
@@ -81,7 +64,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
     override fun onUnbind(intent: Intent?): Boolean {
-        touchOverlay.detach()
         orbController?.destroy()
         orbController = null
         return super.onUnbind(intent)
@@ -111,11 +93,11 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
 
     private fun onPreferenceChanged(key: String?) {
-        TouchStopGuard.applyPreferenceChange(
+        ControlStopEpoch.applyPreferenceChange(
             key = key,
             paused = Prefs.pauseOn(this),
             controlEnabled = Prefs.controlEnabled(this),
-            guard = touchGuard
+            tracker = stopEpochTracker
         )
         val orb = orbController ?: return
         when (key) {
@@ -189,17 +171,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                     val r = w.root
                     try { r?.packageName?.toString() } finally { r?.recycle() }
                 } catch (_: Exception) { null }
-                val rect = android.graphics.Rect()
-                try { w.getBoundsInScreen(rect) } catch (_: Exception) {}
-                val pkg = TouchWatchOverlay.resolveWindowPackage(
-                    windowType = w.type,
-                    rootPackage = rootPkg,
-                    title = try { w.title?.toString() } catch (_: Exception) { null },
-                    widthPx = rect.width(),
-                    heightPx = rect.height(),
-                    isAttached = touchOverlay.isAttached()
-                )
-                WindowModel(w.type, pkg, w.isFocused, w.isActive, w.id)
+                WindowModel(w.type, rootPkg, w.isFocused, w.isActive, w.id)
             }
         } catch (_: Exception) { null }
     }
@@ -220,7 +192,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         val effective = ControlPolicy.windowsForPolicy(models, extras, OneTaskAllow.get(this))
         return WindowPolicy.refusalWithDetail(
             effective, Prefs.guardOn(this), extras,
-            allowOwnIndicator = touchOverlay.isAttached() || OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this))
+            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this))
         )
     }
 
@@ -235,14 +207,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (locked && Prefs.controlEnabled(this)) {
             TimedControlGate.disableForScreenLock(this)
         }
-        if (!Prefs.pauseOn(this) && !locked && touchGuard.isHalted()) {
-            hideOrbForRefusal(TouchStopGuard.REASON_USER_TOUCH)
-            return WindowPolicy.Refusal(TouchStopGuard.REASON_USER_TOUCH)
-        }
         val refusal = ControlPolicy.refusalWithDetail(
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
-            allowOwnIndicator = touchOverlay.isAttached() || OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
+            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
             approvalPending = false,
             allow = OneTaskAllow.get(this),
             netMode = Prefs.netMode(this),
@@ -254,7 +222,6 @@ class PhoneAccessibilityService : AccessibilityService() {
             hideOrbForRefusal(refusal.reason)
             return refusal
         }
-        touchGuard.checkRefusal()?.let { return WindowPolicy.Refusal(it) }
         return null
     }
 
@@ -288,26 +255,19 @@ class PhoneAccessibilityService : AccessibilityService() {
     internal fun foregroundPackage(): String? = currentForegroundPackage()
     /**
      * Unblocks the waiting gesture latch immediately so dispatch() returns false and no further steps
-     * execute. Note: Android's AccessibilityService.dispatchGesture() has no programmatic cancel() API;
-     * Android's InputDispatcher itself cancels an in-flight gesture on real user touch via onCancelled().
+     * execute. Called by every explicit stop path (notification, Quick Settings tile, screen lock,
+     * revoke-all). Note: Android's AccessibilityService.dispatchGesture() has no programmatic
+     * cancel() API, so this releases the waiter and marks the gesture cancelled locally.
      */
     internal fun cancelActiveGesture() {
         activeGestureCancelled = true
         activeGestureLatch?.countDown()
     }
 
-    private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
-        val nowUptime = android.os.SystemClock.uptimeMillis()
-        if (syntheticTouches.shouldIgnoreOutsideTouch(deviceId, eventTimeMs, nowUptime)) return
-        touchGuard.onRealUserTouch()
-    }
-
     internal fun dispatch(gesture: android.accessibilityservice.GestureDescription): Boolean {
-        if (touchGuard.checkRefusal() != null) return false
         val latch = java.util.concurrent.CountDownLatch(1)
         var done = false
         activeGestureCancelled = false
-        syntheticTouches.onGestureStart(android.os.SystemClock.uptimeMillis())
         activeGestureLatch = latch
         return try {
             val ok = dispatchGesture(gesture, object : GestureResultCallback() {
@@ -316,19 +276,15 @@ class PhoneAccessibilityService : AccessibilityService() {
                     latch.countDown()
                 }
                 override fun onCancelled(g: android.accessibilityservice.GestureDescription?) {
-                    // Any gesture cancellation triggers a precautionary stop, without attributing
-                    // the cancellation to a specific cause.
-                    if (syntheticTouches.isGestureActive()) {
-                        touchGuard.onRealUserTouch()
-                    }
+                    // The gesture itself failed (for example Android cancelled it); the control
+                    // session is not halted and the next command may proceed.
                     latch.countDown()
                 }
             }, null)
             if (!ok) return false
             latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
-            done && !activeGestureCancelled && touchGuard.checkRefusal() == null
+            done && !activeGestureCancelled
         } finally {
-            syntheticTouches.onGestureEnd(android.os.SystemClock.uptimeMillis())
             activeGestureLatch = null
         }
     }

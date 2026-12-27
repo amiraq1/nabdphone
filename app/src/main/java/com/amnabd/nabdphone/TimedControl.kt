@@ -39,7 +39,7 @@ class TimedControl(private val clock: () -> Long = System::currentTimeMillis) {
 
     /**
      * Unconditionally clears any in-memory timer and invokes [onRevoke] (which disables
-     * control_enabled and increments stopEpoch) on Revoke All, regardless of timed vs manual mode.
+     * control_enabled and bumps the stop epoch) on Revoke All, regardless of timed vs manual mode.
      */
     fun revokeControl(onRevoke: () -> Unit) {
         clear()
@@ -134,13 +134,6 @@ object TimedControlGate {
     }
 
     @Synchronized
-    fun disableForUserTouch(ctx: Context) {
-        cancelScheduled()
-        timer.clear()
-        disableControl(ctx.applicationContext, TouchStopGuard.REASON_USER_TOUCH)
-    }
-
-    @Synchronized
     fun stopControl(ctx: Context, reason: String) {
         val appCtx = ctx.applicationContext
         val wasActive = Prefs.controlEnabled(appCtx) || timer.isActive()
@@ -149,7 +142,7 @@ object TimedControlGate {
         if (wasActive) {
             disableControl(appCtx, reason)
         } else {
-            PhoneAccessibilityService.instance?.touchGuard?.onPaused()
+            PhoneAccessibilityService.instance?.stopEpochTracker?.bump()
         }
         PhoneAccessibilityService.instance?.cancelActiveGesture()
     }
@@ -182,7 +175,7 @@ object TimedControlGate {
         Prefs.prefs(ctx).edit()
             .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
             .commit()
-        PhoneAccessibilityService.instance?.touchGuard?.onPaused()
+        PhoneAccessibilityService.instance?.stopEpochTracker?.bump()
         StopControlTileService.requestTileUpdate(ctx)
         if (reason != null) {
             try {

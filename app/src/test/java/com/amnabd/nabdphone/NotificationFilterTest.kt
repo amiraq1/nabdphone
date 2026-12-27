@@ -122,7 +122,7 @@ class NotificationFilterTest {
             isPaused = { false },
             isScreenLocked = { true },
             controlEnabled = { false },
-            touchGuard = null,
+            stopEpochTracker = null,
             validate = { null },
             sendReply = { replySent = true; null }
         )

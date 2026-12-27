@@ -20,6 +20,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         @Volatile
         var instance: PhoneAccessibilityService? = null
             private set
+
+        /** Matches the caller's latch in AndroidBridgeBackend.screenshotTool. */
+        private const val CAPTURE_TIMEOUT_MS = 20_000L
     }
 
     private val windowRevision = WindowRevision()
@@ -36,6 +39,24 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     @Volatile
     private var orbController: PulseOrbController? = null
+
+    /**
+     * Heavy screenshot processing (copy/scale/JPEG/Base64) runs on this pipeline's single
+     * background thread; policy/window checks stay on the main thread. Created on connect,
+     * stopped (refusing pending captures) on unbind/destroy.
+     */
+    @Volatile
+    private var screenshotPipeline: ScreenshotPipeline? = null
+
+    private fun newScreenshotPipeline(): ScreenshotPipeline = ScreenshotPipeline(
+        ScreenshotPipeline.singleThreadExecutor(),
+        { block -> mainHandler.post { block() } },
+        { delayMs, action ->
+            val runnable = Runnable { action() }
+            mainHandler.postDelayed(runnable, delayMs)
+            ({ mainHandler.removeCallbacks(runnable) })
+        }
+    )
     private fun orb(): PulseOrbController {
         orbController?.let { return it }
         return synchronized(this) {
@@ -44,6 +65,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     }
     override fun onServiceConnected() {
         super.onServiceConnected()
+        if (screenshotPipeline == null) screenshotPipeline = newScreenshotPipeline()
         instance = this
         Prefs.prefs(this).registerOnSharedPreferenceChangeListener(settingsListener)
         windowTracker.seed(
@@ -55,6 +77,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         orb().showIfSafe()
     }
     override fun onDestroy() {
+        screenshotPipeline?.stop()
+        screenshotPipeline = null
         orbController?.destroy()
         orbController = null
         if (instance === this) instance = null
@@ -64,6 +88,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
     override fun onUnbind(intent: Intent?): Boolean {
+        screenshotPipeline?.stop()
+        screenshotPipeline = null
         orbController?.destroy()
         orbController = null
         return super.onUnbind(intent)
@@ -326,64 +352,123 @@ class PhoneAccessibilityService : AccessibilityService() {
         } finally { root.recycle() }
     }
 
-    /** Returns JSON with either jpegBase64 or a structured refusal. */
+    /**
+     * Returns JSON with either jpegBase64 or a structured refusal.
+     *
+     * Threading: policy/window checks run on the main thread before capture, after the
+     * takeScreenshot callback, and again after processing before any image is returned.
+     * Only the heavy image work (hardware-buffer copy, scaling, JPEG, Base64) runs on the
+     * pipeline's single background thread. Response format, dimensions, and JPEG quality
+     * are unchanged. The pipeline guarantees exactly one result and orb restoration on
+     * success, failure, queue-full, timeout, and service stop.
+     */
     fun screenshot(maxWidth: Int, onResult: (String) -> Unit) {
         if (maxWidth !in 1..4096) { onResult(refusal("invalid_width")); return }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) { onResult(refusal("unsupported")); return }
-        if (isDeviceLocked()) { onResult(refusal("screen_locked")); return }
-        val pkg = currentForegroundPackage()
-        denied(pkg)?.let { onResult(refusal(it)); return }
-        windowsRefusal()?.let { onResult(refusal(it.reason, it.detail)); return }
-        val revision = windowRevision.get()
-        // The orb must never appear in the captured frame: hide it synchronously and restore it
-        // when the capture callback returns (or after the controller's own safety timeout).
+        val pipeline = screenshotPipeline
+        if (pipeline == null) { onResult(refusal("accessibility_unavailable")); return }
         val orb = orbController
-        orb?.suppressForScreenshot()
-        try {
-            takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
-                override fun onSuccess(screenshot: ScreenshotResult) {
-                    var hardware: Bitmap? = null
-                    var software: Bitmap? = null
-                    var scaled: Bitmap? = null
-                    val result = try {
-                        val laterPkg = currentForegroundPackage()
-                        val reason = denied(laterPkg)?.let { WindowPolicy.Refusal(it) } ?: windowsRefusal()
-                        when {
-                            reason != null -> refusal(reason.reason, reason.detail)
-                            pkg != laterPkg || revision != windowRevision.get() -> refusal("window_changed")
-                            else -> {
-                                hardware = Bitmap.wrapHardwareBuffer(screenshot.hardwareBuffer, screenshot.colorSpace)
-                                software = hardware?.copy(Bitmap.Config.ARGB_8888, false)
-                                val src = software
-                                if (src == null) refusal("capture_failed") else {
-                                    scaled = if (src.width > maxWidth) Bitmap.createScaledBitmap(
-                                        src, maxWidth, (src.height.toLong() * maxWidth / src.width).toInt().coerceAtLeast(1), true
-                                    ) else src
-                                    val out = ByteArrayOutputStream()
-                                    if (scaled?.compress(Bitmap.CompressFormat.JPEG, 80, out) != true) refusal("capture_failed")
-                                    else if (denied(currentForegroundPackage()) != null || windowsRefusal() != null || pkg != currentForegroundPackage() || revision != windowRevision.get()) refusal("window_changed")
-                                    else "{\"jpegBase64\":\"${Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)}\"}"
-                                }
-                            }
+        val request = pipeline.newRequest(
+            timeoutMs = CAPTURE_TIMEOUT_MS,
+            onResult = onResult,
+            resumeOrb = { orb?.resumeAfterScreenshot() },
+            timeoutResult = refusal("capture_timeout"),
+            stoppedResult = refusal("accessibility_unavailable")
+        )
+        // Policy/window checks and capture start on the main thread, serialized with the
+        // accessibility events that bump the window revision.
+        mainHandler.post {
+            if (request.isAbandoned()) return@post
+            if (isDeviceLocked()) { request.fail(refusal("screen_locked")); return@post }
+            val pkg = currentForegroundPackage()
+            denied(pkg)?.let { request.fail(refusal(it)); return@post }
+            windowsRefusal()?.let { request.fail(refusal(it.reason, it.detail)); return@post }
+            val revision = windowRevision.get()
+            // The orb must never appear in the captured frame: hide it synchronously and
+            // restore it exactly once when this request finishes (or times out / stops).
+            request.markOrbSuppressed()
+            orb?.suppressForScreenshot()
+            try {
+                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        // Main thread (mainExecutor): re-check policy/window before processing.
+                        val closeBuffer = OnceAction { screenshot.hardwareBuffer.close() }
+                        if (request.isAbandoned()) {
+                            closeBuffer.run()
+                            return
                         }
-                    } catch (_: Exception) { refusal("capture_failed") }
-                    finally {
-                        if (scaled !== software) scaled?.recycle()
-                        software?.recycle()
-                        hardware?.recycle()
-                        screenshot.hardwareBuffer.close()
-                        orb?.resumeAfterScreenshot()
+                        val laterPkg = currentForegroundPackage()
+                        val reason = try {
+                            denied(laterPkg)?.let { WindowPolicy.Refusal(it) } ?: windowsRefusal()
+                        } catch (_: Exception) {
+                            WindowPolicy.Refusal("capture_failed")
+                        }
+                        when {
+                            reason != null -> {
+                                closeBuffer.run()
+                                request.fail(refusal(reason.reason, reason.detail))
+                            }
+                            pkg != laterPkg || revision != windowRevision.get() -> {
+                                closeBuffer.run()
+                                request.fail(refusal("window_changed"))
+                            }
+                            else -> request.submitProcessing(
+                                process = {
+                                    // Background thread only: copy, scale, JPEG, Base64.
+                                    var hardware: Bitmap? = null
+                                    var software: Bitmap? = null
+                                    var scaled: Bitmap? = null
+                                    try {
+                                        hardware = Bitmap.wrapHardwareBuffer(
+                                            screenshot.hardwareBuffer, screenshot.colorSpace
+                                        )
+                                        software = hardware?.copy(Bitmap.Config.ARGB_8888, false)
+                                        val src = software
+                                        if (src == null) null else {
+                                            scaled = if (src.width > maxWidth) Bitmap.createScaledBitmap(
+                                                src,
+                                                maxWidth,
+                                                (src.height.toLong() * maxWidth / src.width)
+                                                    .toInt().coerceAtLeast(1),
+                                                true
+                                            ) else src
+                                            val out = ByteArrayOutputStream()
+                                            if (scaled?.compress(Bitmap.CompressFormat.JPEG, 80, out) != true) {
+                                                null
+                                            } else {
+                                                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                            }
+                                        }
+                                    } finally {
+                                        if (scaled !== software) scaled?.recycle()
+                                        software?.recycle()
+                                        hardware?.recycle()
+                                        closeBuffer.run()
+                                    }
+                                },
+                                cleanupFrame = { closeBuffer.run() },
+                                finalCheck = {
+                                    // Main thread, after processing, before returning any image.
+                                    if (denied(currentForegroundPackage()) != null ||
+                                        windowsRefusal() != null ||
+                                        pkg != currentForegroundPackage() ||
+                                        revision != windowRevision.get()
+                                    ) refusal("window_changed") else null
+                                },
+                                successResult = { jpegBase64 -> "{\"jpegBase64\":\"$jpegBase64\"}" },
+                                failureResult = refusal("capture_failed"),
+                                busyResult = refusal("capture_busy")
+                            )
+                        }
                     }
-                    onResult(result)
-                }
-                override fun onFailure(errorCode: Int) {
-                    orb?.resumeAfterScreenshot()
-                    onResult(refusal("capture_failed"))
-                }
-            })
-        } catch (_: Exception) {
-            orb?.resumeAfterScreenshot()
-            onResult(refusal("capture_failed"))
+
+                    override fun onFailure(errorCode: Int) {
+                        request.fail(refusal("capture_failed"))
+                    }
+                })
+            } catch (_: Exception) {
+                request.fail(refusal("capture_failed"))
+            }
         }
     }
 

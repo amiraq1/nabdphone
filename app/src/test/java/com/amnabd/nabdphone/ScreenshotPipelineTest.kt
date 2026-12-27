@@ -1,0 +1,338 @@
+package com.amnabd.nabdphone
+
+import org.junit.Assert.*
+import org.junit.Test
+import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Screenshot processing must leave the main thread without weakening the policy checks:
+ * processing runs on the pipeline's single background thread, the final window/policy
+ * check and delivery run through the main poster, and every path (success, failure,
+ * window change, queue full, timeout, service stop) delivers exactly one result,
+ * cleans up the frame, and resumes the orb exactly once.
+ */
+class ScreenshotPipelineTest {
+
+    private class Harness(queueCapacity: Int = 1) {
+        val mainQueue = ConcurrentLinkedQueue<() -> Unit>()
+        val timeouts = CopyOnWriteArrayList<() -> Unit>()
+        val resumes = AtomicInteger(0)
+        val pipeline = ScreenshotPipeline(
+            ScreenshotPipeline.singleThreadExecutor(queueCapacity),
+            { block -> mainQueue.add(block) },
+            { _, action ->
+                timeouts.add(action)
+                ({ timeouts.remove(action); Unit })
+            }
+        )
+
+        fun request(results: MutableList<String>): ScreenshotPipeline.Request {
+            val request = pipeline.newRequest(
+                timeoutMs = 20_000,
+                onResult = { results.add(it) },
+                resumeOrb = { resumes.incrementAndGet() },
+                timeoutResult = "timeout",
+                stoppedResult = "stopped"
+            )
+            request.markOrbSuppressed()
+            return request
+        }
+
+        fun pumpMain() {
+            while (true) {
+                val block = mainQueue.poll() ?: break
+                block()
+            }
+        }
+
+        fun awaitMainQueued() = awaitTrue("main queue") { mainQueue.isNotEmpty() }
+
+        fun fireTimeout(index: Int) {
+            timeouts[index]()
+        }
+    }
+
+    @Test fun successProcessesOnBackgroundAndChecksOnMain() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        val cleanups = AtomicInteger(0)
+        val processThread = AtomicReference<String>()
+        val checkThread = AtomicReference<String>()
+        try {
+            h.request(results).submitProcessing(
+                process = {
+                    processThread.set(Thread.currentThread().name)
+                    "abc"
+                },
+                cleanupFrame = { cleanups.incrementAndGet() },
+                finalCheck = {
+                    checkThread.set(Thread.currentThread().name)
+                    null
+                },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            h.awaitMainQueued()
+            val timeoutAction = h.timeouts[0]
+            // Nothing is delivered until the main-thread check runs.
+            assertTrue(results.isEmpty())
+            assertEquals("nabd-screenshot", processThread.get())
+            assertNotEquals(Thread.currentThread().name, processThread.get())
+            h.pumpMain()
+            assertEquals(listOf("ok:abc"), results)
+            assertEquals(Thread.currentThread().name, checkThread.get())
+            assertEquals(1, cleanups.get())
+            assertEquals(1, h.resumes.get())
+            // A late timeout cannot deliver a second result.
+            timeoutAction()
+            assertEquals(listOf("ok:abc"), results)
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun processingFailureDeliversFailureAndCleansUp() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        val cleanups = AtomicInteger(0)
+        val checkRan = AtomicBoolean(false)
+        try {
+            h.request(results).submitProcessing(
+                process = { throw IllegalStateException("compress failed") },
+                cleanupFrame = { cleanups.incrementAndGet() },
+                finalCheck = { checkRan.set(true); null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("failed"), results)
+            assertFalse(checkRan.get())
+            assertEquals(1, cleanups.get())
+            assertEquals(1, h.resumes.get())
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun windowChangeDuringProcessingRefusesImage() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        val cleanups = AtomicInteger(0)
+        try {
+            h.request(results).submitProcessing(
+                process = { "abc" },
+                cleanupFrame = { cleanups.incrementAndGet() },
+                finalCheck = { "window_changed" },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("window_changed"), results)
+            assertEquals(1, cleanups.get())
+            assertEquals(1, h.resumes.get())
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun queueFullRejectsWithBusyAndCleansUp() {
+        val h = Harness(queueCapacity = 1)
+        val firstResults = CopyOnWriteArrayList<String>()
+        val secondResults = CopyOnWriteArrayList<String>()
+        val thirdResults = CopyOnWriteArrayList<String>()
+        val thirdCleanups = AtomicInteger(0)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            h.request(firstResults).submitProcessing(
+                process = {
+                    started.countDown()
+                    try {
+                        release.await(5, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        // Stop path; result is discarded either way.
+                    }
+                    "first"
+                },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            // One waiting slot: this one queues.
+            h.request(secondResults).submitProcessing(
+                process = { "second" },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            // Queue full: clear busy error, frame cleaned up, orb resumed.
+            h.request(thirdResults).submitProcessing(
+                process = { "third" },
+                cleanupFrame = { thirdCleanups.incrementAndGet() },
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            assertEquals(listOf("busy"), thirdResults)
+            assertEquals(1, thirdCleanups.get())
+            assertEquals(1, h.resumes.get())
+            release.countDown()
+            awaitTrue("first and second complete") {
+                h.pumpMain()
+                firstResults.isNotEmpty() && secondResults.isNotEmpty()
+            }
+            assertEquals(listOf("ok:first"), firstResults)
+            assertEquals(listOf("ok:second"), secondResults)
+            assertEquals(3, h.resumes.get())
+        } finally {
+            release.countDown()
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun serviceStopDuringProcessingRefusesAndDiscardsResult() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        val cleanups = AtomicInteger(0)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            h.request(results).submitProcessing(
+                process = {
+                    started.countDown()
+                    try {
+                        release.await(5, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        // Interrupted by stop; result must be discarded.
+                    }
+                    "late"
+                },
+                cleanupFrame = { cleanups.incrementAndGet() },
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            h.pipeline.stop()
+            assertEquals(listOf("stopped"), results)
+            assertEquals(1, h.resumes.get())
+            release.countDown()
+            awaitTrue("frame cleanup after stop") { cleanups.get() == 1 }
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("stopped"), results)
+            assertEquals(1, h.resumes.get())
+        } finally {
+            release.countDown()
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun serviceStopBeforeFrameArrivesRefusesAndSkipsProcessing() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        val cleanups = AtomicInteger(0)
+        val processRan = AtomicBoolean(false)
+        try {
+            val request = h.request(results)
+            h.pipeline.stop()
+            assertEquals(listOf("stopped"), results)
+            assertEquals(1, h.resumes.get())
+            // A frame arriving after stop is cleaned up, never processed or delivered.
+            request.submitProcessing(
+                process = { processRan.set(true); "abc" },
+                cleanupFrame = { cleanups.incrementAndGet() },
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            assertFalse(processRan.get())
+            assertEquals(1, cleanups.get())
+            assertEquals(listOf("stopped"), results)
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun timeoutWhileQueuedCancelsAndCleansUp() {
+        val h = Harness(queueCapacity = 1)
+        val firstResults = CopyOnWriteArrayList<String>()
+        val secondResults = CopyOnWriteArrayList<String>()
+        val secondCleanups = AtomicInteger(0)
+        val secondRan = AtomicBoolean(false)
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        try {
+            h.request(firstResults).submitProcessing(
+                process = {
+                    started.countDown()
+                    try {
+                        release.await(5, TimeUnit.SECONDS)
+                    } catch (_: InterruptedException) {
+                        // Stop path; result is discarded either way.
+                    }
+                    "first"
+                },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            h.request(secondResults).submitProcessing(
+                process = { secondRan.set(true); "second" },
+                cleanupFrame = { secondCleanups.incrementAndGet() },
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            // Second request's timeout fires while it is still queued.
+            h.fireTimeout(1)
+            assertEquals(listOf("timeout"), secondResults)
+            assertEquals(1, secondCleanups.get())
+            release.countDown()
+            awaitTrue("first completes") {
+                h.pumpMain()
+                firstResults.isNotEmpty()
+            }
+            assertEquals(listOf("ok:first"), firstResults)
+            assertFalse(secondRan.get())
+            assertEquals(listOf("timeout"), secondResults)
+        } finally {
+            release.countDown()
+            h.pipeline.stop()
+        }
+    }
+
+    companion object {
+        fun awaitTrue(what: String, condition: () -> Boolean) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+            while (System.nanoTime() < deadline) {
+                if (condition()) return
+                Thread.sleep(10)
+            }
+            fail("Timed out waiting for $what")
+        }
+    }
+}

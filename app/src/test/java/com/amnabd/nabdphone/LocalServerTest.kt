@@ -80,6 +80,18 @@ class LocalServerTest {
         assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
     }
 
+    @Test fun responseCarriesServerTimingSplit() {
+        val port = freePort()
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port))
+        val ok = get(port, "/.well-known/oauth-protected-resource")
+        assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
+        val timing = ok.lineSequence().firstOrNull { it.startsWith("Server-Timing:") }
+        assertNotNull(ok, timing)
+        assertTrue(timing!!, timing.contains("parse;dur="))
+        assertTrue(timing, timing.contains("route;dur="))
+        assertTrue(timing, timing.contains("total;dur="))
+    }
+
     @Test fun overloadGets503InsteadOfNewThreads() {
         val port = freePort()
         val config = LocalServer.Config(maxThreads = 2, queueSize = 1, requestDeadlineMs = 5_000)

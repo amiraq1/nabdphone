@@ -140,3 +140,13 @@ func TestProxyHidesUpstreamFailureDetails(t *testing.T) {
 		t.Errorf("error body leaks details: %q", body)
 	}
 }
+
+func TestProxyAppendsUpstreamTiming(t *testing.T) {
+	up, _ := newUpstream(t)
+	h := proxyFor(t, up)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "https://phone.tail1234.ts.net/", nil))
+	if got := w.Header().Get("Server-Timing"); !strings.HasPrefix(got, "upstream;dur=") {
+		t.Errorf("Server-Timing = %q, want upstream;dur=<ms>", got)
+	}
+}

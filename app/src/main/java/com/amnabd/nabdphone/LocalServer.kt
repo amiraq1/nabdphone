@@ -200,6 +200,10 @@ object LocalServer {
         }
 
         private fun handle() {
+            // Timing split for latency diagnosis: parse = request arrival -> fully read,
+            // route = router/tool execution -> response ready. Reported in the standard
+            // Server-Timing header; durations only, never request or screen content.
+            val arrivedNs = System.nanoTime()
             try {
                 client.tcpNoDelay = true
                 val output = client.getOutputStream()
@@ -214,6 +218,7 @@ object LocalServer {
                 } catch (e: Throwable) {
                     null
                 } ?: return
+                val parsedNs = System.nanoTime()
                 val response = try {
                     router.handle(request)
                 } catch (e: Throwable) {
@@ -222,8 +227,21 @@ object LocalServer {
                         JSONObject().put("error", "internal_error").put("error_description", "internal error")
                     )
                 }
+                val routedNs = System.nanoTime()
+                val timed = HttpResponse(
+                    response.status,
+                    LinkedHashMap(response.headers).apply {
+                        put(
+                            "Server-Timing",
+                            "parse;dur=${(parsedNs - arrivedNs) / 1_000_000}, " +
+                                "route;dur=${(routedNs - parsedNs) / 1_000_000}, " +
+                                "total;dur=${(routedNs - arrivedNs) / 1_000_000}"
+                        )
+                    },
+                    response.body
+                )
                 try {
-                    output.write(response.toBytes())
+                    output.write(timed.toBytes())
                     output.flush()
                 } catch (_: Exception) {
                 }

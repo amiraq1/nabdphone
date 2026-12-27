@@ -1,3 +1,18 @@
+# Verification - Phase 0 Real-Device Check (main + TouchWatchOverlay fix)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`.
+
+## Verified on real device
+
+- **OAuth 2.1 + PKCE (`http://127.0.0.1:8765`)**: Dynamic client registration (`/oauth/register`), browser consent + pairing code, authorization code exchange (`/oauth/token`, `scope=phone:read phone:control`).
+- **MCP `initialize` & `phone_status`**: Negotiated `2025-06-18`; `phone_status` returned live state (`paused: false`, `guard_on: true`, `accessibility_enabled: true`, `bridge_running: true`).
+- **`phone_global_action` (`action: "home"`)**: Executed on device (`isError: false`, `{"action":"home","ok":true,"tool":"phone_global_action"}`). Also verified fail-closed refusals on device for `funnel_control_disabled` (while `NetMode.FUNNEL` was active with `allow_control_in_funnel=false`) and `self_app` (while NabdPhone was in foreground).
+- **`phone_get_tree`**: Returned full live accessibility tree (`isError: false`, 9,613 chars).
+- **`phone_screenshot`**: Returned live JPEG image content (`isError: false`, `type: "image"`, `mimeType: "image/jpeg"`, 258,840 base64 chars). During Phase 0 testing, `TouchWatchOverlay` (0x0 `TYPE_ACCESSIBILITY_OVERLAY`) had `root == null` so `WindowPolicy` saw `TYPE_ACCESSIBILITY_OVERLAY:?` and refused screenshots; fixed by setting `TouchWatchOverlay.WINDOW_TITLE` on `LayoutParams.title` and matching it in `PhoneAccessibilityService.windowModels()`.
+- **`force-stop` reset**: Verified on device in both 15-minute timed mode and manual mode that `control_enabled` returns disabled after `force-stop`.
+- **Go (`funnel-daemon/`)**: `go vet ./...` clean; `go test -v -timeout 60s ./...` passed (21 tests).
+
+---
 # Verification - phase 4 (phase4/control-and-commands, from phase3/tailscale-funnel 0a1f629)
 
 Design and tables: `docs/PHASE4-SPEC.md`. Nothing was pushed.

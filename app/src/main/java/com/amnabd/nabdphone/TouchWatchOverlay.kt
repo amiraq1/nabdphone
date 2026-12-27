@@ -60,6 +60,7 @@ internal class TouchWatchOverlay(
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
+            title = WINDOW_TITLE
         }
         return try {
             manager.addView(v, params)
@@ -81,5 +82,9 @@ internal class TouchWatchOverlay(
             wm?.removeViewImmediate(v)
         } catch (_: Exception) {
         }
+    }
+
+    companion object {
+        const val WINDOW_TITLE = "NabdPhoneTouchGuard"
     }
 }

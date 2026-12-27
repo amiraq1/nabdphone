@@ -73,7 +73,6 @@ class BridgeService : Service() {
             // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
             OneTaskAllow.get(this).onPause()
             TimedControlGate.clearAndDisableIfActive(this)
-            ApprovalGate.queue.cancelAll()
             unregisterNetworkCallback()
             PairingWindowController(PrefsWindowStore(this)).close()
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()

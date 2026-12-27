@@ -87,7 +87,6 @@ internal class ControlIndicator(private val service: AccessibilityService) {
             setText(R.string.control_indicator_pause)
             setOnClickListener {
                 Prefs.prefs(service).edit().putBoolean(Prefs.KEY_PAUSE, true).commit()
-                ApprovalGate.queue.cancelAll()
                 remove()
             }
         }

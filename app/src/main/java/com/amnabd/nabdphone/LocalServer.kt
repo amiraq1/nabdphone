@@ -139,8 +139,11 @@ object LocalServer {
         try {
             while (!socket.isClosed) {
                 val client = socket.accept()
+                // Accept time is the timing origin: queue wait before a worker picks the
+                // connection up must be visible, not hidden before handle() starts.
+                val acceptedNs = System.nanoTime()
                 val limit = synchronized(this) { watchdog }
-                pool.execute(ClientTask(client, router, config, limit))
+                pool.execute(ClientTask(client, router, config, limit, acceptedNs))
             }
         } catch (e: Exception) {
             // A deliberate stop() clears serverSocket first, so only unexpected failures are recorded.
@@ -162,7 +165,8 @@ object LocalServer {
         private val client: Socket,
         private val router: HttpRouter,
         private val config: Config,
-        private val watchdog: ScheduledExecutorService?
+        private val watchdog: ScheduledExecutorService?,
+        private val acceptedNs: Long = System.nanoTime()
     ) : Runnable {
 
         fun rejectBusy() {
@@ -200,10 +204,11 @@ object LocalServer {
         }
 
         private fun handle() {
-            // Timing split for latency diagnosis: parse = request arrival -> fully read,
-            // route = router/tool execution -> response ready. Reported in the standard
-            // Server-Timing header; durations only, never request or screen content.
-            val arrivedNs = System.nanoTime()
+            // Timing split for latency diagnosis, origin at accept(): queue = accept ->
+            // worker start, parse = worker start -> request fully read, route = router/tool
+            // execution -> response ready. Reported in the standard Server-Timing header,
+            // durations only, never request or screen content.
+            val startedNs = System.nanoTime()
             try {
                 client.tcpNoDelay = true
                 val output = client.getOutputStream()
@@ -228,14 +233,20 @@ object LocalServer {
                     )
                 }
                 val routedNs = System.nanoTime()
-                val timed = HttpResponse(
+                // Funnel is public: timing goes only to a request that presented
+                // credentials and was not refused for them (401/403). Discovery and
+                // other unauthenticated responses carry no Server-Timing.
+                val authenticated = request.header("Authorization") != null &&
+                    response.status != 401 && response.status != 403
+                val timed = if (!authenticated) response else HttpResponse(
                     response.status,
                     LinkedHashMap(response.headers).apply {
                         put(
                             "Server-Timing",
-                            "parse;dur=${(parsedNs - arrivedNs) / 1_000_000}, " +
+                            "queue;dur=${(startedNs - acceptedNs) / 1_000_000}, " +
+                                "parse;dur=${(parsedNs - startedNs) / 1_000_000}, " +
                                 "route;dur=${(routedNs - parsedNs) / 1_000_000}, " +
-                                "total;dur=${(routedNs - arrivedNs) / 1_000_000}"
+                                "total;dur=${(routedNs - acceptedNs) / 1_000_000}"
                         )
                     },
                     response.body

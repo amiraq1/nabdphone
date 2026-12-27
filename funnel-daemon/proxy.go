@@ -46,12 +46,13 @@ func newProxy(upstream *url.URL, secret, fqdn string) http.Handler {
 		// Latency diagnosis: how long the loopback upstream took, appended to the
 		// upstream's own Server-Timing (parse/route) so one header splits proxy vs app.
 		ModifyResponse: func(resp *http.Response) error {
-			if start, ok := resp.Request.Context().Value(timingKey{}).(time.Time); ok {
-				dur := strconv.FormatInt(time.Since(start).Milliseconds(), 10)
-				if existing := resp.Header.Get("Server-Timing"); existing != "" {
+			// Only extend timing the app already chose to send (authenticated
+			// requests). Never create the header for unauthenticated responses:
+			// Funnel is public and timing is not for everyone.
+			if existing := resp.Header.Get("Server-Timing"); existing != "" {
+				if start, ok := resp.Request.Context().Value(timingKey{}).(time.Time); ok {
+					dur := strconv.FormatInt(time.Since(start).Milliseconds(), 10)
 					resp.Header.Set("Server-Timing", existing+", upstream;dur="+dur)
-				} else {
-					resp.Header.Set("Server-Timing", "upstream;dur="+dur)
 				}
 			}
 			return nil

@@ -80,14 +80,27 @@ class LocalServerTest {
         assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
     }
 
-    @Test fun responseCarriesServerTimingSplit() {
+    @Test fun serverTimingOnlyForAuthenticatedRequests() {
         val port = freePort()
         assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port))
-        val ok = get(port, "/.well-known/oauth-protected-resource")
-        assertTrue(ok, ok.startsWith("HTTP/1.1 200"))
-        val timing = ok.lineSequence().firstOrNull { it.startsWith("Server-Timing:") }
-        assertNotNull(ok, timing)
-        assertTrue(timing!!, timing.contains("parse;dur="))
+        // Unauthenticated (public Funnel): no timing header at all.
+        val anon = get(port, "/.well-known/oauth-protected-resource")
+        assertTrue(anon, anon.startsWith("HTTP/1.1 200"))
+        assertFalse(anon, anon.contains("Server-Timing:"))
+        // Credentials presented and not refused: full split, queue included.
+        val authed = Socket(loopback, port).use { s ->
+            s.soTimeout = 10_000
+            s.getOutputStream().write(
+                ("GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: 127.0.0.1\r\n" +
+                    "Authorization: Bearer test\r\n\r\n").toByteArray()
+            )
+            s.getOutputStream().flush()
+            String(s.getInputStream().readBytes(), Charsets.UTF_8)
+        }
+        val timing = authed.lineSequence().firstOrNull { it.startsWith("Server-Timing:") }
+        assertNotNull(authed, timing)
+        assertTrue(timing!!, timing.contains("queue;dur="))
+        assertTrue(timing, timing.contains("parse;dur="))
         assertTrue(timing, timing.contains("route;dur="))
         assertTrue(timing, timing.contains("total;dur="))
     }

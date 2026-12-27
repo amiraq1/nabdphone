@@ -60,6 +60,7 @@ internal class TouchWatchOverlay(
             gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
+            title = WINDOW_TITLE
         }
         return try {
             manager.addView(v, params)
@@ -80,6 +81,36 @@ internal class TouchWatchOverlay(
         try {
             wm?.removeViewImmediate(v)
         } catch (_: Exception) {
+        }
+    }
+
+    companion object {
+        const val WINDOW_TITLE = "NabdPhoneTouchGuard"
+        const val MAX_SELF_OVERLAY_PX = 4
+
+        /**
+         * Identifies our own 0x0 touch-guard overlay when Android reports a null root package.
+         * Requires TYPE_ACCESSIBILITY_OVERLAY, exact [WINDOW_TITLE], attached state, and tiny bounds
+         * (<= [MAX_SELF_OVERLAY_PX] in both dimensions) so a large spoofed window is never exempted.
+         */
+        fun resolveWindowPackage(
+            windowType: Int,
+            rootPackage: String?,
+            title: String?,
+            widthPx: Int,
+            heightPx: Int,
+            isAttached: Boolean
+        ): String? {
+            if (!rootPackage.isNullOrBlank()) return rootPackage
+            if (isAttached &&
+                windowType == WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY &&
+                title == WINDOW_TITLE &&
+                widthPx in 0..MAX_SELF_OVERLAY_PX &&
+                heightPx in 0..MAX_SELF_OVERLAY_PX
+            ) {
+                return ReadPolicy.SELF_PACKAGE
+            }
+            return null
         }
     }
 }

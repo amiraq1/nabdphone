@@ -185,10 +185,20 @@ class PhoneAccessibilityService : AccessibilityService() {
     private fun windowModels(): List<WindowModel>? {
         return try {
             windows.map { w ->
-                val pkg = try {
+                val rootPkg = try {
                     val r = w.root
                     try { r?.packageName?.toString() } finally { r?.recycle() }
                 } catch (_: Exception) { null }
+                val rect = android.graphics.Rect()
+                try { w.getBoundsInScreen(rect) } catch (_: Exception) {}
+                val pkg = TouchWatchOverlay.resolveWindowPackage(
+                    windowType = w.type,
+                    rootPackage = rootPkg,
+                    title = try { w.title?.toString() } catch (_: Exception) { null },
+                    widthPx = rect.width(),
+                    heightPx = rect.height(),
+                    isAttached = touchOverlay.isAttached()
+                )
                 WindowModel(w.type, pkg, w.isFocused, w.isActive, w.id)
             }
         } catch (_: Exception) { null }

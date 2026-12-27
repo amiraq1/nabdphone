@@ -54,9 +54,16 @@ object NotificationFilter {
         )
     }
 
-    /** Returns the refusal reason for a reply, or null when it may be sent (after approval). */
-    fun replyRefusal(pkg: String?, canReply: Boolean, text: String?, extras: List<String>): String? = when {
+    /** Returns the refusal reason for a reply, or null when it may be sent. */
+    fun replyRefusal(
+        pkg: String?,
+        canReply: Boolean,
+        text: String?,
+        extras: List<String>,
+        replyAllowlist: Set<String>? = null
+    ): String? = when {
         !allowedPackage(pkg, extras) -> if (pkg != null && ReadPolicy.isSelf(pkg)) "self_app" else "sensitive_app"
+        replyAllowlist != null && pkg !in replyAllowlist -> "reply_not_allowlisted"
         !canReply -> "no_reply_action"
         text.isNullOrBlank() || text.length > MAX_REPLY || text.any { it.isISOControl() && it != '\n' } -> "invalid_value"
         else -> null

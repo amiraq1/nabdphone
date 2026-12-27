@@ -97,4 +97,27 @@ class ControlPolicyTest {
             ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, screenLocked = true)
         )
     }
+
+    @Test fun sessionAllowlistBlocksEmptyAndNonAllowlistedApps() {
+        // Empty allowlist blocks control inside apps.
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = emptySet())
+        )
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.launchRefusal(app, emptyList(), allowedPackages = emptySet())
+        )
+        // Non-allowlisted app is blocked; allowlisted app passes.
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = setOf("com.other.app"))
+        )
+        assertNull(
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = setOf(app))
+        )
+        assertNull(
+            ControlPolicy.launchRefusal(app, emptyList(), allowedPackages = setOf(app))
+        )
+    }
 }

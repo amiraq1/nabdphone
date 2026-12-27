@@ -19,11 +19,13 @@ class ControlEnv(
     val oneTaskAllow: OneTaskAllowManager? = null,
     /** Stops control fail-closed on real user touch or when touch monitoring is unavailable. */
     val touchGuard: TouchStopGuard? = null,
-    val stopEpoch: Long? = null
+    val stopEpoch: Long? = null,
+    /** Per-session allowed packages for control; null disables allowlist check (JVM tests), empty blocks all apps. */
+    val allowedPackages: Set<String>? = null
 ) {
     internal fun withStopEpoch(epoch: Long?): ControlEnv = ControlEnv(
         driver, policy, extraSensitive, approve, strictness, allowHttp,
-        policyDetail, resolveHost, oneTaskAllow, touchGuard, epoch
+        policyDetail, resolveHost, oneTaskAllow, touchGuard, epoch, allowedPackages
     )
 }
 
@@ -311,7 +313,7 @@ object ControlTools {
 
     private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
         val pkg = str(a, "package_name") ?: str(a, "package")
-        ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow)?.let { return refuse(it) }
+        ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow, env.allowedPackages)?.let { return refuse(it) }
         val snap = env.driver.snapshot()
         gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
         if (snap != null) {

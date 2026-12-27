@@ -175,7 +175,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         strictness = { ApprovalStrictness.SAFE_AUTO },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
-        touchGuard = service.touchGuard
+        touchGuard = service.touchGuard,
+        allowedPackages = Prefs.controlAllowlist(appCtx)
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
@@ -311,7 +312,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             validate = {
                 val extras = Prefs.extraSensitive(appCtx)
                 val target = svc.models().firstOrNull { it.key == key } ?: return@executeNotificationReply "notification_not_found"
-                NotificationFilter.replyRefusal(target.packageName, target.canReply, text, extras)
+                NotificationFilter.replyRefusal(
+                    target.packageName, target.canReply, text, extras,
+                    replyAllowlist = Prefs.replyAllowlist(appCtx)
+                )
             },
             sendReply = { svc.reply(key, text.orEmpty()) }
         )

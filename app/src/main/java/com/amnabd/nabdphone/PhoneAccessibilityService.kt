@@ -233,7 +233,8 @@ class PhoneAccessibilityService : AccessibilityService() {
             allow = OneTaskAllow.get(this),
             netMode = Prefs.netMode(this),
             allowControlInFunnel = Prefs.allowControlInFunnel(this),
-            screenLocked = locked
+            screenLocked = locked,
+            allowedPackages = Prefs.controlAllowlist(this)
         )
         if (refusal != null) {
             hideOrbForRefusal(refusal.reason)

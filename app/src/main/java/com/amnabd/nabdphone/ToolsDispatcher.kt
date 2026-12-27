@@ -31,15 +31,39 @@ object ToolsDispatcher {
     fun scopeRefusal(tool: String, grantedScopes: Collection<String>): String? =
         if (requiredScope(tool) in grantedScopes) null else "insufficient_scope"
 
+    private data class ErrorMeta(val retryable: Boolean, val userAction: String)
+
+    private fun errorMeta(reason: String): ErrorMeta = when (reason) {
+        "window_changed", "capture_timeout", "capture_failed", "read_failed",
+        "expected_screen_not_reached", "command_timeout" -> ErrorMeta(true, "none")
+        "app_not_allowlisted", "reply_not_allowlisted" -> ErrorMeta(false, "ask_user_to_allowlist_app")
+        "sensitive_app_blocked" -> ErrorMeta(false, "ask_user_to_enable_one_task_allow")
+        "paused" -> ErrorMeta(false, "ask_user_to_resume_bridge")
+        "control_disabled" -> ErrorMeta(false, "ask_user_to_enable_control")
+        "screen_locked" -> ErrorMeta(false, "ask_user_to_unlock_screen")
+        "funnel_control_disabled" -> ErrorMeta(false, "ask_user_to_switch_from_funnel_or_allow")
+        "self_app" -> ErrorMeta(false, "ask_user_to_leave_nabdphone")
+        "user_touch" -> ErrorMeta(false, "ask_user_to_resume_after_touch")
+        "accessibility_unavailable", "touch_monitor_unavailable" -> ErrorMeta(false, "ask_user_to_enable_accessibility")
+        "notification_access_disabled" -> ErrorMeta(false, "ask_user_to_enable_notification_access")
+        "system_ui_active", "ime_visible", "overlay_present", "multi_window" -> ErrorMeta(true, "ask_user_to_clear_foreground_overlay")
+        else -> ErrorMeta(false, "none")
+    }
+
     /** Structured refusal text, the same shape the Android backend produces. */
     fun refusalText(reason: String, detail: String? = null, actionDispatched: Boolean = false): String {
-        val obj = JSONObject().put("refused", true).put("reason", reason)
+        val meta = errorMeta(reason)
+        val obj = JSONObject()
+            .put("refused", true)
+            .put("code", reason)
+            .put("reason", reason)
+            .put("retryable", meta.retryable)
+            .put("user_action", meta.userAction)
         if (!detail.isNullOrBlank()) obj.put("detail", detail)
         if (actionDispatched) obj.put("action_dispatched", true)
         if (reason == "sensitive_app_blocked") {
             obj.put("app_protected", true)
                 .put("user_action_required", true)
-                .put("user_action", "ask_user_to_enable_one_task_allow")
                 .put(
                     "message",
                     "هذا التطبيق محمي. المستخدم وحده يستطيع فتح تطبيق نبض فون وتفعيل «السماح المؤقت لمهمة واحدة» لهذا التطبيق. " +

@@ -69,6 +69,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
         TimedControlGate.forceDisable(appCtx)
+        InteractiveSnapshotStore.global.clear()
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
 
@@ -176,7 +177,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
         touchGuard = service.touchGuard,
-        allowedPackages = Prefs.controlAllowlist(appCtx)
+        allowedPackages = Prefs.controlAllowlist(appCtx),
+        snapshotStore = InteractiveSnapshotStore.global
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
@@ -353,7 +355,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     override fun callTool(name: String, arguments: JSONObject?): ToolOutcome = when (name) {
         "phone_status" -> ToolOutcome(false, phoneStatusJson(), "ok")
-        "phone_get_tree" -> readTreeTool()
+        "phone_get_tree" -> readTreeTool(arguments)
         "phone_screenshot" -> screenshotTool(arguments)
         "phone_list_apps" -> listAppsTool()
         else -> refuse("unknown_tool")
@@ -398,12 +400,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         return obj.toString()
     }
 
-    private fun readTreeTool(): ToolOutcome {
+    private fun readTreeTool(arguments: JSONObject?): ToolOutcome {
         try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_tree") } catch (_: Exception) {}
         if (isPaused()) return refuse("paused")
+        val mode = arguments?.optString("mode", "full")?.lowercase() ?: "full"
+        if (mode != "full" && mode != "interactive") return refuse("invalid_arguments")
         val service = PhoneAccessibilityService.instance ?: return refuse("accessibility_unavailable")
         // The service enforces ReadPolicy on the same root it serializes.
-        return outcomeFromServiceJson(service.readTree())
+        return outcomeFromServiceJson(service.readTree(mode))
     }
 
     private fun screenshotTool(arguments: JSONObject?): ToolOutcome {

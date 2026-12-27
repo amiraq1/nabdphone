@@ -21,11 +21,12 @@ class ControlEnv(
     val touchGuard: TouchStopGuard? = null,
     val stopEpoch: Long? = null,
     /** Per-session allowed packages for control; null disables allowlist check (JVM tests), empty blocks all apps. */
-    val allowedPackages: Set<String>? = null
+    val allowedPackages: Set<String>? = null,
+    val snapshotStore: InteractiveSnapshotStore? = null
 ) {
     internal fun withStopEpoch(epoch: Long?): ControlEnv = ControlEnv(
         driver, policy, extraSensitive, approve, strictness, allowHttp,
-        policyDetail, resolveHost, oneTaskAllow, touchGuard, epoch, allowedPackages
+        policyDetail, resolveHost, oneTaskAllow, touchGuard, epoch, allowedPackages, snapshotStore
     )
 }
 
@@ -178,15 +179,48 @@ object ControlTools {
         return again to null
     }
 
-    private fun click(a: JSONObject, env: ControlEnv): ToolOutcome {
+    private fun hasSnapshotRef(a: JSONObject): Boolean =
+        a.has("snapshot_id") || a.has("ref_id")
+
+    private fun resolveSnapshotRef(
+        a: JSONObject,
+        snap: ScreenSnapshot,
+        env: ControlEnv
+    ): Pair<UiNode?, ToolOutcome?> {
+        val snapId = str(a, "snapshot_id")
+        val refId = str(a, "ref_id")
+        if (snapId.isNullOrBlank() || refId.isNullOrBlank() ||
+            snapId.startsWith("\u0000") || refId.startsWith("\u0000")
+        ) {
+            return null to refuse("invalid_arguments")
+        }
         val (sel, err) = selector(a)
-        if (err != null) return refuse(err)
+        if (err != null || sel != null || a.has("x") || a.has("y") || a.has("layout_direction")) {
+            return null to refuse("invalid_arguments")
+        }
+        val store = env.snapshotStore ?: return null to refuse("stale_ref")
+        return when (val r = store.resolve(snapId, refId, snap)) {
+            is InteractiveSnapshotStore.ResolveResult.Found -> r.node to null
+            is InteractiveSnapshotStore.ResolveResult.Stale -> null to refuse("stale_ref")
+        }
+    }
+
+    private fun click(a: JSONObject, env: ControlEnv): ToolOutcome {
         val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         if (snap.packageName == WindowPolicy.SYSTEM_UI_PACKAGE) return refuse("system_ui_active")
-        if (sel == null) return clickRelative(a, snap, env)
-        if (a.has("x") || a.has("y") || a.has("layout_direction")) return refuse("invalid_arguments")
-        val m = NodeMatcher.find(snap, sel, climb = true) { it.clickable }
-        val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        val node = if (hasSnapshotRef(a)) {
+            val (resolved, refErr) = resolveSnapshotRef(a, snap, env)
+            if (refErr != null) return refErr
+            if (!resolved!!.clickable) return refuse("element_not_clickable")
+            resolved
+        } else {
+            val (sel, err) = selector(a)
+            if (err != null) return refuse(err)
+            if (sel == null) return clickRelative(a, snap, env)
+            if (a.has("x") || a.has("y") || a.has("layout_direction")) return refuse("invalid_arguments")
+            val m = NodeMatcher.find(snap, sel, climb = true) { it.clickable }
+            (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        }
         val risk = riskOf(snap, node)
         val forced = risk?.let { riskSummary(it, "نقر ${describe(node)}") }
         gate("phone_click", env, appOf(snap), "click ${describe(node)}", forced)?.let { return refuse(it.reason, it.detail) }
@@ -238,17 +272,24 @@ object ControlTools {
     }
 
     private fun type(a: JSONObject, env: ControlEnv): ToolOutcome {
-        val (sel, err) = selector(a)
-        if (err != null) return refuse(err)
-        if (sel == null) return refuse("invalid_arguments")
         val value = str(a, "value") ?: return refuse("invalid_arguments")
         if (value.startsWith("\u0000bad") || value.length > MAX_TYPE_CHARS || value.any { it.isISOControl() && it != '\n' && it != '\t' }) {
             return refuse("invalid_value")
         }
         val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         if (snap.packageName == WindowPolicy.SYSTEM_UI_PACKAGE) return refuse("system_ui_active")
-        val m = NodeMatcher.find(snap, sel, climb = false) { it.editable }
-        val node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        val node = if (hasSnapshotRef(a)) {
+            val (resolved, refErr) = resolveSnapshotRef(a, snap, env)
+            if (refErr != null) return refErr
+            if (!resolved!!.editable) return refuse("element_not_editable")
+            resolved
+        } else {
+            val (sel, err) = selector(a)
+            if (err != null) return refuse(err)
+            if (sel == null) return refuse("invalid_arguments")
+            val m = NodeMatcher.find(snap, sel, climb = false) { it.editable }
+            (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
+        }
         if (node.password || node.sensitive) return refuse("password_field_refused")
         val risk = ElementRisk.classifyTypeSubmit(ElementRisk.Labels.of(node), value)
         val forced = risk?.let { riskSummary(it, "إرسال بمفتاح Enter في ${describe(node)}") }
@@ -269,7 +310,12 @@ object ControlTools {
         val snap = env.driver.snapshot() ?: return refuse("unknown_foreground")
         if (snap.packageName == WindowPolicy.SYSTEM_UI_PACKAGE) return refuse("system_ui_active")
         var node: UiNode? = null
-        if (a.has("node_id") && !a.isNull("node_id")) {
+        if (hasSnapshotRef(a)) {
+            val (resolved, refErr) = resolveSnapshotRef(a, snap, env)
+            if (refErr != null) return refErr
+            if (!resolved!!.scrollable) return refuse("element_not_scrollable")
+            node = resolved
+        } else if (a.has("node_id") && !a.isNull("node_id")) {
             val m = NodeMatcher.find(snap, Selector.ById(str(a, "node_id").orEmpty()), climb = false) { it.scrollable }
             node = (m as? Match.Found)?.node ?: return refuse(matchFailure(m))
         } else {

@@ -85,4 +85,25 @@ class NotificationFilterTest {
         // Unknown tool names fail closed at every level.
         assertTrue(ControlTools.needsApproval("phone_nope", ApprovalStrictness.SAFE_AUTO, false))
     }
+
+    @Test fun replyAllowlistIsEmptyByDefaultAndSeparateFromRead() {
+        // Reading notifications works without a reply allowlist.
+        val readOut = NotificationFilter.filter(listOf(n("com.chat.app", "Hello")), emptyList())
+        assertEquals(1, readOut.size)
+
+        // Empty reply allowlist blocks replying to any app.
+        assertEquals(
+            "reply_not_allowlisted",
+            NotificationFilter.replyRefusal("com.chat.app", true, "ok", emptyList(), replyAllowlist = emptySet())
+        )
+        // Another app in reply allowlist still blocks com.chat.app.
+        assertEquals(
+            "reply_not_allowlisted",
+            NotificationFilter.replyRefusal("com.chat.app", true, "ok", emptyList(), replyAllowlist = setOf("com.other.chat"))
+        )
+        // Explicit allowlisted app passes.
+        assertNull(
+            NotificationFilter.replyRefusal("com.chat.app", true, "ok", emptyList(), replyAllowlist = setOf("com.chat.app"))
+        )
+    }
 }

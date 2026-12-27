@@ -240,5 +240,15 @@ class OneTaskAllowManagerTest {
         assertEquals("window_changed", transientErr.getString("code"))
         assertTrue(transientErr.getBoolean("retryable"))
         assertEquals("none", transientErr.getString("user_action"))
+
+        // Allowlist refusals include code, reason, retryable=false, and user_action.
+        for (r in listOf("app_not_allowlisted", "reply_not_allowlisted")) {
+            val obj = org.json.JSONObject(ToolsDispatcher.refusalText(r))
+            assertTrue(obj.getBoolean("refused"))
+            assertEquals(r, obj.getString("code"))
+            assertEquals(r, obj.getString("reason"))
+            assertFalse(obj.getBoolean("retryable"))
+            assertEquals("ask_user_to_allowlist_app", obj.getString("user_action"))
+        }
     }
 }

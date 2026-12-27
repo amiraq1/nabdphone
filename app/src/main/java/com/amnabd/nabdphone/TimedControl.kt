@@ -112,6 +112,7 @@ object TimedControlGate {
         val appCtx = ctx.applicationContext
         timer.resetOnProcessStart {
             Prefs.prefs(appCtx).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).commit()
+            Prefs.clearSessionAllowlists(appCtx)
         }
     }
 
@@ -139,6 +140,7 @@ object TimedControlGate {
         val appCtx = ctx.applicationContext
         timer.revokeControl {
             disableControl(appCtx, if (wasActive) "revoked" else null)
+            Prefs.clearSessionAllowlists(appCtx)
         }
     }
 

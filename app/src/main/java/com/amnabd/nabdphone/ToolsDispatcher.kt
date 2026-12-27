@@ -36,6 +36,7 @@ object ToolsDispatcher {
     private fun errorMeta(reason: String): ErrorMeta = when (reason) {
         "window_changed", "capture_timeout", "capture_failed", "read_failed",
         "expected_screen_not_reached", "command_timeout" -> ErrorMeta(true, "none")
+        "app_not_allowlisted", "reply_not_allowlisted" -> ErrorMeta(false, "ask_user_to_allowlist_app")
         "sensitive_app_blocked" -> ErrorMeta(false, "ask_user_to_enable_one_task_allow")
         "paused" -> ErrorMeta(false, "ask_user_to_resume_bridge")
         "control_disabled" -> ErrorMeta(false, "ask_user_to_enable_control")

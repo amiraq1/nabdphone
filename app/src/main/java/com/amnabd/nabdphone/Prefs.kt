@@ -15,6 +15,10 @@ object Prefs {
     const val KEY_CONTROL_ENABLED = "control_enabled"
     /** Whether phone:control is allowed while NetMode.FUNNEL is active. Default false (disabled in Funnel). */
     const val KEY_ALLOW_CONTROL_IN_FUNNEL = "allow_control_in_funnel"
+    /** Per-session allowed packages for phone:control; empty by default (blocks control inside apps). */
+    const val KEY_CONTROL_ALLOWLIST = "control_allowlist_packages"
+    /** Separate allowlist for phone_reply_notification; empty by default (blocks all replies). */
+    const val KEY_REPLY_ALLOWLIST = "reply_allowlist_packages"
     /** Ask for approval on every control action, not just the high-risk ones. Kept only for migration and for syncing the legacy key. */
     const val KEY_APPROVE_EACH = "approve_each_control"
     /** The approval strictness level: "safe_auto", "balanced" or "strict". */
@@ -46,6 +50,13 @@ object Prefs {
     fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
     fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
     fun allowControlInFunnel(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ALLOW_CONTROL_IN_FUNNEL, false)
+    fun controlAllowlist(ctx: Context): Set<String> =
+        PackageList.parse(prefs(ctx).getString(KEY_CONTROL_ALLOWLIST, "").orEmpty()).toSet()
+    fun replyAllowlist(ctx: Context): Set<String> =
+        PackageList.parse(prefs(ctx).getString(KEY_REPLY_ALLOWLIST, "").orEmpty()).toSet()
+    fun clearSessionAllowlists(ctx: Context) {
+        prefs(ctx).edit().remove(KEY_CONTROL_ALLOWLIST).remove(KEY_REPLY_ALLOWLIST).commit()
+    }
     /** Approval strictness. Defaults to SAFE_AUTO: today's fresh-install behaviour (approveEachControl default false). */
     fun approvalStrictness(ctx: Context): ApprovalStrictness {
         val p = prefs(ctx)

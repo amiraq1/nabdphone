@@ -69,7 +69,6 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
         TimedControlGate.forceDisable(appCtx)
-        ApprovalGate.queue.cancelAll()
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
 
@@ -167,26 +166,13 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         else -> callTool(name, arguments)
     }
 
-    private fun clientName(call: CallContext): String =
-        listClients().firstOrNull { it.clientId == call.clientId }?.name ?: "?"
-
-    private fun approver(call: CallContext): (String, String, String) -> String? = { tool, app, summary ->
-        // Read the level at decision time and log the decision with it: no summary, no typed text,
-        // no URL, no parameters — tool, client and a short approval outcome only.
-        val level = Prefs.approvalStrictness(appCtx).storageValue
-        val reason = ApprovalGate.request(appCtx, clientName(call), tool, app, summary) { isPaused() }
-        val outcome = if (reason == null) "approved" else "refusal:$reason"
-        OperationLog.append(appCtx, tool, call.clientId, "approval:$level:$outcome")
-        reason
-    }
-
     /** Defence in depth: McpProtocol already checked the scope; the policy checks it again against the live screen. */
     private fun controlEnv(service: PhoneAccessibilityService, tool: String, call: CallContext) = ControlEnv(
         driver = service.controlDriver(tool),
         policy = { service.controlRefusal(call.scopes) },
         extraSensitive = Prefs.extraSensitive(appCtx),
-        approve = approver(call),
-        strictness = { Prefs.approvalStrictness(appCtx) },
+        approve = { _, _, _ -> null },
+        strictness = { ApprovalStrictness.SAFE_AUTO },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
         touchGuard = service.touchGuard
@@ -245,12 +231,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         val given = arguments?.optJSONObject("params")
         if (given != null) for (k in given.keys()) params[k] = given.opt(k) as? String ?: return ControlTools.refuse("invalid_params")
         val env = controlEnv(service, "phone_run_command", call)
-        // One approval for the whole command, read at decision time.
-        val approve = env.approve
         val executor = CommandExecutor(
             env.driver, env.policy, env.extraSensitive,
-            approve = { summary -> approve("phone_run_command", pkg, summary) },
-            strictness = { Prefs.approvalStrictness(appCtx) },
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
             clock = System::currentTimeMillis,
             touchGuard = service.touchGuard
         )

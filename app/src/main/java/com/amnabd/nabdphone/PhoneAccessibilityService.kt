@@ -39,7 +39,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     internal val touchGuard = TouchStopGuard(
         isMonitoringAvailable = { touchOverlay.isAttached() },
         onCancelGesture = { cancelActiveGesture() },
-        approvalQueue = ApprovalGate.queue,
+        approvalQueue = null,
         onStopLogged = { reason ->
             try { OperationLog.append(this, "touch_guard", "system", "stop:$reason") } catch (_: Exception) {}
         }
@@ -76,7 +76,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         orbController = null
         if (instance === this) instance = null
         OneTaskAllow.get(this).revoke("accessibility_stopped")
-        ApprovalGate.queue.cancelAll()
         windowRevision.bump()
         Prefs.prefs(this).unregisterOnSharedPreferenceChangeListener(settingsListener)
         super.onDestroy()
@@ -95,7 +94,6 @@ class PhoneAccessibilityService : AccessibilityService() {
             val models = windowModels()
             val effect = windowTracker.onAccessibilityEvent(type, event.packageName?.toString(), fgPkg, models)
             if (effect.bumpRevision) windowRevision.bump()
-            if (effect.cancelApproval) ApprovalGate.queue.cancelForWindowChange()
             orbController?.showIfSafe(orbForegroundPackage())
             val allow = OneTaskAllow.get(this)
             if (allow.current() != null) allow.onForegroundChanged(fgPkg)
@@ -105,7 +103,6 @@ class PhoneAccessibilityService : AccessibilityService() {
         super.onConfigurationChanged(newConfig)
         val effect = windowTracker.onConfigurationChanged(newConfig.orientation, currentRotation())
         if (effect.bumpRevision) windowRevision.bump()
-        if (effect.cancelApproval) ApprovalGate.queue.cancelForWindowChange()
         orbController?.showIfSafe(orbForegroundPackage())
     }
     override fun onInterrupt() {
@@ -232,7 +229,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
             allowOwnIndicator = touchOverlay.isAttached() || OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
-            approvalPending = ApprovalGate.queue.hasPending(),
+            approvalPending = false,
             allow = OneTaskAllow.get(this),
             netMode = Prefs.netMode(this),
             allowControlInFunnel = Prefs.allowControlInFunnel(this),
@@ -288,21 +285,11 @@ class PhoneAccessibilityService : AccessibilityService() {
         (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
-        val pendingId = ApprovalGate.queue.pending().firstOrNull()?.requestId
         if (isDebuggable()) {
             android.util.Log.d(
                 "NabdTouchDiag",
-                "ACTION_OUTSIDE deviceId=$deviceId gestureActive=$gestureDispatchActive pending=${pendingId != null}"
+                "ACTION_OUTSIDE deviceId=$deviceId gestureActive=$gestureDispatchActive"
             )
-        }
-        if (pendingId != null) {
-            // If the user taps Approve/Deny on the heads-up notification or MainActivity dialog,
-            // ApprovalReceiver/MainActivity resolves this specific request within a few milliseconds.
-            // Bind the timer to [pendingId] so resolving it and creating a new request never cancels the new one.
-            mainHandler.postDelayed({
-                touchGuard.onPendingApprovalTouchTimedOut(pendingId)
-            }, 150L)
-            return
         }
         // Per Android docs, deviceId == 0 indicates an event not from a physical input device;
         // all other deviceId values are arbitrary and must never be treated as synthetic.
@@ -333,7 +320,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                     if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_onCancelled")
                     // Any gesture cancellation triggers a precautionary stop, without attributing
                     // the cancellation to a specific cause.
-                    if (gestureDispatchActive && !ApprovalGate.queue.hasPending()) {
+                    if (gestureDispatchActive) {
                         touchGuard.onRealUserTouch()
                     }
                     latch.countDown()

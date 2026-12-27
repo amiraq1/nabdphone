@@ -178,7 +178,6 @@ class MainActivity : AppCompatActivity() {
         override fun run() {
             refreshBridgeUi()
             refreshControlTimerUi()
-            showPendingApproval()
             updateOneTaskBanner()
             handler.postDelayed(this, 1000)
         }
@@ -412,7 +411,6 @@ class MainActivity : AppCompatActivity() {
             } else {
                 // Pause: pause reads and stop the bridge (foreground service Pause action).
                 OneTaskAllow.get(this).onPause()
-                ApprovalGate.queue.cancelAll()
                 val pauseIntent = Intent(this, BridgeService::class.java).setAction(BridgeService.ACTION_PAUSE)
                 ContextCompat.startForegroundService(this, pauseIntent)
             }
@@ -616,7 +614,6 @@ class MainActivity : AppCompatActivity() {
             if (checked) {
                 OneTaskAllow.get(this).onPause()
                 TimedControlGate.clearAndDisableIfActive(this)
-                ApprovalGate.queue.cancelAll()
                 refreshOpsLog()
             }
             updateOneTaskBanner()
@@ -633,7 +630,6 @@ class MainActivity : AppCompatActivity() {
             if (!checked) {
                 TimedControlGate.clear()
                 Prefs.prefs(this).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).apply()
-                ApprovalGate.queue.cancelAll()
                 refreshControlTimerUi()
             } else {
                 val options = arrayOf(
@@ -702,55 +698,6 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PULSE_ORB, checked).apply()
         }
-        val strictnessSlider = findViewById<Slider>(R.id.strictnessSlider)
-        strictnessSlider.setCustomThumbDrawable(R.drawable.slider_thumb_pill)
-        val levelNameView = findViewById<android.widget.TextView>(R.id.strictnessLevelName)
-        val levelDescriptionView = findViewById<android.widget.TextView>(R.id.strictnessLevelDescription)
-        fun renderStrictness(level: ApprovalStrictness) {
-            val reduced = Motion.reducedMotion(this)
-            Motion.crossfadeText(
-                levelNameView,
-                getString(level.stringNameRes),
-                reduced, ::registerAnimator
-            )
-            Motion.crossfadeText(
-                levelDescriptionView,
-                getString(level.stringDescRes),
-                reduced, ::registerAnimator
-            )
-            // Format args must be *strings*: passing resource IDs printed numbers before.
-            val name = getString(level.stringNameRes)
-            val desc = getString(level.stringDescRes)
-            levelNameView.contentDescription =
-                getString(R.string.strictness_slider_label, name, desc)
-            ViewCompat.setStateDescription(levelDescriptionView, getString(R.string.strictness_slider_state, name, desc))
-            // The accessible description lives on the slider itself, not only on the two TextViews.
-            strictnessSlider.setLabelFormatter { value ->
-                // Fixed logical mapping: 0=STRICT, 1=BALANCED, 2=SAFE_AUTO.
-                getString(levelForSliderValue(value.roundToInt()).stringNameRes)
-            }
-            strictnessSlider.contentDescription =
-                getString(R.string.strictness_slider_label, name, desc)
-            ViewCompat.setStateDescription(strictnessSlider, getString(R.string.strictness_slider_state, name, desc))
-        }
-        strictnessSlider.addOnChangeListener { slider, _, fromUser ->
-            if (syncingSwitches) return@addOnChangeListener
-            val level = levelForSliderValue(slider.value.roundToInt())
-            if (fromUser) {
-                // Haptic tick only for genuine user interaction, and only when it crossed a level.
-                val previous = Prefs.approvalStrictness(this)
-                if (level.rank != previous.rank) {
-                    slider.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-                }
-            }
-            Prefs.setApprovalStrictness(this, level)
-            renderStrictness(level)
-        }
-        // Initial binding: set value with the listener suppressed so it never haptics or persists.
-        syncingSwitches = true
-        strictnessSlider.value = sliderValueForLevel(Prefs.approvalStrictness(this)).toFloat()
-        syncingSwitches = false
-        renderStrictness(Prefs.approvalStrictness(this))
         controlIndicatorSwitch.isChecked = Prefs.controlIndicatorOn(this)
         controlIndicatorSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener
@@ -1455,51 +1402,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private var approvalDialog: AlertDialog? = null
-    private var approvalDialogId: String? = null
-
-    /** Shows the oldest pending approval request as a dialog (the notification buttons do the same). */
-    private fun showPendingApproval() {
-        val req = ApprovalGate.queue.pending().firstOrNull()
-        if (req == null) {
-            approvalDialog?.dismiss(); approvalDialog = null; approvalDialogId = null
-            refreshStatusPill()
-            return
-        }
-        if (approvalDialogId == req.requestId) return
-        approvalDialog?.dismiss()
-        approvalDialogId = req.requestId
-        val dialog = AlertDialog.Builder(this)
-            .setTitle(R.string.approval_dialog_title)
-            .setMessage(getString(R.string.approval_text, req.clientName, req.summary))
-            .setCancelable(false)
-            .setPositiveButton(R.string.approval_approve) { _, _ -> ApprovalGate.queue.decide(req.requestId, true) }
-            .setNegativeButton(R.string.approval_deny) { _, _ -> ApprovalGate.queue.decide(req.requestId, false) }
-            .show()
-        approvalDialog = dialog
-        if (!Motion.reducedMotion(this)) {
-            dialog.window?.decorView?.let { decor ->
-                val s = SpringValue(0.96, MotionPresets.soft).apply { setTarget(1.0) }
-                val a = SpringValue(0.0, MotionPresets.soft).apply { setTarget(1.0) }
-                decor.scaleX = 0.96f; decor.scaleY = 0.96f; decor.alpha = 0f
-                val anim = SpringAnimator(listOf(s, a), onUpdate = {
-                    val sv = s.value.toFloat().coerceIn(0.9f, 1.05f)
-                    decor.scaleX = sv; decor.scaleY = sv
-                    decor.alpha = a.value.toFloat().coerceIn(0f, 1f)
-                })
-                registerAnimator(anim)
-                anim.start()
-            }
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.let {
-                Motion.attachPressFeedback(it, { Motion.reducedMotion(this) }, ::registerAnimator)
-            }
-            dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.let {
-                Motion.attachPressFeedback(it, { Motion.reducedMotion(this) }, ::registerAnimator)
-            }
-        }
-        refreshStatusPill()
-    }
-
     // ---- Refresh functions: the single source of truth for what the UI shows ----
 
     private fun refreshBridgeUi() {
@@ -1530,7 +1432,7 @@ class MainActivity : AppCompatActivity() {
             accessibilityEnabled = isAccessibilityEnabled(),
             bridgeRunning = LocalServer.running,
             paused = Prefs.pauseOn(this),
-            approvalPending = ApprovalGate.queue.pending().isNotEmpty()
+            approvalPending = false
         )
         if (state == lastPillState) return
         val wasInit = lastPillState != null

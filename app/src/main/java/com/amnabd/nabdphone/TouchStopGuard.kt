@@ -18,7 +18,9 @@ class TouchStopGuard(
     private val approvalQueue: ApprovalQueue? = null,
     private val onStopLogged: ((reason: String) -> Unit)? = null,
     private val readPendingIds: () -> List<String> = { approvalQueue?.pending()?.map { it.requestId }.orEmpty() },
-    private val cancelPendingForTouch: (String) -> Boolean = { id -> approvalQueue?.cancelForUserTouch(id) == true }
+    private val cancelPendingForTouch: (String) -> Boolean = { id -> approvalQueue?.cancelForUserTouch(id) == true },
+    private val isSessionActive: () -> Boolean = { false },
+    private val onSessionHalted: (() -> Unit)? = null
 ) {
     private val halted = AtomicBoolean(false)
     private val activeControlCount = AtomicInteger(0)
@@ -67,7 +69,12 @@ class TouchStopGuard(
             pendingReadFailed = true
             emptyList()
         }
-        if (!pendingReadFailed && activeControlCount.get() == 0 && pendingIds.isEmpty()) return
+        val sessionActive = try {
+            isSessionActive()
+        } catch (_: Exception) {
+            true
+        }
+        if (!pendingReadFailed && !sessionActive && activeControlCount.get() == 0 && pendingIds.isEmpty()) return
         val newlyHalted = halted.compareAndSet(false, true)
         if (newlyHalted) stopEpoch.incrementAndGet()
         try { onCancelGesture() } catch (_: Exception) { }
@@ -75,6 +82,7 @@ class TouchStopGuard(
             try { approvalQueue?.cancelForUserTouch(id) } catch (_: Exception) { }
         }
         if (newlyHalted) {
+            try { onSessionHalted?.invoke() } catch (_: Exception) { }
             try { onStopLogged?.invoke(REASON_USER_TOUCH) } catch (_: Exception) { }
         }
     }

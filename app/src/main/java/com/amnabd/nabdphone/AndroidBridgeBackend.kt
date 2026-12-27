@@ -181,6 +181,13 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         snapshotStore = InteractiveSnapshotStore.global
     )
 
+    private fun controlDisabledOrUserTouch(): ToolOutcome =
+        if (PhoneAccessibilityService.instance?.touchGuard?.isHalted() == true) {
+            ControlTools.refuse(TouchStopGuard.REASON_USER_TOUCH)
+        } else {
+            ControlTools.refuse("control_disabled")
+        }
+
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
         // Cheap refusals first so a disabled bridge never touches the screen.
         if (isPaused()) return ControlTools.refuse("paused")
@@ -189,7 +196,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             TimedControlGate.disableForScreenLock(appCtx)
             return ControlTools.refuse("screen_locked")
         }
-        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (!Prefs.controlEnabled(appCtx)) return controlDisabledOrUserTouch()
         if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
             return ControlTools.refuse("funnel_control_disabled")
         }
@@ -222,7 +229,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             TimedControlGate.disableForScreenLock(appCtx)
             return ControlTools.refuse("screen_locked")
         }
-        if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (!Prefs.controlEnabled(appCtx)) return controlDisabledOrUserTouch()
         if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
             return ControlTools.refuse("funnel_control_disabled")
         }
@@ -343,12 +350,12 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             touchGuard?.beginControl()
             try {
                 if (isPaused()) return ControlTools.refuse("paused")
-                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
                 touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
+                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
                 validate()?.let { return ControlTools.refuse(it) }
                 if (isPaused()) return ControlTools.refuse("paused")
-                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
                 touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
+                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
                 sendReply()?.let { return ControlTools.refuse(it) }
                 return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
             } finally {

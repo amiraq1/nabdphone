@@ -134,6 +134,13 @@ object TimedControlGate {
     }
 
     @Synchronized
+    fun disableForUserTouch(ctx: Context) {
+        cancelScheduled()
+        timer.clear()
+        disableControl(ctx.applicationContext, TouchStopGuard.REASON_USER_TOUCH)
+    }
+
+    @Synchronized
     fun forceDisable(ctx: Context) {
         val wasActive = timer.isActive()
         cancelScheduled()

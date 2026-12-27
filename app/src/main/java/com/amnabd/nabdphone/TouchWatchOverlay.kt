@@ -87,6 +87,7 @@ internal class TouchWatchOverlay(
     companion object {
         const val WINDOW_TITLE = "NabdPhoneTouchGuard"
         const val MAX_SELF_OVERLAY_PX = 4
+        const val SYNTHETIC_GRACE_MS = 400L
 
         /**
          * Identifies our own 0x0 touch-guard overlay when Android reports a null root package.

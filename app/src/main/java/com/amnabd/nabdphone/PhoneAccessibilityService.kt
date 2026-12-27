@@ -31,8 +31,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             onOverlayOutsideTouch(rawX, rawY, eventTimeMs, deviceId)
         }
     }
-    @Volatile private var gestureDispatchActive = false
-    @Volatile private var syntheticTouchMatched = false
+    private val syntheticTouches = SyntheticTouchTracker()
     @Volatile private var activeGestureLatch: java.util.concurrent.CountDownLatch? = null
     @Volatile private var activeGestureCancelled = false
 
@@ -42,7 +41,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         approvalQueue = null,
         onStopLogged = { reason ->
             try { OperationLog.append(this, "touch_guard", "system", "stop:$reason") } catch (_: Exception) {}
-        }
+        },
+        isSessionActive = { Prefs.controlEnabled(this) && !ReadPolicy.isSelf(currentForegroundPackage()) },
+        onSessionHalted = { TimedControlGate.disableForUserTouch(this) }
     )
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         windowRevision.onPreferenceChanged(key)
@@ -235,6 +236,10 @@ class PhoneAccessibilityService : AccessibilityService() {
         if (locked && Prefs.controlEnabled(this)) {
             TimedControlGate.disableForScreenLock(this)
         }
+        if (!Prefs.pauseOn(this) && !locked && touchGuard.isHalted()) {
+            hideOrbForRefusal(TouchStopGuard.REASON_USER_TOUCH)
+            return WindowPolicy.Refusal(TouchStopGuard.REASON_USER_TOUCH)
+        }
         val refusal = ControlPolicy.refusalWithDetail(
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
@@ -296,18 +301,15 @@ class PhoneAccessibilityService : AccessibilityService() {
         (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
     private fun onOverlayOutsideTouch(rawX: Float, rawY: Float, eventTimeMs: Long, deviceId: Int) {
+        val nowUptime = android.os.SystemClock.uptimeMillis()
+        val ignoredSynthetic = syntheticTouches.shouldIgnoreOutsideTouch(deviceId, eventTimeMs, nowUptime)
         if (isDebuggable()) {
             android.util.Log.d(
                 "NabdTouchDiag",
-                "ACTION_OUTSIDE deviceId=$deviceId gestureActive=$gestureDispatchActive"
+                "ACTION_OUTSIDE deviceId=$deviceId ignoredSynthetic=$ignoredSynthetic"
             )
         }
-        // Per Android docs, deviceId == 0 indicates an event not from a physical input device;
-        // all other deviceId values are arbitrary and must never be treated as synthetic.
-        if (gestureDispatchActive && !syntheticTouchMatched && deviceId == 0) {
-            syntheticTouchMatched = true
-            return
-        }
+        if (ignoredSynthetic) return
         touchGuard.onRealUserTouch()
     }
 
@@ -316,8 +318,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         val latch = java.util.concurrent.CountDownLatch(1)
         var done = false
         activeGestureCancelled = false
-        syntheticTouchMatched = false
-        gestureDispatchActive = true
+        syntheticTouches.onGestureStart(android.os.SystemClock.uptimeMillis())
         activeGestureLatch = latch
         return try {
             if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_start")
@@ -331,7 +332,7 @@ class PhoneAccessibilityService : AccessibilityService() {
                     if (isDebuggable()) android.util.Log.d("NabdTouchDiag", "dispatch_onCancelled")
                     // Any gesture cancellation triggers a precautionary stop, without attributing
                     // the cancellation to a specific cause.
-                    if (gestureDispatchActive) {
+                    if (syntheticTouches.isGestureActive()) {
                         touchGuard.onRealUserTouch()
                     }
                     latch.countDown()
@@ -341,8 +342,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
             done && !activeGestureCancelled && touchGuard.checkRefusal() == null
         } finally {
-            gestureDispatchActive = false
-            syntheticTouchMatched = false
+            syntheticTouches.onGestureEnd(android.os.SystemClock.uptimeMillis())
             activeGestureLatch = null
         }
     }

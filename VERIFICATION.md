@@ -1,3 +1,21 @@
+# Verification - Stop Control Notification Action & Quick Settings Tile (`feat/stop-tile-and-notification`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Verified on real device
+
+- **Persistent notification `إيقاف التحكم` (`BridgeService.ACTION_STOP_CONTROL`)**:
+  - After `phone_scroll` (`ok: true`) and opening the notification shade via `adb shell cmd statusbar expand-notifications` (`control_enabled: true`, `control_mode: timed`), tapping `إيقاف التحكم` immediately set `control_enabled=false`, `control_mode=off`, kept `paused=false` and `bridge_running=true`.
+- **Quick Settings Tile `إيقاف التحكم` (`StopControlTileService`)**:
+  - After `phone_scroll` (`ok: true`) and opening Quick Settings via `adb shell cmd statusbar expand-settings` (`control_enabled: true`, `control_mode: timed`), tapping the `إيقاف التحكم` tile immediately set `control_enabled=false`, `control_mode=off`, kept `paused=false` and `bridge_running=true`.
+- **Lock screen**:
+  - Tapping `إيقاف التحكم` in the notification and the `إيقاف التحكم` Quick Settings Tile on the lock screen did not enable or resume control (`control_enabled=false`, `control_mode=off`, `paused=false`, `bridge_running=true`), and `phone_scroll` remained refused with `screen_locked`.
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`StopControlTest.tileStateReflectsControlActiveOnlyAndActionsAreDistinct`, `StopControlTest.stopDuringInFlightWaitCancelsImmediatelyAndNeverResumesControl`).
+
+---
 # Verification - Synthetic Touch `deviceId = -1` Fix (`fix/synthetic-touch-device-id`)
 
 Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.

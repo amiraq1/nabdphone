@@ -32,9 +32,10 @@ object ToolsDispatcher {
         if (requiredScope(tool) in grantedScopes) null else "insufficient_scope"
 
     /** Structured refusal text, the same shape the Android backend produces. */
-    fun refusalText(reason: String, detail: String? = null): String {
+    fun refusalText(reason: String, detail: String? = null, actionDispatched: Boolean = false): String {
         val obj = JSONObject().put("refused", true).put("reason", reason)
         if (!detail.isNullOrBlank()) obj.put("detail", detail)
+        if (actionDispatched) obj.put("action_dispatched", true)
         if (reason == "sensitive_app_blocked") {
             obj.put("app_protected", true)
                 .put("user_action_required", true)

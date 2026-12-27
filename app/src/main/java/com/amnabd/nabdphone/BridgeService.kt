@@ -50,6 +50,16 @@ class BridgeService : Service() {
 
     private val tunnelListener = TunnelSupervisor.Listener { main.post { refreshNotification() } }
 
+    private val screenLockReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                if (Prefs.controlEnabled(this@BridgeService) || TimedControlGate.timer.isActive()) {
+                    TimedControlGate.disableForScreenLock(this@BridgeService)
+                }
+            }
+        }
+    }
+
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Prefs.KEY_PAUSE || key == Prefs.KEY_NET_MODE || key == Prefs.KEY_TS_HOSTNAME) {
             thread(name = "nabd-reconcile") { reconcileTunnel() }
@@ -62,6 +72,7 @@ class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        registerReceiver(screenLockReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -120,6 +131,7 @@ class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        try { unregisterReceiver(screenLockReceiver) } catch (_: Exception) {}
         OneTaskAllow.get(this).onBridgeStopped()
         TimedControlGate.clearAndDisableIfActive(this)
         unregisterNetworkCallback()

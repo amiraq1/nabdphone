@@ -116,6 +116,13 @@ object TimedControlGate {
         }
     }
 
+    @Synchronized
+    fun disableForScreenLock(ctx: Context) {
+        cancelScheduled()
+        timer.clear()
+        disableControl(ctx.applicationContext, "screen_locked")
+    }
+
     fun checkAndExpire(ctx: Context): Boolean {
         val appCtx = ctx.applicationContext
         return timer.expireIfDue {

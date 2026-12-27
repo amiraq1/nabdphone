@@ -13,6 +13,8 @@ object Prefs {
     const val KEY_PULSE_ORB = "pulse_orb_on"
     /** Master switch for every phone:control tool. Off until the person turns it on. */
     const val KEY_CONTROL_ENABLED = "control_enabled"
+    /** Whether phone:control is allowed while NetMode.FUNNEL is active. Default false (disabled in Funnel). */
+    const val KEY_ALLOW_CONTROL_IN_FUNNEL = "allow_control_in_funnel"
     /** Ask for approval on every control action, not just the high-risk ones. Kept only for migration and for syncing the legacy key. */
     const val KEY_APPROVE_EACH = "approve_each_control"
     /** The approval strictness level: "safe_auto", "balanced" or "strict". */
@@ -43,6 +45,7 @@ object Prefs {
     fun tsHostname(ctx: Context): String = prefs(ctx).getString(KEY_TS_HOSTNAME, null)?.takeIf { NetMode.isValidHostname(it) } ?: "nabdphone"
     fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
     fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
+    fun allowControlInFunnel(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ALLOW_CONTROL_IN_FUNNEL, false)
     /** Approval strictness. Defaults to SAFE_AUTO: today's fresh-install behaviour (approveEachControl default false). */
     fun approvalStrictness(ctx: Context): ApprovalStrictness {
         val p = prefs(ctx)

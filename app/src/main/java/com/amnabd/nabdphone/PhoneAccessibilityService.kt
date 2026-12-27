@@ -220,13 +220,23 @@ class PhoneAccessibilityService : AccessibilityService() {
     /** Live ControlPolicy check for [scopes]; the control tools and every command step call this. */
     fun controlRefusal(scopes: Set<String>): String? = controlRefusalWithDetail(scopes)?.reason
 
+    private fun isDeviceLocked(): Boolean =
+        (getSystemService(android.content.Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+
     fun controlRefusalWithDetail(scopes: Set<String>): WindowPolicy.Refusal? {
+        val locked = isDeviceLocked()
+        if (locked && Prefs.controlEnabled(this)) {
+            TimedControlGate.disableForScreenLock(this)
+        }
         val refusal = ControlPolicy.refusalWithDetail(
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
             allowOwnIndicator = touchOverlay.isAttached() || OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
             approvalPending = ApprovalGate.queue.hasPending(),
-            allow = OneTaskAllow.get(this)
+            allow = OneTaskAllow.get(this),
+            netMode = Prefs.netMode(this),
+            allowControlInFunnel = Prefs.allowControlInFunnel(this),
+            screenLocked = locked
         )
         if (refusal != null) {
             hideOrbForRefusal(refusal.reason)

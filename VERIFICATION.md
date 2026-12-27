@@ -1,3 +1,20 @@
+# Verification - Synthetic Touch `deviceId = -1` Fix (`fix/synthetic-touch-device-id`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Real-device diagnosis & verification
+
+- **Real touch `deviceId` on `23078PND5G`**: Logged `ACTION_OUTSIDE deviceId=5` (neither `0` nor `-1`) before applying the fix; temporary log removed afterwards.
+- **10 consecutive `phone_scroll` without touch**: `10/10` succeeded (`ok: true`, `0` false `user_touch` stops; also verified `35/35` and `60/60` in follow-up scroll loops with `0` false `user_touch` stops).
+- **10 consecutive coordinate `phone_click` without touch** (`x: 0.5, y: 0.12, layout_direction: "rtl"`): `10/10` succeeded (`target: "coordinates"`, `ok: true`, `0` false stops); `phone_status` remained `"control_enabled": true`, `"control_mode": "timed"`.
+- **Touch between commands**: `phone_status` became `"control_enabled": false`, `"control_mode": "off"`, and the next `phone_scroll` refused with `{"refused":true,"code":"user_touch","reason":"user_touch","retryable":false,"user_action":"ask_user_to_resume_after_touch"}`.
+- **Touch during scrolling**: Stopped on user touch at `TOUCH_DURING_15` with `user_touch`, and `phone_status` became `"control_enabled": false`, `"control_mode": "off"`.
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`TouchStopGuardTest.syntheticDeviceIdMinusOneIgnoredOnceDuringGestureAndHaltsOutsideOrOnSecondEvent`).
+
+---
 # Verification - Screen Lock Read Refusal (`fix/screen-lock-read-refusal`)
 
 Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.

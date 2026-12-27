@@ -731,4 +731,36 @@ class TouchStopGuardTest {
         assertTrue(guard.isHalted())
         assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal())
     }
+
+    @Test
+    fun syntheticDeviceIdMinusOneIgnoredOnceDuringGestureAndHaltsOutsideOrOnSecondEvent() {
+        val tracker = SyntheticTouchTracker(graceMs = 400L)
+        var sessionEnabled = true
+        val guard = TouchStopGuard(
+            isMonitoringAvailable = { true },
+            isSessionActive = { sessionEnabled },
+            onSessionHalted = { sessionEnabled = false }
+        )
+
+        // Outside any gesture, deviceId == -1 is NOT ignored and halts the session.
+        assertFalse(tracker.shouldIgnoreOutsideTouch(deviceId = -1, eventTimeMs = 500L, nowUptimeMs = 500L))
+        guard.onRealUserTouch()
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+
+        // Reset session for active-gesture check.
+        sessionEnabled = true
+        guard.resume()
+        tracker.onGestureStart(nowUptimeMs = 1000L)
+
+        // First deviceId == -1 during gesture is ignored.
+        assertTrue(tracker.shouldIgnoreOutsideTouch(deviceId = -1, eventTimeMs = 1010L, nowUptimeMs = 1020L))
+        assertTrue(sessionEnabled)
+
+        // Second deviceId == -1 in the same gesture is NOT ignored and halts the session.
+        assertFalse(tracker.shouldIgnoreOutsideTouch(deviceId = -1, eventTimeMs = 1030L, nowUptimeMs = 1040L))
+        guard.onRealUserTouch()
+        assertFalse(sessionEnabled)
+        assertTrue(guard.isHalted())
+    }
 }

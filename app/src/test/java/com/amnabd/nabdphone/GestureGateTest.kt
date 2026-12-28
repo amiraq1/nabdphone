@@ -54,6 +54,41 @@ class GestureGateTest {
         assertTrue(wait!!.latch.await(1, TimeUnit.SECONDS))
     }
 
+    @Test fun stopCannotBumpBetweenEpochCheckAndSend() {
+        // The precise window: dispatch has passed its epoch check and is about
+        // to send when stop() is attempted. The bump must not land until the
+        // send completes, and the waiter must end cancelled.
+        val epoch = ControlStopEpoch()
+        val gate = GestureGate(epoch)
+        val entry = epoch.current()
+        val inSend = CountDownLatch(1)
+        val finishSend = CountDownLatch(1)
+        var epochDuringSend = -1L
+        var wait: GestureGate.Wait? = null
+        val dispatcher = thread {
+            wait = gate.dispatch(entry) {
+                inSend.countDown()
+                finishSend.await(5, TimeUnit.SECONDS)
+                epochDuringSend = epoch.current()
+                true
+            }
+        }
+        assertTrue(inSend.await(5, TimeUnit.SECONDS))
+        val stopper = thread { gate.stop() }
+        Thread.sleep(150)
+        assertTrue("bump landed between epoch check and send", epoch.current() == entry)
+        finishSend.countDown()
+        dispatcher.join(5_000)
+        stopper.join(5_000)
+        assertTrue(epochDuringSend == entry)
+        assertNotNull(wait)
+        assertTrue(wait!!.cancelled)
+        // And a dispatch after the stop is refused without sending.
+        var sent = false
+        assertNull(gate.dispatch(entry) { sent = true; true })
+        assertFalse(sent)
+    }
+
     @Test fun concurrentStopNeverSendsAfterStop() {
         repeat(200) {
             val epoch = ControlStopEpoch()
@@ -71,8 +106,7 @@ class GestureGateTest {
             }
             val stopper = thread {
                 start.await()
-                epoch.bump()
-                gate.cancelAll()
+                gate.stop()
                 stopReturned.set(true)
             }
             start.countDown()

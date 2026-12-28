@@ -133,7 +133,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             key = key,
             paused = Prefs.pauseOn(this),
             controlEnabled = Prefs.controlEnabled(this),
-            tracker = stopEpochTracker
+            onStop = { stopControlGestures() }
         )
         val orb = orbController ?: return
         when (key) {
@@ -297,6 +297,11 @@ class PhoneAccessibilityService : AccessibilityService() {
      */
     internal fun cancelActiveGesture() {
         gestureGate.cancelAll()
+    }
+
+    /** Records a control stop atomically against gesture dispatch and cancels waiters. */
+    internal fun stopControlGestures() {
+        gestureGate.stop()
     }
 
     /**

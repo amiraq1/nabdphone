@@ -52,11 +52,26 @@ internal class GestureGate(private val stopEpoch: ControlStopEpoch) {
 
     /** Marks every registered waiter cancelled and releases it. */
     fun cancelAll() {
+        synchronized(lock) { cancelLocked() }
+    }
+
+    /**
+     * Records a control stop and cancels waiters atomically against [dispatch]:
+     * the epoch bump cannot land between dispatch's epoch check and its send,
+     * because both hold the same lock. Either the stop completes first and the
+     * gesture is refused, or the send completes first and its waiter is cancelled.
+     */
+    fun stop() {
         synchronized(lock) {
-            active.forEach {
-                it.cancelled = true
-                it.latch.countDown()
-            }
+            stopEpoch.bump()
+            cancelLocked()
+        }
+    }
+
+    private fun cancelLocked() {
+        active.forEach {
+            it.cancelled = true
+            it.latch.countDown()
         }
     }
 }

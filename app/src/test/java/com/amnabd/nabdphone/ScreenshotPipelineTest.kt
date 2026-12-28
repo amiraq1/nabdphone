@@ -24,6 +24,7 @@ class ScreenshotPipelineTest {
         val mainQueue = ConcurrentLinkedQueue<() -> Unit>()
         val timeouts = CopyOnWriteArrayList<Pair<Long, () -> Unit>>()
         val resumes = AtomicInteger(0)
+        val suppressions = AtomicInteger(0)
         val orbHidden = AtomicBoolean(false)
         val pipeline = ScreenshotPipeline(
             ScreenshotPipeline.singleThreadExecutor(queueCapacity),
@@ -47,7 +48,10 @@ class ScreenshotPipelineTest {
                 timeoutResult = "timeout",
                 stoppedResult = "stopped"
             )
-            request.acquireOrb { orbHidden.set(true) }
+            request.acquireOrb {
+                suppressions.incrementAndGet()
+                orbHidden.set(true)
+            }
             return request
         }
 
@@ -466,6 +470,36 @@ class ScreenshotPipelineTest {
             h.awaitMainQueued()
             h.pumpMain()
             assertEquals(listOf("ok:abc"), results)
+            assertFalse(h.orbHidden.get())
+            assertEquals(1, h.resumes.get())
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+
+    @Test fun orbRehiddenWhenSecondCaptureAcquiresAfterSafetyReveal() {
+        val h = Harness()
+        val firstResults = CopyOnWriteArrayList<String>()
+        val secondResults = CopyOnWriteArrayList<String>()
+        try {
+            val first = h.request(firstResults)
+            assertTrue(h.orbHidden.get())
+            assertEquals(1, h.suppressions.get())
+            // First capture's processing outlasts the orb controller's 8s safety
+            // timeout, which reveals the orb while the holder count is still 1.
+            h.orbHidden.set(false)
+            // Second capture acquires with the counter already above zero: it must
+            // hide the orb again, not only on the 0 -> 1 transition.
+            val second = h.request(secondResults)
+            assertEquals(2, h.suppressions.get())
+            assertTrue(h.orbHidden.get())
+            // First capture finishing must not reveal the orb into the second frame.
+            first.fail("window_changed")
+            assertEquals(listOf("window_changed"), firstResults)
+            assertTrue(h.orbHidden.get())
+            assertEquals(0, h.resumes.get())
+            second.fail("window_changed")
             assertFalse(h.orbHidden.get())
             assertEquals(1, h.resumes.get())
         } finally {

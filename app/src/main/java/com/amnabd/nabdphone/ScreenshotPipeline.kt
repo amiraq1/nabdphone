@@ -108,8 +108,10 @@ class ScreenshotPipeline(
          * Takes a hold on the hidden orb and hides it via [suppress], atomically with
          * respect to other requests releasing their holds. Call before starting capture.
          * The hold is released when this request delivers its result; the orb is resumed
-         * only when the last hold is released. Suppressing on every acquire also refreshes
-         * the orb controller's own safety timeout while captures are active.
+         * only when the last hold is released. [suppress] runs on every acquire, even when
+         * other holds are already active, so a capture starting after the orb controller's
+         * safety timeout revealed the orb during a long processing hides it again; it also
+         * refreshes that safety timeout while captures are active.
          */
         fun acquireOrb(suppress: () -> Unit) {
             synchronized(orbLock) {

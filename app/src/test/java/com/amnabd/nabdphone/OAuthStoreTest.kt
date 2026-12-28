@@ -399,7 +399,7 @@ class OAuthStoreTest {
         val store = OAuthStore()
         val pub = store.registerClient("Pub", listOf(redirect), "phone:read", now, "none")
             as RegisterOutcome.Success
-        val conf = store.registerClient("Conf", listOf(redirect), "phone:read", now, null)
+        val conf = store.registerClient("Conf", listOf(redirect), "phone:read", now, "client_secret_post")
             as RegisterOutcome.Success
         val restored = OAuthStore.deserialize(store.serialize())
         val clients = restored.listClients().associateBy { it.name }

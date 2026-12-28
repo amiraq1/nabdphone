@@ -17,7 +17,7 @@ class OAuthStoreTest {
     }
 
     private fun registered(store: OAuthStore): Pair<ClientRecord, String> {
-        val out = store.registerClient("Test", listOf(redirect), "phone:read", now)
+        val out = store.registerClient("Test", listOf(redirect), "phone:read", now, "client_secret_post")
         assertTrue(out is RegisterOutcome.Success)
         out as RegisterOutcome.Success
         return out.client to out.clientSecret!!
@@ -76,7 +76,7 @@ class OAuthStoreTest {
         val store = OAuthStore()
         val (client, secret) = registered(store)
         val pair = exchanged(store, client.clientId, secret)
-        assertEquals(3600L, pair.expiresInSeconds) // 1-hour access tokens
+        assertEquals(600L, pair.expiresInSeconds) // 10-minute access tokens
         assertEquals("phone:read", pair.scope)
         val valid = store.validateAccessToken(pair.accessToken, now)
         assertTrue(valid is AccessOutcome.Valid)
@@ -308,15 +308,44 @@ class OAuthStoreTest {
 
     @Test fun confidentialMethodsKeepIssuingSecrets() {
         val store = OAuthStore()
-        for (method in listOf(null, "client_secret_post", "client_secret_basic")) {
+        for (method in listOf("client_secret_post", "client_secret_basic")) {
             val out = store.registerClient("Conf", listOf(redirect), "phone:read", now, method)
                 as RegisterOutcome.Success
-            assertEquals(method ?: "client_secret_post", out.tokenEndpointAuthMethod)
+            assertEquals(method, out.tokenEndpointAuthMethod)
             assertNotNull(out.clientSecret)
             assertFalse(out.client.isPublic)
             val pair = exchanged(store, out.client.clientId, out.clientSecret, out.tokenEndpointAuthMethod)
             assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
         }
+    }
+
+    @Test fun absentAuthMethodRegistersPublicByDefault() {
+        val store = OAuthStore()
+        // No token_endpoint_auth_method requested: public client, no secret issued.
+        val out = store.registerClient("Defaulted", listOf(redirect), "phone:read", now)
+            as RegisterOutcome.Success
+        assertEquals("none", out.tokenEndpointAuthMethod)
+        assertNull(out.clientSecret)
+        assertTrue(out.client.isPublic)
+        assertNull(out.client.secretHash)
+        // PKCE-only exchange works; presenting Basic or a form secret is refused.
+        exchanged(store, out.client.clientId, null, "none")
+        var code = codeFor(store, out.client.clientId)
+        var res = store.exchangeAuthorizationCode(
+            code, out.client.clientId, redirect, verifier, "", now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        code = codeFor(store, out.client.clientId)
+        res = store.exchangeAuthorizationCode(
+            code, out.client.clientId, redirect, verifier, "invented-secret", now, "client_secret_post"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        // Wrong verifier still fails: PKCE is the public client's only proof.
+        code = codeFor(store, out.client.clientId)
+        res = store.exchangeAuthorizationCode(
+            code, out.client.clientId, redirect, "wrong-verifier-wrong-verifier-wrong-verifie", null, now, "none"
+        )
+        assertEquals("invalid_grant", (res as TokenOutcome.Failure).error)
     }
 
     @Test fun registeredAuthMethodIsEnforcedAtTokenRefreshAndRevoke() {
@@ -370,7 +399,7 @@ class OAuthStoreTest {
         val store = OAuthStore()
         val pub = store.registerClient("Pub", listOf(redirect), "phone:read", now, "none")
             as RegisterOutcome.Success
-        val conf = store.registerClient("Conf", listOf(redirect), "phone:read", now, null)
+        val conf = store.registerClient("Conf", listOf(redirect), "phone:read", now, "client_secret_post")
             as RegisterOutcome.Success
         val restored = OAuthStore.deserialize(store.serialize())
         val clients = restored.listClients().associateBy { it.name }

@@ -365,8 +365,12 @@ class OAuthStore private constructor(
         // Honor "none": a public client gets no secret at all (secretHash stays null, which is
         // also how persistence round-trips the distinction). PKCE S256 remains mandatory for
         // every client in authorize/token, so a public client still proves possession of the
-        // verifier. Absent a request we keep the previous confidential default.
-        val issuedMethod = authMethod ?: "client_secret_post"
+        // verifier. Absent a request the client is public by default (owner decision
+        // 2026-12-28): connectors that never ask for a method must not be handed a secret
+        // they will never present, which stranded pairing at a paste-the-secret step.
+        // Confidential methods remain available when explicitly requested. Legacy stored
+        // records keep their pinned derivation in deserialize (secret => client_secret_post).
+        val issuedMethod = authMethod ?: "none"
         val secret = if (issuedMethod == "none") null else randomToken()
         val client = ClientRecord(
             clientId = UUID.randomUUID().toString(),

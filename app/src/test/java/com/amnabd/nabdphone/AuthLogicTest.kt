@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class TokenExpiryTest {
-    @Test fun accessTtlIsOneHour() { assertEquals(60 * 60 * 1000L, TokenExpiry.ACCESS_TTL_MS) }
+    @Test fun accessTtlIsTenMinutes() { assertEquals(10 * 60 * 1000L, TokenExpiry.ACCESS_TTL_MS) }
     @Test fun notExpiredBeforeTtl() { assertFalse(TokenExpiry.isExpired(0L, TokenExpiry.ACCESS_TTL_MS - 1)) }
     @Test fun expiredAtTtl() { assertTrue(TokenExpiry.isExpired(0L, TokenExpiry.ACCESS_TTL_MS)) }
 }

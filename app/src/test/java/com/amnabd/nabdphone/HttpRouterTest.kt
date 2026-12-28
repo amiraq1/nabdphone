@@ -160,6 +160,7 @@ class HttpRouterTest {
             .put("client_name", name)
             .put("redirect_uris", org.json.JSONArray().put(redirect))
             .put("scope", scope)
+            .put("token_endpoint_auth_method", "client_secret_post")
             .toString()
         val resp = router.handle(req("POST", "/oauth/register", body))
         assertEquals(201, resp.status)
@@ -835,7 +836,7 @@ class HttpRouterTest {
             )
         )
         assertEquals(200, refreshed.status)
-        assertEquals(3600L, json(refreshed).getLong("expires_in"))
+        assertEquals(600L, json(refreshed).getLong("expires_in"))
     }
 
     @Test fun unsupportedAuthMethodRegistrationIsRefused() {
@@ -903,9 +904,10 @@ class HttpRouterTest {
         assertEquals(201, resp.status)
         val obj = json(resp)
         assertEquals("MCP client", obj.getString("client_name"))
-        assertEquals("client_secret_post", obj.getString("token_endpoint_auth_method"))
-        assertEquals(0, obj.getInt("client_secret_expires_at"))
-        assertTrue(obj.getString("client_secret").isNotBlank())
+        // Explicit JSON null counts as absent: public by default, no secret issued.
+        assertEquals("none", obj.getString("token_endpoint_auth_method"))
+        assertFalse(obj.has("client_secret"))
+        assertFalse(obj.has("client_secret_expires_at"))
     }
 
     @Test fun pairingClosedLogsOnFirstHitEvenAtZeroClock() {
@@ -1069,7 +1071,8 @@ class HttpRouterTest {
 
     @Test fun fullOAuthFlowWorksThroughTheTrustedProxy() {
         val (_, router) = proxyRouter()
-        val regResp = router.handle(viaProxy("POST", "/oauth/register", regBody))
+        val confBody = JSONObject(regBody).put("token_endpoint_auth_method", "client_secret_post").toString()
+        val regResp = router.handle(viaProxy("POST", "/oauth/register", confBody))
         assertEquals(201, regResp.status)
         val clientId = json(regResp).getString("client_id")
         val secret = json(regResp).getString("client_secret")

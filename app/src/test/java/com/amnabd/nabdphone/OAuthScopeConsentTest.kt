@@ -39,7 +39,7 @@ class OAuthScopeConsentTest {
     private fun text(r: HttpResponse) = String(r.body, Charsets.UTF_8)
 
     private fun register(scope: String): Pair<String, String> {
-        val body = JSONObject().put("client_name", "c").put("redirect_uris", JSONArray().put(redirect)).put("scope", scope).toString()
+        val body = JSONObject().put("client_name", "c").put("redirect_uris", JSONArray().put(redirect)).put("scope", scope).put("token_endpoint_auth_method", "client_secret_post").toString()
         val r = router.handle(req("POST", "/oauth/register", body))
         assertEquals(text(r), 201, r.status)
         val o = JSONObject(text(r))

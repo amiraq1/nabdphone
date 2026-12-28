@@ -120,17 +120,17 @@ class ControlToolsTest {
         assertEquals("invalid_package", reason(run("phone_open_app", """{"package_name":"x y"}""", d)))
         assertEquals(listOf("launch:com.example.maps"), d.actions)
     }
-    @Test fun openUrlChecksTheUrlWithoutAskingUser() {
+    @Test fun openUrlAlwaysAsksApproval() {
         val d = FakeDriver(screen())
         val asked = mutableListOf<Triple<String, String, String>>()
         val env = controlEnv(d, approve = { t, a, s -> asked.add(Triple(t, a, s)); null })
         assertFalse(run("phone_open_url", """{"url":"https://example.com/x"}""", d, env).isError)
-        assertEquals(0, asked.size)
+        assertEquals(1, asked.size)
         assertEquals(listOf("url:https://example.com/x"), d.actions)
         assertEquals("local_address_not_allowed", reason(run("phone_open_url", """{"url":"https://127.0.0.1:8765/mcp"}""", d, env)))
         assertEquals("scheme_not_allowed", reason(run("phone_open_url", """{"url":"http://127.0.0.1:8765/mcp"}""", d, env)))
         assertEquals("scheme_not_allowed", reason(run("phone_open_url", """{"url":"javascript:alert(1)"}""", d, env)))
-        assertEquals(0, asked.size)
+        assertEquals(1, asked.size)
     }
 
     // ---- policy and approvals ----
@@ -143,19 +143,19 @@ class ControlToolsTest {
             assertEquals(0, d.snapshotCalls)
         }
     }
-    @Test fun strictAndBalancedDoNotAskForApproval() {
+    @Test fun strictAsksAndSafeAutoDoesNot() {
         val d = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
         var asked = 0
         val strict = controlEnv(d, approve = { _, _, _ -> asked += 1; null }, strictness = ApprovalStrictness.STRICT)
         assertFalse(run("phone_click", """{"text":"Go"}""", d, strict).isError)
         assertFalse(run("phone_global_action", """{"action":"back"}""", d, strict).isError)
-        assertEquals(0, asked)
+        assertEquals(2, asked)
         val off = controlEnv(d, approve = { _, _, _ -> asked++; null }, strictness = ApprovalStrictness.SAFE_AUTO)
         assertFalse(run("phone_click", """{"text":"Go"}""", d, off).isError)
         assertFalse(run("phone_global_action", """{"action":"back"}""", d, off).isError)
-        assertEquals(0, asked)
+        assertEquals(2, asked)
     }
-    @Test fun allToolsExecuteWithoutHumanApproval() {
+    @Test fun approvalFollowsStrictnessTable() {
         val go = FakeDriver(screen(uiNode(1, text = "Go", clickable = true)))
         val scroll = FakeDriver(screen(uiNode(1, scrollable = true, bounds = listOf(0, 0, 100, 100))))
         val waits = FakeDriver(screen())
@@ -172,7 +172,7 @@ class ControlToolsTest {
         assertFalse(run("phone_scroll", """{"direction":"down"}""", scroll, env(scroll, ApprovalStrictness.STRICT)).isError)
         assertFalse(run("phone_wait", """{"ms":100}""", waits, env(waits, ApprovalStrictness.STRICT)).isError)
         assertFalse(run("phone_global_action", """{"action":"back"}""", go, env(go, ApprovalStrictness.STRICT)).isError)
-        assertEquals(0, asked)
+        assertEquals(6, asked)
     }
     @Test fun anUnreadableScreenIsRefused() {
         val d = FakeDriver(null)
@@ -221,14 +221,14 @@ class ControlToolsTest {
         assertEquals("refused:paused", p.logResult)
     }
 
-    // ---- element-risk tier (no human approval requested) ----
-    @Test fun clickSendExecutesWithoutHumanApproval() {
+    // ---- element-risk tier (approval requested) ----
+    @Test fun clickSendNeedsApproval() {
         val d = FakeDriver(screen(uiNode(1, text = "إرسال", clickable = true)))
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_click", """{"text":"إرسال"}""", d, env)
-        assertFalse(o.text, o.isError)
-        assertEquals(0, asked); assertEquals(listOf("click:1"), d.actions)
+        assertTrue(o.text, o.isError); assertEquals("approval_denied", reason(o))
+        assertEquals(1, asked); assertTrue(d.actions.isEmpty())
     }
     @Test fun ordinaryClickDoesNotAsk() {
         val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
@@ -237,19 +237,19 @@ class ControlToolsTest {
         assertFalse(run("phone_click", """{"text":"Save"}""", d, env).isError)
         assertEquals(0, asked); assertEquals(listOf("click:1"), d.actions)
     }
-    @Test fun coordinateTapOnSendButtonExecutesWithoutAsking() {
+    @Test fun coordinateTapOnSendButtonNeedsApproval() {
         val d = FakeDriver(screen(uiNode(1, text = "Send", clickable = true, bounds = listOf(400, 900, 600, 1100))))
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env)
-        assertFalse(o.text, o.isError); assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
+        assertTrue(o.text, o.isError); assertEquals(1, asked); assertTrue(d.actions.isEmpty())
     }
-    @Test fun coordinateTapWithNoClickableTargetExecutesWithoutAsking() {
+    @Test fun coordinateTapWithNoClickableTargetNeedsApproval() {
         val d = FakeDriver(screen())
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env)
-        assertFalse(o.text, o.isError); assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
+        assertTrue(o.text, o.isError); assertEquals(1, asked); assertTrue(d.actions.isEmpty())
     }
     @Test fun coordinateTapOnOrdinaryButtonDoesNotAsk() {
         val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true, bounds = listOf(400, 900, 600, 1100))))
@@ -258,12 +258,12 @@ class ControlToolsTest {
         assertFalse(run("phone_click", """{"x":0.5,"y":0.5,"layout_direction":"ltr"}""", d, env).isError)
         assertEquals(0, asked); assertEquals(listOf("clickAt:500,1000"), d.actions)
     }
-    @Test fun typeNewlineIntoChatAndSearchFieldsExecutesWithoutAsking() {
+    @Test fun typeNewlineIntoChatNeedsApprovalSearchDoesNot() {
         val chat = FakeDriver(screen(uiNode(1, text = "Message", rid = "id/message_input", editable = true)))
         var asked = 0
         val chatEnv = controlEnv(chat, approve = { _, _, _ -> asked++; "approval_denied" })
         val o = run("phone_type", """{"text":"Message","value":"hello\nworld"}""", chat, chatEnv)
-        assertFalse(o.text, o.isError); assertEquals(0, asked); assertEquals(listOf("type:1:hello\nworld"), chat.actions)
+        assertTrue(o.text, o.isError); assertEquals(1, asked); assertTrue(chat.actions.isEmpty())
         val search = FakeDriver(screen(uiNode(1, text = "Search", rid = "id/search_input", editable = true)))
         var searchAsked = 0
         val searchEnv = controlEnv(search, approve = { _, _, _ -> searchAsked++; null })

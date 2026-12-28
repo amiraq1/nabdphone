@@ -264,8 +264,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         driver = service.controlDriver(tool),
         policy = { service.controlRefusal(call.scopes) },
         extraSensitive = Prefs.extraSensitive(appCtx),
-        approve = { _, _, _ -> null },
-        strictness = { ApprovalStrictness.SAFE_AUTO },
+        // No on-device approval UI is wired yet, so approval-required actions
+        // fail closed instead of executing unapproved. Wire ApprovalQueue +
+        // decide() UI here to enable them.
+        approve = { _, _, _ -> "approval_unavailable" },
+        strictness = { Prefs.approvalStrictness(appCtx) },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
         stopEpochTracker = service.stopEpochTracker,
@@ -328,8 +331,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         val env = controlEnv(service, "phone_run_command", call)
         val executor = CommandExecutor(
             env.driver, env.policy, env.extraSensitive,
-            approve = { null },
-            strictness = { ApprovalStrictness.SAFE_AUTO },
+            approve = { "approval_unavailable" },
+            strictness = { Prefs.approvalStrictness(appCtx) },
             clock = System::currentTimeMillis,
             stopEpochTracker = service.stopEpochTracker
         )

@@ -102,35 +102,40 @@ class CachedOAuthStore(
         return result
     }
 
-    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome =
+    override fun registerClient(
+        name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
+        tokenEndpointAuthMethod: String?
+    ): RegisterOutcome =
         synchronized(lock) {
             if (checkLockdownLocked()) return@synchronized RegisterOutcome.Failure("temporarily_unavailable", "storage lockdown")
-            mutate { it.registerClient(name, redirectUris, scope, nowMs) }
+            mutate { it.registerClient(name, redirectUris, scope, nowMs, tokenEndpointAuthMethod) }
         }
 
     override fun createAuthorizationCode(
-        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
+        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long,
+        pairingSessionId: String?
     ): CreateCodeOutcome = synchronized(lock) {
         if (checkLockdownLocked()) return@synchronized CreateCodeOutcome.Failure("temporarily_unavailable", "storage lockdown")
-        mutate { it.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs) }
+        mutate { it.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs, pairingSessionId) }
     }
 
     override fun exchangeAuthorizationCode(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
-        clientSecret: String?, nowMs: Long
+        clientSecret: String?, nowMs: Long, clientAuthMethod: String?
     ): TokenOutcome = synchronized(lock) {
         if (checkLockdownLocked()) return@synchronized TokenOutcome.Failure("temporarily_unavailable", "storage lockdown")
         mutate(keepCacheOnFail = true) {
-            it.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+            it.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs, clientAuthMethod)
         }
     }
 
     override fun rotateRefreshToken(
-        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
+        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long,
+        clientAuthMethod: String?
     ): TokenOutcome = synchronized(lock) {
         if (checkLockdownLocked()) return@synchronized TokenOutcome.Failure("temporarily_unavailable", "storage lockdown")
         mutate(keepCacheOnFail = true) {
-            it.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs)
+            it.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs, clientAuthMethod)
         }
     }
 
@@ -140,14 +145,34 @@ class CachedOAuthStore(
             store().validateAccessToken(token, nowMs)
         }
 
-    override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean =
+    override fun revokeToken(
+        token: String, clientId: String?, clientSecret: String?, clientAuthMethod: String?
+    ): Boolean =
         synchronized(lock) {
             if (checkLockdownLocked()) return@synchronized false
             val s = store()
-            val revoked = s.revokeToken(token, clientId, clientSecret)
+            val revoked = s.revokeToken(token, clientId, clientSecret, clientAuthMethod)
             val durable = persist(s, keepCacheOnFail = revoked)
             revoked && durable
         }
+
+    override fun invalidatePendingAuthorizationCodes() {
+        synchronized(lock) {
+            if (checkLockdownLocked()) return
+            mutate(keepCacheOnFail = true) { it.invalidatePendingAuthorizationCodes() }
+        }
+    }
+
+    override fun authorizationCodePairingSession(code: String): String? = synchronized(lock) {
+        if (checkLockdownLocked()) null else store().authorizationCodePairingSession(code)
+    }
+
+    override fun invalidateAuthorizationCode(code: String) {
+        synchronized(lock) {
+            if (checkLockdownLocked()) return
+            mutate(keepCacheOnFail = true) { it.invalidateAuthorizationCode(code) }
+        }
+    }
 
     override fun revokeAll() {
         synchronized(lock) {

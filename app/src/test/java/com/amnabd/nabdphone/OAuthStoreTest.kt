@@ -20,7 +20,7 @@ class OAuthStoreTest {
         val out = store.registerClient("Test", listOf(redirect), "phone:read", now)
         assertTrue(out is RegisterOutcome.Success)
         out as RegisterOutcome.Success
-        return out.client to out.clientSecret
+        return out.client to out.clientSecret!!
     }
 
     private fun codeFor(store: OAuthStore, clientId: String): String {
@@ -29,9 +29,11 @@ class OAuthStoreTest {
         return (out as CreateCodeOutcome.Success).code
     }
 
-    private fun exchanged(store: OAuthStore, clientId: String, secret: String?): TokenOutcome.Success {
+    private fun exchanged(
+        store: OAuthStore, clientId: String, secret: String?, authMethod: String? = null
+    ): TokenOutcome.Success {
         val code = codeFor(store, clientId)
-        val out = store.exchangeAuthorizationCode(code, clientId, redirect, verifier, secret, now)
+        val out = store.exchangeAuthorizationCode(code, clientId, redirect, verifier, secret, now, authMethod)
         assertTrue("$out", out is TokenOutcome.Success)
         return out as TokenOutcome.Success
     }
@@ -74,7 +76,7 @@ class OAuthStoreTest {
         val store = OAuthStore()
         val (client, secret) = registered(store)
         val pair = exchanged(store, client.clientId, secret)
-        assertEquals(600L, pair.expiresInSeconds)
+        assertEquals(3600L, pair.expiresInSeconds) // 1-hour access tokens
         assertEquals("phone:read", pair.scope)
         val valid = store.validateAccessToken(pair.accessToken, now)
         assertTrue(valid is AccessOutcome.Valid)
@@ -263,5 +265,173 @@ class OAuthStoreTest {
         redeem(store, client.clientId, secret, code)
         store.revokeAll()
         assertFalse(store.serialize().contains(TokenHash.sha256Hex(code)))
+    }
+
+    // ---------- public clients (token_endpoint_auth_method=none) ----------
+
+    @Test fun publicClientRegistersWithoutSecretAndExchangesWithPkceOnly() {
+        val store = OAuthStore()
+        val out = store.registerClient("GrokLike", listOf(redirect), "phone:read", now, "none")
+        assertTrue(out is RegisterOutcome.Success)
+        out as RegisterOutcome.Success
+        assertEquals("none", out.tokenEndpointAuthMethod)
+        assertNull(out.clientSecret)
+        assertNull(out.client.secretHash)
+        assertTrue(out.client.isPublic)
+        assertFalse(store.serialize().contains("secret_hash"))
+
+        // No secret at exchange or refresh: client_id + PKCE verifier is the whole proof.
+        val pair = exchanged(store, out.client.clientId, null)
+        assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
+        val rotated = store.rotateRefreshToken(pair.refreshToken, out.client.clientId, null, now + 1000)
+        assertTrue(rotated is TokenOutcome.Success)
+        // A blank secret (client_secret= / Basic with empty password) also counts as absent.
+        val again = store.rotateRefreshToken(
+            (rotated as TokenOutcome.Success).refreshToken, out.client.clientId, "", now + 2000
+        )
+        assertTrue(again is TokenOutcome.Success)
+    }
+
+    @Test fun publicClientStillNeedsPkceAndRejectsAPresentedSecret() {
+        val store = OAuthStore()
+        val out = store.registerClient("GrokLike", listOf(redirect), "phone:read", now, "none")
+            as RegisterOutcome.Success
+        // Wrong verifier: PKCE is mandatory for public clients too.
+        var code = codeFor(store, out.client.clientId)
+        var res = store.exchangeAuthorizationCode(code, out.client.clientId, redirect, "wrong-verifier-wrong-verifier-wrong-verifie", null, now)
+        assertEquals("invalid_grant", (res as TokenOutcome.Failure).error)
+        // Presenting a secret the client was never issued is refused, not ignored.
+        code = codeFor(store, out.client.clientId)
+        res = store.exchangeAuthorizationCode(code, out.client.clientId, redirect, verifier, "invented-secret", now)
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+    }
+
+    @Test fun confidentialMethodsKeepIssuingSecrets() {
+        val store = OAuthStore()
+        for (method in listOf(null, "client_secret_post", "client_secret_basic")) {
+            val out = store.registerClient("Conf", listOf(redirect), "phone:read", now, method)
+                as RegisterOutcome.Success
+            assertEquals(method ?: "client_secret_post", out.tokenEndpointAuthMethod)
+            assertNotNull(out.clientSecret)
+            assertFalse(out.client.isPublic)
+            val pair = exchanged(store, out.client.clientId, out.clientSecret, out.tokenEndpointAuthMethod)
+            assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
+        }
+    }
+
+    @Test fun registeredAuthMethodIsEnforcedAtTokenRefreshAndRevoke() {
+        val store = OAuthStore()
+        // client_secret_basic client presenting form-post credentials: refused.
+        val basic = store.registerClient("Basic", listOf(redirect), "phone:read", now, "client_secret_basic")
+            as RegisterOutcome.Success
+        var code = codeFor(store, basic.client.clientId)
+        var res = store.exchangeAuthorizationCode(
+            code, basic.client.clientId, redirect, verifier, basic.clientSecret, now, "client_secret_post"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        // Same client via its registered method: succeeds; refresh via post then refused.
+        val pair = exchanged(store, basic.client.clientId, basic.clientSecret, "client_secret_basic")
+        res = store.rotateRefreshToken(pair.refreshToken, basic.client.clientId, basic.clientSecret, now, "client_secret_post")
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        assertFalse(store.revokeToken(pair.refreshToken, basic.client.clientId, basic.clientSecret, "client_secret_post"))
+        assertTrue(store.revokeToken(pair.refreshToken, basic.client.clientId, basic.clientSecret, "client_secret_basic"))
+
+        // client_secret_post client presenting Basic: refused.
+        val post = store.registerClient("Post", listOf(redirect), "phone:read", now, "client_secret_post")
+            as RegisterOutcome.Success
+        code = codeFor(store, post.client.clientId)
+        res = store.exchangeAuthorizationCode(
+            code, post.client.clientId, redirect, verifier, post.clientSecret, now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+
+        // Public client presenting Basic with an empty password: refused; bare client_id works.
+        val pub = store.registerClient("Pub", listOf(redirect), "phone:read", now, "none")
+            as RegisterOutcome.Success
+        code = codeFor(store, pub.client.clientId)
+        res = store.exchangeAuthorizationCode(
+            code, pub.client.clientId, redirect, verifier, "", now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        exchanged(store, pub.client.clientId, null, "none")
+    }
+
+    @Test fun unsupportedAuthMethodIsRejected() {
+        val store = OAuthStore()
+        for (method in listOf("private_key_jwt", "tls_client_auth", "NONE")) {
+            val out = store.registerClient("X", listOf(redirect), "phone:read", now, method)
+            assertTrue("$method", out is RegisterOutcome.Failure)
+            assertEquals("invalid_client_metadata", (out as RegisterOutcome.Failure).error)
+        }
+        assertEquals(0, store.clientCount())
+    }
+
+    @Test fun publicClientSurvivesSerializationRoundTrip() {
+        val store = OAuthStore()
+        val pub = store.registerClient("Pub", listOf(redirect), "phone:read", now, "none")
+            as RegisterOutcome.Success
+        val conf = store.registerClient("Conf", listOf(redirect), "phone:read", now, null)
+            as RegisterOutcome.Success
+        val restored = OAuthStore.deserialize(store.serialize())
+        val clients = restored.listClients().associateBy { it.name }
+        assertTrue(clients.getValue("Pub").isPublic)
+        assertNull(clients.getValue("Pub").secretHash)
+        assertFalse(clients.getValue("Conf").isPublic)
+        assertEquals(conf.client.secretHash, clients.getValue("Conf").secretHash)
+        // And the restored public client can still complete the flow without a secret.
+        val code = codeFor(restored, pub.client.clientId)
+        val pair = restored.exchangeAuthorizationCode(code, pub.client.clientId, redirect, verifier, null, now)
+        assertTrue(pair is TokenOutcome.Success)
+    }
+
+    @Test fun unknownClientFailsClosedEvenWithNullOrBlankSecret() {
+        val store = OAuthStore()
+        for (secret in listOf(null, "")) {
+            val res = store.exchangeAuthorizationCode("bogus-code", "nonexistent-client", redirect, verifier, secret, now)
+            assertTrue(res is TokenOutcome.Failure)
+            val rot = store.rotateRefreshToken("bogus-refresh", "nonexistent-client", secret, now)
+            assertTrue(rot is TokenOutcome.Failure)
+        }
+    }
+
+    /**
+     * Legacy records predate token_endpoint_auth_method persistence. Pinned derivation:
+     * secret present => client_secret_post, no secret => none. A legacy client that actually
+     * registered client_secret_basic therefore loads as client_secret_post and must re-pair
+     * (or present form-post credentials) — stated in the PR/release notes.
+     */
+    @Test fun legacyClientWithoutAuthMethodDerivesFromSecretPresence() {
+        val secretHash = TokenHash.sha256Hex("legacy-secret")
+        val legacy = """
+            {"clients":[
+              {"client_id":"legacy-conf","client_name":"LegacyConf","redirect_uris":["$redirect"],
+               "scope":"phone:read","secret_hash":"$secretHash","created_at_ms":1,"activated":true},
+              {"client_id":"legacy-pub","client_name":"LegacyPub","redirect_uris":["$redirect"],
+               "scope":"phone:read","created_at_ms":1,"activated":true}
+            ],"tokens":[],"codes":[],"consumed_codes":[]}
+        """.trimIndent()
+        val restored = OAuthStore.deserialize(legacy)
+        val clients = restored.listClients().associateBy { it.clientId }
+        assertEquals("client_secret_post", clients.getValue("legacy-conf").tokenEndpointAuthMethod)
+        assertFalse(clients.getValue("legacy-conf").isPublic)
+        assertEquals("none", clients.getValue("legacy-pub").tokenEndpointAuthMethod)
+        assertTrue(clients.getValue("legacy-pub").isPublic)
+        // The derived method is enforced: legacy-conf via Basic is refused, via form-post works.
+        var code = codeFor(restored, "legacy-conf")
+        var res = restored.exchangeAuthorizationCode(
+            code, "legacy-conf", redirect, verifier, "legacy-secret", now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        code = codeFor(restored, "legacy-conf")
+        res = restored.exchangeAuthorizationCode(
+            code, "legacy-conf", redirect, verifier, "legacy-secret", now, "client_secret_post"
+        )
+        assertTrue(res is TokenOutcome.Success)
+        // Legacy public client exchanges with bare client_id only.
+        val pubCode = codeFor(restored, "legacy-pub")
+        val pubRes = restored.exchangeAuthorizationCode(
+            pubCode, "legacy-pub", redirect, verifier, null, now, "none"
+        )
+        assertTrue(pubRes is TokenOutcome.Success)
     }
 }

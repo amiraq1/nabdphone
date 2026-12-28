@@ -1,5 +1,6 @@
 package com.amnabd.nabdphone
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -77,6 +78,7 @@ class BridgeService : Service() {
         registerReceiver(screenLockReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
 
+    @SuppressLint("ApplySharedPref")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // First statement, before any other work: Android 14-16 throw
         // ForegroundServiceDidNotStartInTimeException if startForeground() is late. This also covers
@@ -87,8 +89,9 @@ class BridgeService : Service() {
             OneTaskAllow.get(this).onPause()
             TimedControlGate.clearAndDisableIfActive(this)
             unregisterNetworkCallback()
-            PairingWindowController(PrefsWindowStore(this)).close()
-            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, true).apply()
+            // Single pause entry point: flag first (MCP stops at once), then session and
+            // pending codes cancelled under the pairing lock.
+            AndroidBridgeBackend(this).pause()
             TunnelSupervisor.stop()
             stopSelf()
             return START_NOT_STICKY

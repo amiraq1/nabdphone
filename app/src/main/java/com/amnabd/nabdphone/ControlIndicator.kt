@@ -86,7 +86,8 @@ internal class ControlIndicator(private val service: AccessibilityService) {
         val pause = Button(service).apply {
             setText(R.string.control_indicator_pause)
             setOnClickListener {
-                Prefs.prefs(service).edit().putBoolean(Prefs.KEY_PAUSE, true).commit()
+                // Single pause entry point: flag first, then session/codes cancelled.
+                AndroidBridgeBackend(service).pause()
                 remove()
             }
         }

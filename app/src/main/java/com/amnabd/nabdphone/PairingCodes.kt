@@ -86,10 +86,9 @@ class PairingCodes(
         return code.takeIf { it.length == CODE_LENGTH && it.all { c -> c in '0'..'9' } }
     }
 
+    /** Returns false when the stored code could not be removed; session state still gates its use. */
     @Synchronized
-    fun invalidate() {
-        store.clear()
-    }
+    fun invalidate(): Boolean = store.clear()
 
     /** Constant-time comparison of normalized forms; UNAVAILABLE when there is no readable code. */
     fun matches(candidate: String): Match {

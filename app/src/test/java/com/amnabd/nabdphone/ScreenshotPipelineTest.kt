@@ -22,21 +22,23 @@ class ScreenshotPipelineTest {
 
     private class Harness(queueCapacity: Int = 1) {
         val mainQueue = ConcurrentLinkedQueue<() -> Unit>()
-        val timeouts = CopyOnWriteArrayList<() -> Unit>()
+        val timeouts = CopyOnWriteArrayList<Pair<Long, () -> Unit>>()
         val resumes = AtomicInteger(0)
         val orbHidden = AtomicBoolean(false)
         val pipeline = ScreenshotPipeline(
             ScreenshotPipeline.singleThreadExecutor(queueCapacity),
             { block -> mainQueue.add(block) },
-            { _, action ->
-                timeouts.add(action)
-                ({ timeouts.remove(action); Unit })
+            { delayMs, action ->
+                val entry = delayMs to action
+                timeouts.add(entry)
+                ({ timeouts.remove(entry); Unit })
             }
         )
 
         fun request(results: MutableList<String>): ScreenshotPipeline.Request {
             val request = pipeline.newRequest(
                 timeoutMs = 20_000,
+                frameTimeoutMs = 7_500,
                 onResult = { results.add(it) },
                 resumeOrb = {
                     resumes.incrementAndGet()
@@ -59,7 +61,11 @@ class ScreenshotPipelineTest {
         fun awaitMainQueued() = awaitTrue("main queue") { mainQueue.isNotEmpty() }
 
         fun fireTimeout(index: Int) {
-            timeouts[index]()
+            timeouts[index].second()
+        }
+
+        fun fireTimeoutWithDelay(delayMs: Long, occurrence: Int = 0) {
+            timeouts.filter { it.first == delayMs }[occurrence].second()
         }
     }
 
@@ -85,7 +91,7 @@ class ScreenshotPipelineTest {
                 busyResult = "busy"
             )
             h.awaitMainQueued()
-            val timeoutAction = h.timeouts[0]
+            val timeoutAction = h.timeouts[0].second
             // Nothing is delivered until the main-thread check runs.
             assertTrue(results.isEmpty())
             assertEquals("nabd-screenshot", processThread.get())
@@ -316,8 +322,8 @@ class ScreenshotPipelineTest {
                 failureResult = "failed",
                 busyResult = "busy"
             )
-            // Second request's timeout fires while it is still queued.
-            h.fireTimeout(1)
+            // Second request's total timeout fires while it is still queued.
+            h.fireTimeoutWithDelay(20_000, occurrence = 1)
             assertEquals(listOf("timeout"), secondResults)
             assertEquals(1, secondCleanups.get())
             release.countDown()
@@ -386,7 +392,7 @@ class ScreenshotPipelineTest {
             val second = h.request(secondResults)
             assertTrue(h.orbHidden.get())
             // First capture times out while the second is still waiting for its frame.
-            h.fireTimeout(0)
+            h.fireTimeoutWithDelay(20_000, occurrence = 0)
             assertEquals(listOf("timeout"), firstResults)
             assertTrue(h.orbHidden.get())
             assertEquals(0, h.resumes.get())
@@ -401,6 +407,65 @@ class ScreenshotPipelineTest {
             h.awaitMainQueued()
             h.pumpMain()
             assertEquals(listOf("ok:second"), secondResults)
+            assertFalse(h.orbHidden.get())
+            assertEquals(1, h.resumes.get())
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+
+    @Test fun frameDelayedPastOrbSafetyWindowRefusesWithoutImage() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        val cleanups = AtomicInteger(0)
+        val processRan = AtomicBoolean(false)
+        try {
+            val request = h.request(results)
+            assertTrue(h.orbHidden.get())
+            // Frame has not arrived by the frame deadline (7.5s, ahead of the orb
+            // controller's 8s safety reveal): refuse and return the orb instead of
+            // letting the safety timeout reveal it into a still-awaited frame.
+            h.fireTimeoutWithDelay(7_500)
+            assertEquals(listOf("timeout"), results)
+            assertFalse(h.orbHidden.get())
+            assertEquals(1, h.resumes.get())
+            // A frame arriving afterwards is cleaned up, never processed or returned.
+            request.submitProcessing(
+                process = { processRan.set(true); "abc" },
+                cleanupFrame = { cleanups.incrementAndGet() },
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            assertFalse(processRan.get())
+            assertEquals(1, cleanups.get())
+            assertEquals(listOf("timeout"), results)
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun frameArrivingBeforeDeadlineIsUnaffectedByFrameTimeout() {
+        val h = Harness()
+        val results = CopyOnWriteArrayList<String>()
+        try {
+            val request = h.request(results)
+            val frameTimeout = h.timeouts.first { it.first == 7_500L }.second
+            request.submitProcessing(
+                process = { "abc" },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            // Frame already arrived: the frame deadline must not refuse the capture.
+            frameTimeout()
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("ok:abc"), results)
             assertFalse(h.orbHidden.get())
             assertEquals(1, h.resumes.get())
         } finally {

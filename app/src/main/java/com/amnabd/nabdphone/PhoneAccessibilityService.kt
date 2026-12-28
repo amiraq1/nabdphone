@@ -23,6 +23,15 @@ class PhoneAccessibilityService : AccessibilityService() {
 
         /** Matches the caller's latch in AndroidBridgeBackend.screenshotTool. */
         private const val CAPTURE_TIMEOUT_MS = 20_000L
+
+        /**
+         * A frame that has not arrived this long after the orb is hidden fails the capture
+         * (capture_timeout) and returns the orb, instead of hiding it for the full capture
+         * timeout. Must stay below the orb controller's safety timeout so that safety
+         * reveal can never land in a frame still being waited for.
+         */
+        private const val CAPTURE_FRAME_TIMEOUT_MS =
+            PulseOrbController.SCREENSHOT_SUPPRESS_TIMEOUT_MS - 500L
     }
 
     private val windowRevision = WindowRevision()
@@ -370,6 +379,7 @@ class PhoneAccessibilityService : AccessibilityService() {
         val orb = orbController
         val request = pipeline.newRequest(
             timeoutMs = CAPTURE_TIMEOUT_MS,
+            frameTimeoutMs = CAPTURE_FRAME_TIMEOUT_MS,
             onResult = onResult,
             resumeOrb = { orb?.resumeAfterScreenshot() },
             timeoutResult = refusal("capture_timeout"),

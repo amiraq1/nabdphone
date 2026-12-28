@@ -30,6 +30,10 @@ class OnceAction(private val action: () -> Unit) {
  * across requests ([Request.acquireOrb]): the orb is resumed only when the last active
  * capture finishes, so one request ending or timing out can never reveal the orb into
  * another request's frame while that request is still waiting for or processing its image.
+ * A capture whose frame has not arrived within [Request]'s frame deadline (armed when the
+ * orb is hidden, and set below the orb controller's safety timeout) is refused with the
+ * timeout result and releases its hold, so the orb's safety timeout can never reveal it
+ * into a frame that is still being waited for; a late frame is cleaned up, never returned.
  *
  * A request is created before capture starts so timeout/stop also cover waiting for the
  * takeScreenshot callback. [Request.submitProcessing] is called once a frame exists; its
@@ -53,12 +57,13 @@ class ScreenshotPipeline(
 
     fun newRequest(
         timeoutMs: Long,
+        frameTimeoutMs: Long,
         onResult: (String) -> Unit,
         resumeOrb: () -> Unit,
         timeoutResult: String,
         stoppedResult: String
     ): Request {
-        val request = Request(timeoutMs, onResult, resumeOrb, timeoutResult, stoppedResult)
+        val request = Request(timeoutMs, frameTimeoutMs, onResult, resumeOrb, timeoutResult, stoppedResult)
         if (stopped.get()) {
             request.abandon(stoppedResult)
             return request
@@ -78,6 +83,7 @@ class ScreenshotPipeline(
 
     inner class Request internal constructor(
         private val timeoutMs: Long,
+        private val frameTimeoutMs: Long,
         private val onResult: (String) -> Unit,
         private val resumeOrb: () -> Unit,
         private val timeoutResult: String,
@@ -93,6 +99,8 @@ class ScreenshotPipeline(
         @Volatile private var future: Future<*>? = null
         @Volatile private var cleanupFrame: (() -> Unit)? = null
         @Volatile private var cancelTimeout: (() -> Unit)? = null
+        @Volatile private var cancelFrameTimeout: (() -> Unit)? = null
+        private val frameArrived = AtomicBoolean(false)
 
         fun isAbandoned(): Boolean = abandoned.get()
 
@@ -113,6 +121,11 @@ class ScreenshotPipeline(
                     suppress()
                 } catch (_: Throwable) {
                     // Hiding is best effort; WindowPolicy already allows our own overlay.
+                }
+                // Armed after suppressing so the deadline is measured from the hide and
+                // stays ahead of the orb controller's safety-timeout reveal.
+                cancelFrameTimeout = scheduleTimeout(frameTimeoutMs) {
+                    if (!frameArrived.get()) abandon(timeoutResult)
                 }
             }
         }
@@ -142,6 +155,12 @@ class ScreenshotPipeline(
             busyResult: String
         ) {
             this.cleanupFrame = cleanupFrame
+            frameArrived.set(true)
+            try {
+                cancelFrameTimeout?.invoke()
+            } catch (_: Throwable) {
+                // A late frame timeout checks frameArrived and does nothing.
+            }
             synchronized(lock) {
                 if (abandoned.get() || delivered.get()) {
                     cleanupFrameOnce()
@@ -235,6 +254,7 @@ class ScreenshotPipeline(
             if (!delivered.compareAndSet(false, true)) return false
             try {
                 cancelTimeout?.invoke()
+                cancelFrameTimeout?.invoke()
             } catch (_: Throwable) {
                 // A late timeout is harmless: abandon() cannot deliver twice.
             }

@@ -4,6 +4,8 @@ import java.net.InetAddress
 import java.net.URI
 import java.util.Locale
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.SynchronousQueue
+import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
 
 /**
@@ -13,7 +15,7 @@ import java.util.concurrent.TimeUnit
  * non-public address or fails.
  *
  * Defense-in-depth only: the browser re-resolves the hostname when ACTION_VIEW opens the URL, so
- * DNS-rebinding TOCTOU remains and on-device human approval stays mandatory.
+ * DNS-rebinding TOCTOU remains. There is no per-action human approval to catch it.
  */
 object SafeUrlPolicy {
     sealed interface Result {
@@ -27,23 +29,23 @@ object SafeUrlPolicy {
     /**
      * Single bounded DNS lookup with no retry loop; fails closed (empty list) on error or timeout.
      *
-     * Threading limit: `CompletableFuture.supplyAsync` without a custom executor runs on
-     * `ForkJoinPool.commonPool()`, and `InetAddress.getAllByName` is an uninterruptible native
-     * `getaddrinfo` call, so `future.cancel(true)` does not free a hung worker thread until the OS
-     * resolver returns. Concurrent hung lookups can therefore saturate the common pool.
+     * `getaddrinfo` cannot be interrupted, so lookups run on a small dedicated pool: hung
+     * resolvers can exhaust only that pool (further lookups fail closed), never the common pool.
      */
     fun defaultResolve(host: String): List<InetAddress> = resolveWithTimeout(host)
+
+    private val dnsExecutor = ThreadPoolExecutor(0, 4, 30, TimeUnit.SECONDS, SynchronousQueue<Runnable>(), { task ->
+        Thread(task, "nabd-dns").apply { isDaemon = true }
+    })
 
     internal fun resolveWithTimeout(
         host: String,
         timeoutMs: Long = DNS_TIMEOUT_MS,
         lookup: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }
     ): List<InetAddress> {
-        val future = CompletableFuture.supplyAsync { lookup(host) }
         return try {
-            future.get(timeoutMs, TimeUnit.MILLISECONDS)
+            CompletableFuture.supplyAsync({ lookup(host) }, dnsExecutor).get(timeoutMs, TimeUnit.MILLISECONDS)
         } catch (_: Exception) {
-            future.cancel(true)
             emptyList()
         }
     }
@@ -98,13 +100,42 @@ object SafeUrlPolicy {
         return isBlockedAddress(addr)
     }
 
+    /** IPv4 carried inside NAT64 (64:ff9b::/96) or 6to4 (2002::/16), else null. */
+    private fun embeddedIpv4(b: ByteArray): InetAddress? {
+        if (b.size != 16) return null
+        val nat64Prefix = byteArrayOf(0, 0x64, 0xff.toByte(), 0x9b.toByte(), 0, 0, 0, 0, 0, 0, 0, 0)
+        return when {
+            b.copyOfRange(0, 12).contentEquals(nat64Prefix) -> InetAddress.getByAddress(b.copyOfRange(12, 16))
+            b[0].toInt() == 0x20 && b[1].toInt() == 0x02 -> InetAddress.getByAddress(b.copyOfRange(2, 6))
+            else -> null
+        }
+    }
+
     private fun isBlockedAddress(addr: InetAddress): Boolean {
         if (addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress || addr.isSiteLocalAddress || addr.isMulticastAddress) return true
         val b = addr.address
+        embeddedIpv4(b)?.let { return isBlockedAddress(it) }
+        // Reserved 240.0.0.0/4, including broadcast.
+        if (b.size == 4 && (b[0].toInt() and 0xf0) == 0xf0) return true
         // Unique local IPv6 fc00::/7, IPv4 "this network" 0.0.0.0/8, and carrier-grade NAT 100.64.0.0/10.
         if (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc) return true
         if (b.size == 4 && b[0].toInt() == 0) return true
         if (b.size == 4 && (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64) return true
+        // IANA special-purpose ranges that are not globally reachable:
+        // TEST-NET-1/2/3, benchmarking 198.18.0.0/15, documentation 2001:db8::/32,
+        // and local-use NAT64 64:ff9b:1::/48.
+        if (b.size == 4) {
+            val o = IntArray(4) { b[it].toInt() and 0xff }
+            if (o[0] == 192 && o[1] == 0 && o[2] == 2) return true
+            if (o[0] == 198 && o[1] in 18..19) return true
+            if (o[0] == 198 && o[1] == 51 && o[2] == 100) return true
+            if (o[0] == 203 && o[1] == 0 && o[2] == 113) return true
+        }
+        if (b.size == 16) {
+            val o = IntArray(16) { b[it].toInt() and 0xff }
+            if (o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8) return true
+            if (o[0] == 0 && o[1] == 0x64 && o[2] == 0xff && o[3] == 0x9b && o[4] == 0 && o[5] == 1) return true
+        }
         return false
     }
 }

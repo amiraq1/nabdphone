@@ -28,17 +28,21 @@ class ControlStopEpoch {
     companion object {
         const val REASON_CONTROL_STOPPED = "control_stopped"
 
-        /** Bumps [tracker] when a preference change pauses the bridge or disables control. */
+        /**
+         * Runs [onStop] when a preference change pauses the bridge or disables control.
+         * The action (not a bare bump) lets the caller record the stop atomically
+         * against gesture dispatch; see GestureGate.stop.
+         */
         fun applyPreferenceChange(
             key: String?,
             paused: Boolean,
             controlEnabled: Boolean,
-            tracker: ControlStopEpoch
+            onStop: () -> Unit
         ) {
             when (key) {
-                Prefs.KEY_PAUSE -> if (paused) tracker.bump()
-                Prefs.KEY_CONTROL_ENABLED -> if (!controlEnabled) tracker.bump()
-                null -> if (paused || !controlEnabled) tracker.bump()
+                Prefs.KEY_PAUSE -> if (paused) onStop()
+                Prefs.KEY_CONTROL_ENABLED -> if (!controlEnabled) onStop()
+                null -> if (paused || !controlEnabled) onStop()
             }
         }
     }

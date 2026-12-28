@@ -37,6 +37,7 @@ class HttpRouter(
 
     companion object {
         const val PORT = 8765
+        private const val MAX_BATCH = 20
         const val BASE_URL = "http://127.0.0.1:$PORT"
         const val MCP_URL = "$BASE_URL/mcp"
 
@@ -474,19 +475,23 @@ class HttpRouter(
         html.append("<title>NabdPhone — موافقة الاقتران</title></head>")
         html.append("<body style=\"font-family:sans-serif;margin:24px;color:#17251d;background:#f3ede0;\">")
         html.append("<h1>ربط عميل MCP بهذا الهاتف</h1>")
-        html.append("<p>يطلب العميل التالي الوصول للقراءة فقط من هذا الهاتف:</p>")
+        val asksControl = Scope.CONTROL in Scope.parse(check.scope)
+        html.append(
+            if (asksControl) "<p>يطلب العميل التالي القراءة من هذا الهاتف والتحكم به:</p>"
+            else "<p>يطلب العميل التالي الوصول للقراءة فقط من هذا الهاتف:</p>"
+        )
         html.append("<p><strong>").append(escapeHtml(check.client.name)).append("</strong> ")
         html.append("(").append(escapeHtml(check.client.clientId)).append(")</p>")
         html.append("<p style=\"color:#9b2226;font-weight:bold;\">").append(escapeHtml(UNVERIFIED_CLIENT_WARNING)).append("</p>")
         html.append("<p>النطاق المطلوب: <code>").append(escapeHtml(check.scope)).append("</code>")
-        html.append(" — قراءة حالة الهاتف وشجرة الشاشة ولقطات الشاشة وقائمة التطبيقات فقط. ");
-        html.append("لا تحكم عن بُعد في هذه المرحلة.</p>")
+        html.append(" — القراءة تشمل حالة الهاتف وشجرة الشاشة ولقطات الشاشة وقائمة التطبيقات. ")
+        html.append(if (asksControl) "صلاحية التحكم اختيارية وموضحة أدناه.</p>" else "لا يتضمن هذا الطلب أي تحكم بالهاتف.</p>")
         html.append("<p>إعادة التوجيه إلى: <code>").append(escapeHtml(check.redirectUri)).append("</code></p>")
         if (errorMessage != null) {
             html.append("<p style=\"color:#9b2226;font-weight:bold;\">").append(escapeHtml(errorMessage)).append("</p>")
         }
         html.append("<form method=\"post\" action=\"/oauth/authorize\">")
-        if (Scope.CONTROL in Scope.parse(check.scope)) {
+        if (asksControl) {
             html.append("<div style=\"border:2px solid #9b2226;border-radius:8px;padding:12px;margin:12px 0;\">")
             html.append("<p><strong>").append(escapeHtml(CONTROL_SCOPE_TITLE)).append("</strong></p>")
             html.append("<p>").append(escapeHtml(CONTROL_SCOPE_DETAIL)).append("</p>")
@@ -554,6 +559,8 @@ class HttpRouter(
             html,
             mapOf(
                 "X-Frame-Options" to "DENY",
+                "Cache-Control" to "no-store",
+                "Referrer-Policy" to "no-referrer",
                 "Content-Security-Policy" to
                     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" + (formActionOrigin?.let { " $it" } ?: "") + "; frame-ancestors 'none'"
             ) + headers
@@ -710,11 +717,20 @@ class HttpRouter(
             if (arr.length() == 0) {
                 return HttpResponse.json(400, JsonRpc.error(null, JsonRpc.INVALID_REQUEST, "Invalid Request"))
             }
+            if (arr.length() > MAX_BATCH) {
+                return HttpResponse.json(400, JsonRpc.error(null, JsonRpc.INVALID_REQUEST, "batch too large"))
+            }
             val responses = JSONArray()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i)
                 val outcome = if (item == null) {
                     McpProtocol.Outcome(400, JsonRpc.error(null, JsonRpc.INVALID_REQUEST, "Invalid Request"))
+                } else if (backend.validateAccessToken(token, clock()) !is AccessOutcome.Valid) {
+                    // Revoke All or expiry during a batch stops the remaining calls.
+                    McpProtocol.Outcome(
+                        401,
+                        if (item.has("id")) JsonRpc.error(item.opt("id"), -32001, "unauthorized") else null
+                    )
                 } else {
                     McpProtocol.handleObject(item, clientId, backend, scopes)
                 }

@@ -28,19 +28,19 @@ class ControlStopEpochTest {
     fun preferencePauseAndDisableBumpEpochEnableDoesNot() {
         val tracker = ControlStopEpoch()
         val start = tracker.current()
-        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_CONTROL_ENABLED, paused = false, controlEnabled = true, tracker = tracker)
-        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_PAUSE, paused = false, controlEnabled = true, tracker = tracker)
+        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_CONTROL_ENABLED, paused = false, controlEnabled = true, onStop = { tracker.bump() })
+        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_PAUSE, paused = false, controlEnabled = true, onStop = { tracker.bump() })
         assertEquals(start, tracker.current())
 
-        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_PAUSE, paused = true, controlEnabled = true, tracker = tracker)
+        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_PAUSE, paused = true, controlEnabled = true, onStop = { tracker.bump() })
         assertEquals(start + 1, tracker.current())
 
-        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_CONTROL_ENABLED, paused = false, controlEnabled = false, tracker = tracker)
+        ControlStopEpoch.applyPreferenceChange(Prefs.KEY_CONTROL_ENABLED, paused = false, controlEnabled = false, onStop = { tracker.bump() })
         assertEquals(start + 2, tracker.current())
 
-        ControlStopEpoch.applyPreferenceChange(null, paused = false, controlEnabled = true, tracker = tracker)
+        ControlStopEpoch.applyPreferenceChange(null, paused = false, controlEnabled = true, onStop = { tracker.bump() })
         assertEquals(start + 2, tracker.current())
-        ControlStopEpoch.applyPreferenceChange(null, paused = true, controlEnabled = true, tracker = tracker)
+        ControlStopEpoch.applyPreferenceChange(null, paused = true, controlEnabled = true, onStop = { tracker.bump() })
         assertEquals(start + 3, tracker.current())
     }
 

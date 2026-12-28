@@ -19,6 +19,8 @@ object PairingStore {
     private const val ALIAS = "nabdphone_pairing_key"
     private const val GCM_TAG = 128
 
+    /** Synchronized: two first-time callers must not each generate (and overwrite) the key. */
+    @Synchronized
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }

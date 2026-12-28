@@ -14,6 +14,9 @@ internal class AndroidControlDriver(
     private val orb: PulseOrbSink = PulseOrbSink.NONE
 ) : ControlDriver {
 
+    /** Stop epoch at driver creation (one driver per tool call): a stop after this refuses gestures. */
+    private val entryEpoch = service.stopEpochTracker.current()
+
     override fun snapshot(): ScreenSnapshot? {
         val revBefore = service.currentRevision()
         val root = service.rootNode() ?: return null
@@ -91,7 +94,7 @@ internal class AndroidControlDriver(
         notifyTap(xPx, yPx)
         val path = Path().apply { moveTo(xPx.toFloat(), yPx.toFloat()) }
         val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 50)).build()
-        return if (service.dispatch(g)) null else "gesture_failed"
+        return if (service.dispatch(g, entryEpoch)) null else "gesture_failed"
     }
 
     override fun setText(node: UiNode, text: String): String? {
@@ -126,7 +129,7 @@ internal class AndroidControlDriver(
             ScrollDirection.LEFT -> { path.moveTo(w * 0.3f, h / 2); path.lineTo(w * 0.7f, h / 2) }
         }
         val g = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 300)).build()
-        return if (service.dispatch(g)) null else "gesture_failed"
+        return if (service.dispatch(g, entryEpoch)) null else "gesture_failed"
     }
 
     override fun globalAction(action: String): String? {

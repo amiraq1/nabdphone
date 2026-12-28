@@ -8,3 +8,7 @@ local.properties
 app/src/main/jniLibs/
 .kotlin/
 /*.log
+
+# Signing keys must never be committed
+*.jks
+*.keystore

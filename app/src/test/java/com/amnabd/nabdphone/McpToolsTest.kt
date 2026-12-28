@@ -12,7 +12,7 @@ class McpToolsTest {
     private class Backend(var screenshot: ToolOutcome) : BridgeBackend, OAuthPort by OAuthStore() {
         val calls = mutableListOf<String>()
         val logs = mutableListOf<Triple<String, String, String>>()
-        override fun checkPairingCode(code: String, nowMs: Long): PairingCheck = PairingCheck.Invalid
+        override fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck = PairingCheck.Invalid
         override fun isPairingWindowOpen(nowMs: Long) = false
         override fun isPaused() = false
         override fun callTool(name: String, arguments: JSONObject?): ToolOutcome {

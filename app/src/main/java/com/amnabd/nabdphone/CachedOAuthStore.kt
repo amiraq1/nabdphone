@@ -102,10 +102,13 @@ class CachedOAuthStore(
         return result
     }
 
-    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome =
+    override fun registerClient(
+        name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
+        tokenEndpointAuthMethod: String?
+    ): RegisterOutcome =
         synchronized(lock) {
             if (checkLockdownLocked()) return@synchronized RegisterOutcome.Failure("temporarily_unavailable", "storage lockdown")
-            mutate { it.registerClient(name, redirectUris, scope, nowMs) }
+            mutate { it.registerClient(name, redirectUris, scope, nowMs, tokenEndpointAuthMethod) }
         }
 
     override fun createAuthorizationCode(
@@ -148,6 +151,13 @@ class CachedOAuthStore(
             val durable = persist(s, keepCacheOnFail = revoked)
             revoked && durable
         }
+
+    override fun invalidatePendingAuthorizationCodes() {
+        synchronized(lock) {
+            if (checkLockdownLocked()) return
+            mutate(keepCacheOnFail = true) { it.invalidatePendingAuthorizationCodes() }
+        }
+    }
 
     override fun revokeAll() {
         synchronized(lock) {

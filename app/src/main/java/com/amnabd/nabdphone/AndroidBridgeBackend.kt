@@ -27,14 +27,30 @@ import java.util.concurrent.TimeUnit
 class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private val appCtx: Context = ctx.applicationContext
     private val oauth = PersistentOAuthStore(appCtx)
-    private val pairingLock = Any()
     private val window = PairingWindowController(PrefsWindowStore(appCtx))
     private val pairingCodes = AndroidPairingCodes.get(appCtx)
 
+    /**
+     * All pairing-state transitions (claim, exchange+completion, open/close, pause, revoke)
+     * serialize on the process-wide [pairingLock]: MainActivity builds its own backend to
+     * open/close the window while the server thread verifies codes and exchanges tokens,
+     * so an instance lock would not serialize them against each other.
+     */
+    private val gate = PairingGate(
+        store = PrefsPairingStateStore(appCtx),
+        invalidatePendingCodes = { oauth.invalidatePendingAuthorizationCodes() },
+        closeWindow = { window.close() },
+        burnCode = { pairingCodes.invalidate() },
+        lock = pairingLock
+    )
+
     // ---- OAuthPort delegation ----
 
-    override fun registerClient(name: String?, redirectUris: List<String>, scope: String?, nowMs: Long): RegisterOutcome =
-        oauth.registerClient(name, redirectUris, scope, nowMs)
+    override fun registerClient(
+        name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
+        tokenEndpointAuthMethod: String?
+    ): RegisterOutcome =
+        oauth.registerClient(name, redirectUris, scope, nowMs, tokenEndpointAuthMethod)
 
     override fun createAuthorizationCode(
         clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
@@ -44,6 +60,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
         clientSecret: String?, nowMs: Long
     ): TokenOutcome = oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+
+    /** Exchange + pairing completion in one critical section (see PairingGate). */
+    override fun exchangeAuthorizationCodeAndCompletePairing(
+        code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
+        clientSecret: String?, nowMs: Long
+    ): TokenOutcome = gate.exchangeAndComplete {
+        oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+    }
 
     override fun rotateRefreshToken(
         refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
@@ -63,9 +87,10 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     /** Revoke All also invalidates the pairing code, so a leaked code cannot register a new client afterwards. */
     override fun revokeAll() {
-        oauth.revokeAll()
-        synchronized(pairingLock) { clearPairing() }
-        window.close()
+        synchronized(pairingLock) {
+            oauth.revokeAll()
+            gate.cancelSession(invalidatePending = false, burn = true)
+        }
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
         TimedControlGate.forceDisable(appCtx)
@@ -79,7 +104,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     // ---- pairing gate ----
 
-    override fun checkPairingCode(code: String, nowMs: Long): PairingCheck {
+    override fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck {
         synchronized(pairingLock) {
             val prefs = Prefs.prefs(appCtx)
             val limiter = PairingRateLimiter().apply {
@@ -92,27 +117,44 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                 return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
             }
             // One code source (PairingCodes, shared with the UI). Digit scripts and invisible direction
-            // marks are normalized; the 10-minute life and single use are enforced by PairingSession.
+            // marks are normalized; the 10-minute life is enforced by PairingSession. Single use is
+            // enforced at token issuance, not here: burning the code on consent alone stranded
+            // clients whose token exchange then failed — their retry hit pairing_closed and every
+            // attempt created yet another registered client. No live session state (never opened,
+            // completed, paused, or legacy pre-UUID state) means no code is acceptable.
+            val state = gate.currentState() ?: return PairingCheck.Expired
             val expected = pairingCodes.current()
             if (expected == null) {
                 // A stored but unreadable code is not a wrong guess; no stored code means used/expired/revoked.
                 return if (prefs.contains(Prefs.KEY_PAIRING_WRAPPED)) PairingCheck.Unavailable else PairingCheck.Expired
             }
-            val session = PairingSession(expected, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L))
+            val session = PairingSession(expected, state.issuedAtMs)
             return when (session.check(PairingDigits.normalize(code), nowMs)) {
                 PairingSession.Result.OK -> {
-                    // Single use: burn the code before anything else can happen.
-                    clearPairing()
-                    window.close() // one pairing per window
-                    limiter.recordSuccess()
-                    persistLimiter(limiter)
-                    PairingCheck.Ok
+                    // Atomic claim, persisted before approval is granted: the first client to
+                    // present the correct code owns this session; the same client may retry a
+                    // failed exchange, any other client conflicts, and a failed commit refuses
+                    // the approval outright (StorageFailed) instead of issuing a code whose
+                    // claim process death could forget.
+                    val result = gate.claim(clientId)
+                    if (result == PairingCheck.Ok) {
+                        limiter.recordSuccess()
+                        persistLimiter(limiter)
+                    }
+                    result
                 }
                 PairingSession.Result.EXPIRED, PairingSession.Result.NONE -> PairingCheck.Expired
                 PairingSession.Result.INVALID -> {
                     val nowLocked = limiter.recordFailure(nowMs)
-                    persistLimiter(limiter)
-                    if (nowLocked) PairingCheck.Locked(limiter.remainingLockoutMs(nowMs)) else PairingCheck.Invalid
+                    // Fail closed if the failure cannot be persisted: an unrecorded guess must
+                    // not become a free guess after a process kill.
+                    if (!persistLimiter(limiter)) {
+                        PairingCheck.Locked(5 * 60 * 1000L)
+                    } else if (nowLocked) {
+                        PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
+                    } else {
+                        PairingCheck.Invalid
+                    }
                 }
             }
         }
@@ -121,33 +163,39 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun isPairingWindowOpen(nowMs: Long): Boolean = window.isOpen(nowMs, isPaused())
 
     /**
-     * Opens the 10-minute pairing window with a freshly rotated code (through the shared PairingCodes,
-     * so the UI and the verifier see the same value). Returns the code, or null if it could not be stored.
+     * Opens the 10-minute pairing window with a freshly rotated code (through the shared
+     * PairingCodes, so the UI and the verifier see the same value). Opening a new window
+     * cancels the previous pairing attempt: pending authorization codes are invalidated and
+     * the old claim dies. Returns the code, or null if any part could not be persisted —
+     * a code whose session/window state is not durable is never presented as valid.
      */
-    @SuppressLint("ApplySharedPref") // commit(): the issue time must be durable before the UI shows the code
     fun openPairingWindow(nowMs: Long): String? {
         synchronized(pairingLock) {
             val code = pairingCodes.rotate() ?: return null
-            Prefs.prefs(appCtx).edit().putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs).commit()
-            window.open(nowMs)
+            if (!gate.openSession(nowMs)) return null // gate already failed closed
+            if (window.open(nowMs) == 0L) {
+                gate.cancelSession(invalidatePending = false, burn = true)
+                return null
+            }
             return code
         }
     }
 
-    fun closePairingWindow() = window.close()
-
-    /** Deletes the active code. commit() so a process kill cannot resurrect a burned code. */
-    @SuppressLint("ApplySharedPref")
-    private fun clearPairing() {
-        pairingCodes.invalidate()
-        Prefs.prefs(appCtx).edit().remove(Prefs.KEY_PAIRING_ISSUED_AT).commit()
+    fun closePairingWindow() {
+        gate.cancelSession(invalidatePending = true, burn = false)
     }
-    private fun persistLimiter(limiter: PairingRateLimiter) {
+
+    /** Pause closes every way in, including codes approved but not yet exchanged. */
+    fun pausePairing() {
+        gate.cancelSession(invalidatePending = true, burn = false)
+    }
+
+    @SuppressLint("ApplySharedPref") // commit(): guess counts must survive a process kill
+    private fun persistLimiter(limiter: PairingRateLimiter): Boolean =
         Prefs.prefs(appCtx).edit()
             .putInt(Prefs.KEY_PAIRING_FAILURES, limiter.failuresSnapshot())
             .putLong(Prefs.KEY_PAIRING_LOCKOUT_UNTIL, limiter.lockoutUntilSnapshot())
-            .apply()
-    }
+            .commit()
     // ---- tools ----
 
     override fun isPaused(): Boolean = Prefs.pauseOn(appCtx)
@@ -340,6 +388,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     internal companion object {
+        /** Process-wide: every backend instance (server, UI, pause) serializes pairing state on this. */
+        internal val pairingLock = Any()
+
         internal fun notificationReadRefusal(
             paused: Boolean,
             screenLocked: Boolean,

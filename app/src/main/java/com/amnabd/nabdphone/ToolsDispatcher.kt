@@ -46,7 +46,8 @@ object ToolsDispatcher {
         "control_stopped" -> ErrorMeta(false, "ask_user_to_enable_control")
         "accessibility_unavailable" -> ErrorMeta(false, "ask_user_to_enable_accessibility")
         "notification_access_disabled" -> ErrorMeta(false, "ask_user_to_enable_notification_access")
-        "system_ui_active", "ime_visible", "overlay_present", "multi_window" -> ErrorMeta(true, "ask_user_to_clear_foreground_overlay")
+        "overlay_present" -> ErrorMeta(true, "ask_user_to_disable_floating_indicator")
+        "system_ui_active", "ime_visible", "multi_window" -> ErrorMeta(true, "ask_user_to_clear_foreground_overlay")
         else -> ErrorMeta(false, "none")
     }
 
@@ -61,6 +62,14 @@ object ToolsDispatcher {
             .put("user_action", meta.userAction)
         if (!detail.isNullOrBlank()) obj.put("detail", detail)
         if (actionDispatched) obj.put("action_dispatched", true)
+        if (reason == "overlay_present") {
+            obj.put("user_action_required", true)
+                .put(
+                    "message",
+                    "توجد نافذة عائمة فوق الشاشة تمنع اللقطة. اطلب من المستخدم تعطيل المؤشر/الكرة العائمة " +
+                        "من إعدادات NabdPhone (وإغلاق أي نافذة عائمة أخرى) ثم إعادة المحاولة."
+                )
+        }
         if (reason == "sensitive_app_blocked") {
             obj.put("app_protected", true)
                 .put("user_action_required", true)

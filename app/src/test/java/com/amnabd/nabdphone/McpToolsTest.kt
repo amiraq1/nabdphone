@@ -157,4 +157,20 @@ class McpToolsTest {
         assertTrue(out.json.toString().length < 1_000)
         assertEquals(64, b.logs.single().first.length)
     }
+
+    @Test fun initializeReportsBuildVersionAndNoTouchStop() {
+        val body = JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", "initialize")
+            .put("params", JSONObject().put("protocolVersion", "2025-06-18")).toString()
+        val out = McpProtocol.handleText(body, "client-1", Backend(ToolOutcome(false, "{}", "ok")), read)
+        val result = out.json!!.getJSONObject("result")
+        assertEquals(BuildConfig.VERSION_NAME, result.getJSONObject("serverInfo").getString("version"))
+        assertFalse(result.getString("instructions").contains("real user touch"))
+    }
+
+    @Test fun overlayRefusalTellsUserToDisableFloatingIndicator() {
+        val refusal = JSONObject(ToolsDispatcher.refusalText("overlay_present"))
+        assertTrue(refusal.getBoolean("retryable"))
+        assertEquals("ask_user_to_disable_floating_indicator", refusal.getString("user_action"))
+        assertTrue(refusal.getString("message").contains("الكرة العائمة"))
+    }
 }

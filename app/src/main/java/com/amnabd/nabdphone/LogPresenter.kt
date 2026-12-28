@@ -16,6 +16,7 @@ object LogPresenter {
         STATUS, GET_TREE, SCREENSHOT, LIST_APPS, LIST_COMMANDS, GET_NOTIFICATIONS,
         CLICK, TYPE, SCROLL, GLOBAL_ACTION, OPEN_APP, OPEN_URL, WAIT, RUN_COMMAND, REPLY_NOTIFICATION,
         PREVIEW_COMMAND,
+        OAUTH_REGISTER, OAUTH_AUTHORIZE, OAUTH_TOKEN,
         UNKNOWN
     }
 
@@ -68,6 +69,9 @@ object LogPresenter {
         "phone_run_command" -> Tool.RUN_COMMAND
         "phone_reply_notification" -> Tool.REPLY_NOTIFICATION
         "phone_preview_command" -> Tool.PREVIEW_COMMAND
+        "oauth_register" -> Tool.OAUTH_REGISTER
+        "oauth_authorize" -> Tool.OAUTH_AUTHORIZE
+        "oauth_token" -> Tool.OAUTH_TOKEN
         else -> Tool.UNKNOWN
     }
 

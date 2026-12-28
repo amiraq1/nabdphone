@@ -16,7 +16,7 @@ class OAuthScopeConsentTest {
 
     private class Backend(val store: OAuthStore = OAuthStore()) : BridgeBackend, OAuthPort by store {
         val executed = mutableListOf<String>()
-        override fun checkPairingCode(code: String, nowMs: Long): PairingCheck = PairingCheck.Ok
+        override fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck = PairingCheck.Ok
         override fun isPairingWindowOpen(nowMs: Long) = true
         override fun isPaused() = false
         override fun callTool(name: String, arguments: JSONObject?): ToolOutcome { executed.add(name); return ToolOutcome(false, "{}", "ok") }
@@ -39,7 +39,7 @@ class OAuthScopeConsentTest {
     private fun text(r: HttpResponse) = String(r.body, Charsets.UTF_8)
 
     private fun register(scope: String): Pair<String, String> {
-        val body = JSONObject().put("client_name", "c").put("redirect_uris", JSONArray().put(redirect)).put("scope", scope).toString()
+        val body = JSONObject().put("client_name", "c").put("redirect_uris", JSONArray().put(redirect)).put("scope", scope).put("token_endpoint_auth_method", "client_secret_post").toString()
         val r = router.handle(req("POST", "/oauth/register", body))
         assertEquals(text(r), 201, r.status)
         val o = JSONObject(text(r))

@@ -78,7 +78,7 @@ class HttpParserTest {
     }
 
     private class FakeOAuthBackend : BridgeBackend, OAuthPort by OAuthStore() {
-        override fun checkPairingCode(code: String, nowMs: Long) = PairingCheck.Invalid
+        override fun checkPairingCode(code: String, clientId: String, nowMs: Long) = PairingCheck.Invalid
         override fun isPairingWindowOpen(nowMs: Long) = false
         override fun isPaused() = false
         override fun callTool(name: String, arguments: org.json.JSONObject?) = ToolOutcome(true, "{}", "x")

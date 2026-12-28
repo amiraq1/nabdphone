@@ -23,15 +23,16 @@
         android:importantForAccessibility="no"
         android:orientation="vertical">
 
+        <!-- Client name is the primary label: a bare UUID tells the user nothing about
+             which agent a row is, or whether its pairing ever completed. -->
         <TextView
-            android:id="@+id/clientIdText"
+            android:id="@+id/clientNameText"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:ellipsize="middle"
-            android:layoutDirection="ltr"
+            android:ellipsize="end"
             android:maxLines="1"
+            android:textAlignment="viewStart"
             android:textColor="@color/ink"
-            android:textDirection="ltr"
             android:textSize="14sp"
             android:textStyle="bold" />
 
@@ -42,5 +43,17 @@
             android:layout_marginTop="2dp"
             android:textColor="@color/muted"
             android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/clientIdText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="1dp"
+            android:ellipsize="middle"
+            android:layoutDirection="ltr"
+            android:maxLines="1"
+            android:textColor="@color/muted"
+            android:textDirection="ltr"
+            android:textSize="11sp" />
     </LinearLayout>
 </LinearLayout>

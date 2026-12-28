@@ -526,7 +526,7 @@ internal class PulseOrbController(
         try {
             val prefs = Prefs.prefs(service)
             if (prefs.getBoolean(Prefs.KEY_PAUSE, false)) {
-                prefs.edit().putBoolean(Prefs.KEY_PAUSE, false).apply()
+                AndroidBridgeBackend(service).resume()
                 ContextCompat.startForegroundService(service, Intent(service, BridgeService::class.java))
             } else {
                 val pauseIntent = Intent(service, BridgeService::class.java).setAction(BridgeService.ACTION_PAUSE)
@@ -764,6 +764,9 @@ internal class PulseOrbController(
             LogPresenter.Tool.RUN_COMMAND -> service.getString(R.string.log_tool_run_command)
             LogPresenter.Tool.PREVIEW_COMMAND -> service.getString(R.string.log_tool_preview_command)
             LogPresenter.Tool.REPLY_NOTIFICATION -> service.getString(R.string.log_tool_reply_notification)
+            LogPresenter.Tool.OAUTH_REGISTER -> service.getString(R.string.log_tool_oauth_register)
+            LogPresenter.Tool.OAUTH_AUTHORIZE -> service.getString(R.string.log_tool_oauth_authorize)
+            LogPresenter.Tool.OAUTH_TOKEN -> service.getString(R.string.log_tool_oauth_token)
             LogPresenter.Tool.UNKNOWN -> service.getString(R.string.log_tool_unknown)
         }
     }

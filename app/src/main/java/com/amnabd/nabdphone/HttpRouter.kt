@@ -26,6 +26,12 @@ class HttpRouter(
 ) {
     private val registerLimiter = SlidingWindowLimiter(registerLimitPerMinute, 60_000L)
 
+    /** Last pairing_closed log timestamp; atomic & initialized to MIN_VALUE so clock=0 still logs. */
+    private val lastPairingClosedLogMs = java.util.concurrent.atomic.AtomicLong(Long.MIN_VALUE)
+
+    /** Failures are caller-triggered without authentication; cap them so they cannot bury real history. */
+    private val oauthErrorLogLimiter = SlidingWindowLimiter(10, 60_000L)
+
     /** What the request is allowed to assume about where it came from. */
     private class Ctx(val base: String, val external: Boolean, val origins: List<String>)
 
@@ -176,6 +182,7 @@ class HttpRouter(
         }
         // Registration and the consent page exist only while the user has opened the pairing window.
         if ((req.path == "/oauth/register" || req.path == "/oauth/authorize") && !backend.isPairingWindowOpen(clock())) {
+            logPairingClosed(req.path)
             return HttpResponse.json(
                 403,
                 JSONObject().put("error", "pairing_closed")
@@ -231,11 +238,12 @@ class HttpRouter(
             .put("code_challenge_methods_supported", jsonArray(listOf("S256")))
             .put(
                 "token_endpoint_auth_methods_supported",
-                jsonArray(listOf("client_secret_basic", "client_secret_post"))
+                // "none" = public client with mandatory PKCE; many MCP clients implement only that.
+                jsonArray(OAuthStore.SUPPORTED_AUTH_METHODS)
             )
             .put(
                 "revocation_endpoint_auth_methods_supported",
-                jsonArray(listOf("client_secret_basic", "client_secret_post"))
+                jsonArray(OAuthStore.SUPPORTED_AUTH_METHODS)
             )
         return HttpResponse.json(200, body, mapOf("Cache-Control" to "no-store"))
     }
@@ -251,6 +259,7 @@ class HttpRouter(
 
     private fun register(req: HttpRequest): HttpResponse {
         if (!registerLimiter.tryAcquire(clock())) {
+            logOAuth("oauth_register", "", "error:temporarily_unavailable")
             return HttpResponse.json(
                 429,
                 JSONObject().put("error", "temporarily_unavailable").put("error_description", "too many registrations"),
@@ -260,33 +269,54 @@ class HttpRouter(
         val json = try {
             JSONObject(req.bodyText())
         } catch (e: Exception) {
+            logOAuth("oauth_register", "", "error:invalid_client_metadata")
             return oauthError(400, "invalid_client_metadata", "request body must be a JSON object")
         }
-        val redirectArr = json.optJSONArray("redirect_uris")
-            ?: return oauthError(400, "invalid_redirect_uri", "redirect_uris is required")
         // Bounds are checked before anything is copied, so an oversized request cannot allocate or loop much.
         val name = ClientMetadataLimits.cleanName(json.optString("client_name", "")).ifBlank { "MCP client" }
+        // Android org.json turns explicit JSON null into literal "null"; normalize safely.
+        val safeName = if (json.isNull("client_name")) "MCP client" else name
+        val redirectArr = json.optJSONArray("redirect_uris")
+        if (redirectArr == null) {
+            logOAuth("oauth_register", safeName, "error:invalid_redirect_uri")
+            return oauthError(400, "invalid_redirect_uri", "redirect_uris is required")
+        }
         ClientMetadataLimits.violation(name, redirectArr.length())?.let {
+            logOAuth("oauth_register", safeName, "error:invalid_client_metadata")
             return oauthError(400, "invalid_client_metadata", it)
         }
         val redirectUris = mutableListOf<String>()
         for (i in 0 until redirectArr.length()) redirectUris.add(redirectArr.optString(i))
         val scope = json.optString("scope", "").ifBlank { null }
+        val safeScope = if (json.isNull("scope")) null else scope
+        // Honor the method the client asked for ("none" = public client + PKCE). Issuing a secret
+        // to a client that will never present it broke pairing after consent, invisibly.
+        val authMethod = if (json.isNull("token_endpoint_auth_method")) null
+        else json.optString("token_endpoint_auth_method", "").ifBlank { null }
 
-        return when (val outcome = backend.registerClient(name, redirectUris, scope, clock())) {
+        return when (val outcome = backend.registerClient(safeName, redirectUris, safeScope, clock(), authMethod)) {
             is RegisterOutcome.Success -> {
+                logOAuth("oauth_register", outcome.client.name, "ok:${outcome.tokenEndpointAuthMethod}")
                 val body = JSONObject()
                     .put("client_id", outcome.client.clientId)
-                    .put("client_secret", outcome.clientSecret)
+                    .put("client_id_issued_at", outcome.client.createdAtMs / 1000L)
                     .put("client_name", outcome.client.name)
                     .put("redirect_uris", jsonArray(outcome.client.redirectUris))
                     .put("grant_types", jsonArray(listOf("authorization_code", "refresh_token")))
                     .put("response_types", jsonArray(listOf("code")))
                     .put("scope", outcome.client.scope)
-                    .put("token_endpoint_auth_method", "client_secret_post")
+                    .put("token_endpoint_auth_method", outcome.tokenEndpointAuthMethod)
+                // RFC 7591 §3.2.1: omit client_secret for public clients; include client_secret_expires_at=0 when issued.
+                outcome.clientSecret?.let {
+                    body.put("client_secret", it)
+                    body.put("client_secret_expires_at", 0)
+                }
                 HttpResponse.json(201, body, mapOf("Cache-Control" to "no-store"))
             }
-            is RegisterOutcome.Failure -> oauthError(400, outcome.error, outcome.description)
+            is RegisterOutcome.Failure -> {
+                logOAuth("oauth_register", name, "error:${outcome.error}")
+                oauthError(400, outcome.error, outcome.description)
+            }
         }
     }
 
@@ -357,18 +387,55 @@ class HttpRouter(
 
     private fun authorizePost(form: Map<String, String>): HttpResponse {
         val check = validateAuthorize(form)
-        if (check is AuthorizeCheck.PageError) return htmlError(check.status, check.description)
-        if (check is AuthorizeCheck.RedirectError) return redirectError(check)
+        if (check is AuthorizeCheck.PageError) {
+            logOAuth("oauth_authorize", shortClientId(form["client_id"]), "error:invalid_request")
+            return htmlError(check.status, check.description)
+        }
+        if (check is AuthorizeCheck.RedirectError) {
+            logOAuth("oauth_authorize", shortClientId(form["client_id"]), "error:${check.error}")
+            return redirectError(check)
+        }
         val ok = check as AuthorizeCheck.Ok
 
         if (form["action"] == "deny") {
+            logOAuth("oauth_authorize", ok.client.name, "error:access_denied")
             return redirectError(
                 AuthorizeCheck.RedirectError(ok.redirectUri, "access_denied", "user denied the request", ok.state)
             )
         }
 
-        return when (val pairing = backend.checkPairingCode(form["pairing_code"].orEmpty(), clock())) {
+        // phone:control is granted only when it was requested AND the person ticked the separate box.
+        val wantsControl = Scope.CONTROL in Scope.parse(ok.scope) && form["grant_control"] == "1"
+        val granted = Scope.parse(ok.scope).filter { it != Scope.CONTROL || wantsControl }.joinToString(" ")
+        // Pairing check + claim + code creation are ONE atomic backend step, bound to the live
+        // pairing session: «رمز جديد» / Pause / Revoke All cannot slip between check and creation.
+        val approval = backend.approvePairingAndCreateCode(
+            form["pairing_code"].orEmpty(), ok.client.clientId, ok.redirectUri, granted, ok.codeChallenge, clock()
+        )
+        if (approval is PairingApproval.Created) {
+            return when (val created = approval.outcome) {
+                is CreateCodeOutcome.Success -> {
+                    // Consent approved and a code issued. The pairing code/window stay alive
+                    // until the token exchange succeeds (exchange + completion are atomic in
+                    // the backend), so a client that fails there can retry instead of
+                    // hitting pairing_closed.
+                    logOAuth("oauth_authorize", ok.client.name, "ok")
+                    val params = LinkedHashMap<String, String?>()
+                    params["code"] = created.code
+                    params["state"] = ok.state
+                    redirectResponse(ok.redirectUri, params)
+                }
+                is CreateCodeOutcome.Failure -> {
+                    logOAuth("oauth_authorize", ok.client.name, "error:${created.error}")
+                    redirectError(
+                        AuthorizeCheck.RedirectError(ok.redirectUri, created.error, created.description, ok.state)
+                    )
+                }
+            }
+        }
+        return when (val pairing = (approval as PairingApproval.Refused).check) {
             is PairingCheck.Locked -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_locked")
                 val retrySeconds = ((pairing.retryAfterMs + 999) / 1000).coerceAtLeast(1)
                 htmlPage(
                     429,
@@ -376,27 +443,27 @@ class HttpRouter(
                     mapOf("Retry-After" to retrySeconds.toString())
                 )
             }
-            is PairingCheck.Unavailable -> consentResponse(403, ok, "لا يوجد رمز اقتران صالح أو تعذّرت قراءته. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.")
-            is PairingCheck.Expired -> consentResponse(403, ok, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.")
-            is PairingCheck.Invalid -> consentResponse(403, ok, "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
-            is PairingCheck.Ok -> {
-                // phone:control is granted only when it was requested AND the person ticked the separate box.
-                val wantsControl = Scope.CONTROL in Scope.parse(ok.scope) && form["grant_control"] == "1"
-                val granted = Scope.parse(ok.scope).filter { it != Scope.CONTROL || wantsControl }.joinToString(" ")
-                when (val created = backend.createAuthorizationCode(
-                    ok.client.clientId, ok.redirectUri, granted, ok.codeChallenge, clock()
-                )) {
-                    is CreateCodeOutcome.Success -> {
-                        val params = LinkedHashMap<String, String?>()
-                        params["code"] = created.code
-                        params["state"] = ok.state
-                        redirectResponse(ok.redirectUri, params)
-                    }
-                    is CreateCodeOutcome.Failure -> redirectError(
-                        AuthorizeCheck.RedirectError(ok.redirectUri, created.error, created.description, ok.state)
-                    )
-                }
+            is PairingCheck.Unavailable -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_unavailable")
+                consentResponse(403, ok, "لا يوجد رمز اقتران صالح أو تعذّرت قراءته. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.")
             }
+            is PairingCheck.Expired -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_expired")
+                consentResponse(403, ok, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.")
+            }
+            is PairingCheck.Conflict -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_conflict")
+                consentResponse(403, ok, "هذا الرمز محجوز لعميل آخر بدأ الاقتران. أكمل الربط من العميل الأول، أو ولّد رمزاً جديداً من التطبيق.")
+            }
+            is PairingCheck.StorageFailed -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_storage_failed")
+                consentResponse(503, ok, "تعذّر حفظ حالة الاقتران على الهاتف، فلم يُرسَل أي شيء. أعد المحاولة، أو ولّد رمزاً جديداً من التطبيق.")
+            }
+            is PairingCheck.Invalid -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_invalid")
+                consentResponse(403, ok, "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
+            }
+            is PairingCheck.Ok -> error("unreachable: Ok approval returns Created")
         }
     }
 
@@ -496,19 +563,28 @@ class HttpRouter(
 
     private fun token(req: HttpRequest): HttpResponse {
         val form = HttpCore.parseForm(req.bodyText())
-        val (clientId, clientSecret) = clientAuth(req, form)
+        val (clientId, clientSecret, clientAuthMethod) = clientAuth(req, form)
         val noStore = mapOf("Cache-Control" to "no-store", "Pragma" to "no-cache")
 
         return when (form["grant_type"].orEmpty()) {
             "authorization_code" -> {
-                val outcome = backend.exchangeAuthorizationCode(
+                // Exchange and pairing completion are one atomic backend step: a second
+                // concurrent exchange cannot slip in before pending codes are invalidated.
+                val outcome = backend.exchangeAuthorizationCodeAndCompletePairing(
                     code = form["code"].orEmpty(),
                     clientId = clientId,
                     redirectUri = form["redirect_uri"],
                     codeVerifier = form["code_verifier"],
                     clientSecret = clientSecret,
-                    nowMs = clock()
+                    nowMs = clock(),
+                    clientAuthMethod = clientAuthMethod
                 )
+                when (outcome) {
+                    is TokenOutcome.Success ->
+                        logOAuth("oauth_token", clientLabel(outcome.clientId), "ok:authorization_code")
+                    is TokenOutcome.Failure ->
+                        logOAuth("oauth_token", clientLabel(clientId), "error:${outcome.error}")
+                }
                 tokenResponse(outcome, noStore)
             }
             "refresh_token" -> {
@@ -516,12 +592,25 @@ class HttpRouter(
                     refreshToken = form["refresh_token"].orEmpty(),
                     clientId = clientId,
                     clientSecret = clientSecret,
-                    nowMs = clock()
+                    nowMs = clock(),
+                    clientAuthMethod = clientAuthMethod
                 )
+                when (outcome) {
+                    is TokenOutcome.Success ->
+                        logOAuth("oauth_token", clientLabel(outcome.clientId), "ok:refresh_token")
+                    is TokenOutcome.Failure ->
+                        logOAuth("oauth_token", clientLabel(clientId), "error:${outcome.error}")
+                }
                 tokenResponse(outcome, noStore)
             }
-            "" -> oauthError(400, "invalid_request", "grant_type is required", noStore)
-            else -> oauthError(400, "unsupported_grant_type", "unsupported grant_type", noStore)
+            "" -> {
+                logOAuth("oauth_token", clientLabel(clientId), "error:invalid_request")
+                oauthError(400, "invalid_request", "grant_type is required", noStore)
+            }
+            else -> {
+                logOAuth("oauth_token", clientLabel(clientId), "error:unsupported_grant_type")
+                oauthError(400, "unsupported_grant_type", "unsupported grant_type", noStore)
+            }
         }
     }
 
@@ -545,14 +634,19 @@ class HttpRouter(
 
     private fun revoke(req: HttpRequest): HttpResponse {
         val form = HttpCore.parseForm(req.bodyText())
-        val (clientId, clientSecret) = clientAuth(req, form)
-        backend.revokeToken(form["token"].orEmpty(), clientId, clientSecret)
+        val (clientId, clientSecret, clientAuthMethod) = clientAuth(req, form)
+        backend.revokeToken(form["token"].orEmpty(), clientId, clientSecret, clientAuthMethod)
         // RFC 7009: 200 even for unknown tokens.
         return HttpResponse.empty(200, mapOf("Cache-Control" to "no-store", "Pragma" to "no-cache"))
     }
 
-    /** HTTP Basic client auth if present, else form client_id/client_secret. */
-    private fun clientAuth(req: HttpRequest, form: Map<String, String>): Pair<String?, String?> {
+    /**
+     * How the client actually authenticated, as (clientId, secret, method): HTTP Basic header
+     * is "client_secret_basic" even with an empty password, a form secret is
+     * "client_secret_post", and a bare client_id is "none". The store enforces that this
+     * equals the method the client registered with.
+     */
+    private fun clientAuth(req: HttpRequest, form: Map<String, String>): Triple<String?, String?, String> {
         val header = req.header("Authorization").orEmpty()
         if (header.startsWith("Basic ", ignoreCase = true)) {
             val encoded = header.substring(6).trim()
@@ -562,14 +656,22 @@ class HttpRouter(
                 val decoded = String(Base64.getDecoder().decode(padded), Charsets.UTF_8)
                 val idx = decoded.indexOf(':')
                 if (idx >= 0) {
-                    return HttpCore.decodeParameter(decoded.substring(0, idx)) to
-                        HttpCore.decodeParameter(decoded.substring(idx + 1))
+                    return Triple(
+                        HttpCore.decodeParameter(decoded.substring(0, idx)),
+                        HttpCore.decodeParameter(decoded.substring(idx + 1)),
+                        "client_secret_basic"
+                    )
                 }
             } catch (e: Exception) {
-                return null to null
+                return Triple(null, null, "client_secret_basic")
             }
+            return Triple(null, null, "client_secret_basic")
         }
-        return form["client_id"] to form["client_secret"]
+        val secret = form["client_secret"]
+        return Triple(
+            form["client_id"], secret,
+            if (secret.isNullOrBlank()) "none" else "client_secret_post"
+        )
     }
 
     // ---------- MCP endpoint ----------
@@ -643,6 +745,52 @@ class HttpRouter(
             null
         }
     }
+
+    // ---------- OAuth event log ----------
+
+    /**
+     * One operation-log line per OAuth outcome, so a failed pairing is diagnosable from the
+     * السجل tab instead of invisible. Only the event, a client name/short id and the OAuth
+     * error code are logged — never secrets, codes, tokens or the pairing code. The log
+     * format itself strips control characters and bounds every field.
+     */
+    private fun logOAuth(event: String, client: String, result: String) {
+        // Successes are always recorded; only caller-triggered failures are rate-capped.
+        if (result.startsWith("error:") && !oauthErrorLogLimiter.tryAcquire(clock())) return
+        writeOAuthLog(event, client, result)
+    }
+
+    private fun writeOAuthLog(event: String, client: String, result: String) {
+        try {
+            backend.logOperation(event, client, result)
+        } catch (_: Exception) {
+            // Logging must never break the OAuth flow it describes.
+        }
+    }
+
+    /** pairing_closed is the default state of a public surface; log at most one line a minute. */
+    private fun logPairingClosed(path: String) {
+        val now = clock()
+        while (true) {
+            val prev = lastPairingClosedLogMs.get()
+            if (prev != Long.MIN_VALUE && now >= prev && now - prev < 60_000L) return
+            if (lastPairingClosedLogMs.compareAndSet(prev, now)) break
+        }
+        // Already throttled to 1/min; bypass oauthErrorLogLimiter so token-error bursts cannot starve it.
+        writeOAuthLog(if (path == "/oauth/register") "oauth_register" else "oauth_authorize", "", "error:pairing_closed")
+    }
+
+    /** Registered client name when known, else a short id prefix — never throws into OAuth responses. */
+    private fun clientLabel(clientId: String?): String {
+        if (clientId.isNullOrBlank()) return ""
+        return try {
+            backend.listClients().firstOrNull { it.clientId == clientId }?.name ?: shortClientId(clientId)
+        } catch (_: Exception) {
+            shortClientId(clientId)
+        }
+    }
+
+    private fun shortClientId(clientId: String?): String = clientId.orEmpty().take(8)
 
     // ---------- helpers ----------
 

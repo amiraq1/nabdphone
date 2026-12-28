@@ -10,7 +10,6 @@ class PrefsWindowStore(ctx: Context) : WindowStore {
     override fun until(): Long = Prefs.prefs(appCtx).getLong(Prefs.KEY_PAIRING_WINDOW_UNTIL, 0L)
 
     @SuppressLint("ApplySharedPref")
-    override fun setUntil(valueMs: Long) {
+    override fun setUntil(valueMs: Long): Boolean =
         Prefs.prefs(appCtx).edit().putLong(Prefs.KEY_PAIRING_WINDOW_UNTIL, valueMs).commit()
-    }
 }

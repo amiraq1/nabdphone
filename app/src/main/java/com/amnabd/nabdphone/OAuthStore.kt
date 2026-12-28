@@ -122,12 +122,17 @@ object ClientMetadataLimits {
         if (raw == null) return ""
         val sb = StringBuilder(minOf(raw.length, MAX_NAME + 1))
         for (c in raw) {
-            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029') continue
+            if (Character.isISOControl(c) || c == '\u2028' || c == '\u2029' || isBidiControl(c)) continue
             sb.append(c)
             if (sb.length > 100_000) break
         }
         return sb.toString().trim()
     }
+
+    /** Direction overrides can visually disguise a name on the consent page. ZWJ/ZWNJ are kept. */
+    private fun isBidiControl(c: Char): Boolean =
+        c == '\u061C' || c == '\u200E' || c == '\u200F' ||
+            c in '\u202A'..'\u202E' || c in '\u2066'..'\u2069'
 
     /** Returns an error description when the metadata is over a limit, else null. */
     fun violation(cleanedName: String, redirectUriCount: Int): String? = when {
@@ -528,7 +533,12 @@ class OAuthStore private constructor(
 
     @Synchronized
     override fun invalidateAuthorizationCode(code: String) {
-        if (code.isNotBlank()) codes.remove(TokenHash.sha256Hex(code))
+        if (code.isBlank()) return
+        val hash = TokenHash.sha256Hex(code)
+        codes.remove(hash)
+        // A replay after pairing completed never reaches the exchange (the session is gone),
+        // so RFC 6749 4.1.2 revocation has to happen on this refusal path too.
+        consumed[hash]?.let { revokeFamily(it.familyId) }
     }
 
     @Synchronized
@@ -636,7 +646,7 @@ class OAuthStore private constructor(
 
         fun isValidCodeChallenge(challenge: String): Boolean {
             if (challenge.length !in 43..128) return false
-            return challenge.all { it.isLetterOrDigit() || it == '-' || it == '_' }
+            return challenge.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' || it == '_' }
         }
 
         fun isValidRedirectUri(uri: String): Boolean {

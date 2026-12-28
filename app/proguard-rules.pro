@@ -1,18 +1,15 @@
-# NabdPhone R8 / ProGuard rules (minimal, justified per line)
+# NabdPhone - R8 rules (release)
 #
-# Verified surfaces (no blanket -keep on com.amnabd.nabdphone.**):
-# - No JSON reflection (all org.json calls are manual key lookups/puts).
-# - No JNI methods (libnabdfunnel.so is executed as a child process from nativeLibraryDir).
-# - commands/ asset maps are parsed manually from assets/maps/*.json via org.json.
+# No blanket -keep on com.amnabd.nabdphone.**
+# - Manifest components: kept by AAPT2-generated rules.
+# - JSON: org.json with manual key access (incl. assets/maps/*.json).
+# - Native: no JNI; libnabdfunnel.so runs as a child process.
+#
+# Revisit if you add: reflection, JNI, reflective serialization,
+# or @JavascriptInterface.
 
-# Manifest-declared Android components instantiated by the framework via reflection:
--keep public class com.amnabd.nabdphone.MainActivity { void <init>(); }
--keep public class com.amnabd.nabdphone.BridgeService { void <init>(); }
--keep public class com.amnabd.nabdphone.PhoneAccessibilityService { void <init>(); }
--keep public class com.amnabd.nabdphone.NotificationBridgeService { void <init>(); }
--keep public class com.amnabd.nabdphone.BootReceiver { void <init>(); }
--keep public class com.amnabd.nabdphone.ApprovalReceiver { void <init>(); }
-
-# Preserve line numbers for crash diagnostics without exposing local source paths:
+# Keep line numbers so release crashes can be traced.
 -keepattributes SourceFile,LineNumberTable
+
+# Hide original source file names; retrace restores them via mapping.txt.
 -renamesourcefileattribute SourceFile

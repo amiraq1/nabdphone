@@ -149,7 +149,16 @@ object HttpParser {
      * connection) and are flagged via HttpRequest.bodyTooLarge; unparseable
      * framing is flagged via HttpRequest.malformed.
      */
-    fun readRequest(input: InputStream, onExpectContinue: () -> Unit = {}): HttpRequest? {
+    fun readRequest(input: InputStream, onExpectContinue: () -> Unit = {}): HttpRequest? = try {
+        parseRequest(input, onExpectContinue)
+    } catch (e: LineTooLong) {
+        HttpRequest("", "", emptyMap(), ByteArray(0), bodyTooLarge = true)
+    }
+
+    /** An overlong line must refuse the request: splitting it would turn its tail into a new header. */
+    private class LineTooLong : java.io.IOException("line too long")
+
+    private fun parseRequest(input: InputStream, onExpectContinue: () -> Unit): HttpRequest? {
         var requestLine = readLine(input) ?: return null
         if (requestLine.isBlank()) {
             requestLine = readLine(input) ?: return null
@@ -204,6 +213,9 @@ object HttpParser {
             return HttpRequest(method, target, headers, ByteArray(0), bodyTooLarge = true)
         }
         val body = readFully(input, length.toInt())
+        if (body.size.toLong() != length) {
+            return HttpRequest(method, target, headers, ByteArray(0), malformed = true)
+        }
         return HttpRequest(method, target, headers, body)
     }
 
@@ -217,7 +229,7 @@ object HttpParser {
             if (b == '\n'.code) break
             if (b != '\r'.code) {
                 out.write(b)
-                if (out.size() > 16384) break
+                if (out.size() > 16384) throw LineTooLong()
             }
         }
         return String(out.toByteArray(), Charsets.UTF_8)

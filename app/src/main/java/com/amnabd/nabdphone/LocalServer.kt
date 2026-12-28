@@ -122,7 +122,8 @@ object LocalServer {
                 socket?.close()
             } catch (_: Exception) {
             }
-            executor?.shutdownNow()
+            // Connections still waiting in the queue would otherwise never be closed.
+            executor?.shutdownNow()?.forEach { (it as? ClientTask)?.rejectBusy() }
             executor = null
             watchdog?.shutdownNow()
             watchdog = null
@@ -212,7 +213,8 @@ object LocalServer {
             try {
                 client.tcpNoDelay = true
                 val output = client.getOutputStream()
-                val input = DeadlineInputStream(client, client.getInputStream(), config.requestDeadlineMs)
+                // Buffered so line parsing does not cost one socket read per byte.
+                val input = DeadlineInputStream(client, client.getInputStream(), config.requestDeadlineMs).buffered()
                 // Throwable, not Exception: an OutOfMemoryError from one hostile request must close
                 // that connection only and must never take the process (and the bridge) down.
                 val request = try {

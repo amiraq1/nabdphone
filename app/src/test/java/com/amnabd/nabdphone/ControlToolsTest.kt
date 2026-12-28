@@ -324,13 +324,14 @@ class ControlToolsTest {
         assertTrue(rotScroll.actions.isEmpty())
     }
 
-    @Test fun unchangedRevisionStillActsWithoutApproval() {
+    @Test fun unchangedRevisionActsAfterApproval() {
         val d = FakeDriver(screen(uiNode(1, rid = "id/send", text = "Send", clickable = true)), revision = 9L, windowId = 3, orientation = 1)
         var asked = 0
         val env = controlEnv(d, approve = { _, _, _ -> asked++; null })
         val o = run("phone_click", """{"resource_id":"id/send"}""", d, env)
         assertFalse(o.text, o.isError)
-        assertEquals(0, asked)
+        // "Send" is element risk: approval must be asked, then the action runs.
+        assertEquals(1, asked)
         assertEquals(listOf("click:1"), d.actions)
     }
 }

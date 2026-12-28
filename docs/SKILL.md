@@ -42,6 +42,7 @@ description: توجيه وكيل Muse / أي عميل MCP للعمل بأمان 
 - `self_app`: تطبيق NabdPhone محجوب دائمًا ولا يمكن استثناؤه أبدًا (يعرض رمز الاقتران). لا تطلب استثناءه ولا تحاول قراءته بأي طريقة.
 - `sensitive_app_blocked`: اتبع القسم 4.
 - `window_revision` stale / `window_changed` / `stale_node`: أعد قراءة الشجرة (`phone_get_tree`) ثم أعد تحديد العنصر قبل النقر.
+- `capture_busy`: لقطة شاشة أخرى قيد المعالجة حاليًا (المعالجة متسلسلة بطابور محدود). الرفض قابل لإعادة المحاولة (`retryable: true`)؛ انتظر قليلًا ثم أعد طلب `phone_screenshot`، ولا تطلق لقطات متزامنة.
 - `ambiguous_match`: اختر محددًا أدق (node_id أو resource_id) بدل النص.
 - `accessibility_unavailable` / `unknown_foreground`: اطلب من المستخدم التحقق من «فحص صحة الجهاز» في التطبيق.
 - `refused` بأي سبب آخر: أبلغ المستخدم بالسبب ولا تكرر المحاولة تلقائيًا.

@@ -25,8 +25,11 @@ class OnceAction(private val action: () -> Unit) {
 /**
  * Screenshot processing pipeline: heavy work (bitmap copy/scale/JPEG/Base64) runs on a
  * single background thread with a bounded queue, while policy/window re-checks and result
- * delivery run through [postToMain]. Every request delivers exactly one result and resumes
- * the orb at most once, on success, failure, queue-full, timeout, and service stop alike.
+ * delivery run through [postToMain]. Every request delivers exactly one result, on success,
+ * failure, queue-full, timeout, and service stop alike. Orb suppression is reference-counted
+ * across requests ([Request.acquireOrb]): the orb is resumed only when the last active
+ * capture finishes, so one request ending or timing out can never reveal the orb into
+ * another request's frame while that request is still waiting for or processing its image.
  *
  * A request is created before capture starts so timeout/stop also cover waiting for the
  * takeScreenshot callback. [Request.submitProcessing] is called once a frame exists; its
@@ -42,6 +45,11 @@ class ScreenshotPipeline(
 ) {
     private val stopped = AtomicBoolean(false)
     private val pending: MutableSet<Request> = ConcurrentHashMap.newKeySet()
+
+    // Guards orbHolders and serializes suppress/resume so a release-to-zero resume can
+    // never interleave with another request acquiring (and hiding) the orb.
+    private val orbLock = Any()
+    private var orbHolders = 0
 
     fun newRequest(
         timeoutMs: Long,
@@ -78,8 +86,8 @@ class ScreenshotPipeline(
         private val lock = Any()
         private val delivered = AtomicBoolean(false)
         private val abandoned = AtomicBoolean(false)
-        private val orbSuppressed = AtomicBoolean(false)
-        private val orbResumed = AtomicBoolean(false)
+        private val orbAcquired = AtomicBoolean(false)
+        private val orbReleased = AtomicBoolean(false)
         private val cleanupDone = AtomicBoolean(false)
         @Volatile private var started = false
         @Volatile private var future: Future<*>? = null
@@ -88,9 +96,25 @@ class ScreenshotPipeline(
 
         fun isAbandoned(): Boolean = abandoned.get()
 
-        /** Call right before hiding the orb so every later path returns it exactly once. */
-        fun markOrbSuppressed() {
-            orbSuppressed.set(true)
+        /**
+         * Takes a hold on the hidden orb and hides it via [suppress], atomically with
+         * respect to other requests releasing their holds. Call before starting capture.
+         * The hold is released when this request delivers its result; the orb is resumed
+         * only when the last hold is released. Suppressing on every acquire also refreshes
+         * the orb controller's own safety timeout while captures are active.
+         */
+        fun acquireOrb(suppress: () -> Unit) {
+            synchronized(orbLock) {
+                // A request that already delivered will never release a hold taken now.
+                if (delivered.get() || abandoned.get()) return
+                if (!orbAcquired.compareAndSet(false, true)) return
+                orbHolders++
+                try {
+                    suppress()
+                } catch (_: Throwable) {
+                    // Hiding is best effort; WindowPolicy already allows our own overlay.
+                }
+            }
         }
 
         internal fun armTimeout() {
@@ -164,7 +188,8 @@ class ScreenshotPipeline(
         }
 
         /**
-         * Timeout/stop: deliver [result] once and resume the orb now. Queued processing is
+         * Timeout/stop: deliver [result] once and release this request's orb hold (the orb
+         * itself resumes only if no other capture is active). Queued processing is
          * cancelled and its frame cleaned up here; running processing is interrupted, its
          * result discarded, and its frame cleaned up by its own finally.
          */
@@ -192,12 +217,16 @@ class ScreenshotPipeline(
             }
         }
 
-        private fun resumeOrbOnce() {
-            if (orbSuppressed.get() && orbResumed.compareAndSet(false, true)) {
-                try {
-                    resumeOrb()
-                } catch (_: Throwable) {
-                    // The orb controller also has its own safety timeout.
+        private fun releaseOrbHold() {
+            synchronized(orbLock) {
+                if (!orbAcquired.get() || !orbReleased.compareAndSet(false, true)) return
+                orbHolders--
+                if (orbHolders == 0) {
+                    try {
+                        resumeOrb()
+                    } catch (_: Throwable) {
+                        // The orb controller also has its own safety timeout.
+                    }
                 }
             }
         }
@@ -210,7 +239,7 @@ class ScreenshotPipeline(
                 // A late timeout is harmless: abandon() cannot deliver twice.
             }
             pending.remove(this)
-            resumeOrbOnce()
+            releaseOrbHold()
             onResult(result)
             return true
         }

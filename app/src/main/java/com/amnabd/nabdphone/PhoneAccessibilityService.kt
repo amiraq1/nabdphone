@@ -384,10 +384,9 @@ class PhoneAccessibilityService : AccessibilityService() {
             denied(pkg)?.let { request.fail(refusal(it)); return@post }
             windowsRefusal()?.let { request.fail(refusal(it.reason, it.detail)); return@post }
             val revision = windowRevision.get()
-            // The orb must never appear in the captured frame: hide it synchronously and
-            // restore it exactly once when this request finishes (or times out / stops).
-            request.markOrbSuppressed()
-            orb?.suppressForScreenshot()
+            // The orb must never appear in a captured frame: hide it synchronously under a
+            // reference-counted hold, so it returns only after every active capture ends.
+            request.acquireOrb { orb?.suppressForScreenshot() }
             try {
                 takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {

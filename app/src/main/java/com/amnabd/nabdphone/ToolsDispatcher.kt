@@ -124,7 +124,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_screenshot",
-            "Return a JPEG screenshot of the foreground app as MCP image content (image/jpeg). Refused when paused, foreground unknown, or sensitive.",
+            "Return a JPEG screenshot of the foreground app as MCP image content (image/jpeg). Refused when paused, foreground unknown, or sensitive. If another screenshot is already being processed, refused with retryable capture_busy; wait briefly and retry.",
             objectSchema(
                 JSONObject().put(
                     "maxWidth",

@@ -14,8 +14,9 @@ import java.util.concurrent.atomic.AtomicReference
  * Screenshot processing must leave the main thread without weakening the policy checks:
  * processing runs on the pipeline's single background thread, the final window/policy
  * check and delivery run through the main poster, and every path (success, failure,
- * window change, queue full, timeout, service stop) delivers exactly one result,
- * cleans up the frame, and resumes the orb exactly once.
+ * window change, queue full, timeout, service stop) delivers exactly one result and
+ * cleans up the frame. Orb suppression is reference-counted: the orb resumes only after
+ * the last active capture ends, never into another capture's frame.
  */
 class ScreenshotPipelineTest {
 
@@ -23,6 +24,7 @@ class ScreenshotPipelineTest {
         val mainQueue = ConcurrentLinkedQueue<() -> Unit>()
         val timeouts = CopyOnWriteArrayList<() -> Unit>()
         val resumes = AtomicInteger(0)
+        val orbHidden = AtomicBoolean(false)
         val pipeline = ScreenshotPipeline(
             ScreenshotPipeline.singleThreadExecutor(queueCapacity),
             { block -> mainQueue.add(block) },
@@ -36,11 +38,14 @@ class ScreenshotPipelineTest {
             val request = pipeline.newRequest(
                 timeoutMs = 20_000,
                 onResult = { results.add(it) },
-                resumeOrb = { resumes.incrementAndGet() },
+                resumeOrb = {
+                    resumes.incrementAndGet()
+                    orbHidden.set(false)
+                },
                 timeoutResult = "timeout",
                 stoppedResult = "stopped"
             )
-            request.markOrbSuppressed()
+            request.acquireOrb { orbHidden.set(true) }
             return request
         }
 
@@ -192,7 +197,9 @@ class ScreenshotPipelineTest {
             )
             assertEquals(listOf("busy"), thirdResults)
             assertEquals(1, thirdCleanups.get())
-            assertEquals(1, h.resumes.get())
+            // First and second captures are still active: orb stays hidden.
+            assertEquals(0, h.resumes.get())
+            assertTrue(h.orbHidden.get())
             release.countDown()
             awaitTrue("first and second complete") {
                 h.pumpMain()
@@ -200,7 +207,9 @@ class ScreenshotPipelineTest {
             }
             assertEquals(listOf("ok:first"), firstResults)
             assertEquals(listOf("ok:second"), secondResults)
-            assertEquals(3, h.resumes.get())
+            // Resumed exactly once, after the last active capture ended.
+            assertEquals(1, h.resumes.get())
+            assertFalse(h.orbHidden.get())
         } finally {
             release.countDown()
             h.pipeline.stop()
@@ -321,6 +330,80 @@ class ScreenshotPipelineTest {
             assertEquals(listOf("timeout"), secondResults)
         } finally {
             release.countDown()
+            h.pipeline.stop()
+        }
+    }
+
+
+    @Test fun orbStaysHiddenWhenFirstCaptureEndsWhileSecondWaitsForFrame() {
+        val h = Harness()
+        val firstResults = CopyOnWriteArrayList<String>()
+        val secondResults = CopyOnWriteArrayList<String>()
+        try {
+            val first = h.request(firstResults)
+            // Second capture has hidden the orb and is still waiting for its frame:
+            // processing has not been submitted yet.
+            val second = h.request(secondResults)
+            assertTrue(h.orbHidden.get())
+            first.submitProcessing(
+                process = { "first" },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("ok:first"), firstResults)
+            // First capture ending must not reveal the orb into the second frame.
+            assertTrue(h.orbHidden.get())
+            assertEquals(0, h.resumes.get())
+            second.submitProcessing(
+                process = { "second" },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("ok:second"), secondResults)
+            assertFalse(h.orbHidden.get())
+            assertEquals(1, h.resumes.get())
+        } finally {
+            h.pipeline.stop()
+        }
+    }
+
+    @Test fun orbStaysHiddenWhenFirstCaptureTimesOutWhileSecondWaitsForFrame() {
+        val h = Harness()
+        val firstResults = CopyOnWriteArrayList<String>()
+        val secondResults = CopyOnWriteArrayList<String>()
+        try {
+            h.request(firstResults)
+            val second = h.request(secondResults)
+            assertTrue(h.orbHidden.get())
+            // First capture times out while the second is still waiting for its frame.
+            h.fireTimeout(0)
+            assertEquals(listOf("timeout"), firstResults)
+            assertTrue(h.orbHidden.get())
+            assertEquals(0, h.resumes.get())
+            second.submitProcessing(
+                process = { "second" },
+                cleanupFrame = {},
+                finalCheck = { null },
+                successResult = { "ok:$it" },
+                failureResult = "failed",
+                busyResult = "busy"
+            )
+            h.awaitMainQueued()
+            h.pumpMain()
+            assertEquals(listOf("ok:second"), secondResults)
+            assertFalse(h.orbHidden.get())
+            assertEquals(1, h.resumes.get())
+        } finally {
             h.pipeline.stop()
         }
     }

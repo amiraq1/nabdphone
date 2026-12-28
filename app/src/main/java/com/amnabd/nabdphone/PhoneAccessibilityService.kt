@@ -37,14 +37,8 @@ class PhoneAccessibilityService : AccessibilityService() {
     private val windowRevision = WindowRevision()
     private val windowTracker = WindowChangeTracker()
     private val mainHandler by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-    /** One per in-flight gesture: server threads can dispatch concurrently, and a stop must reach all. */
-    private class GestureWait {
-        val latch = java.util.concurrent.CountDownLatch(1)
-        @Volatile var completed = false
-        @Volatile var cancelled = false
-    }
-    private val activeGestures: MutableSet<GestureWait> =
-        java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Serializes gesture dispatch against control stop; see GestureGate. */
+    private val gestureGate by lazy { GestureGate(stopEpochTracker) }
 
     /** Bumped on every explicit control stop so in-flight requests refuse after a stop. */
     internal val stopEpochTracker = ControlStopEpoch()
@@ -302,32 +296,35 @@ class PhoneAccessibilityService : AccessibilityService() {
      * cancel() API, so this releases the waiter and marks the gesture cancelled locally.
      */
     internal fun cancelActiveGesture() {
-        activeGestures.forEach {
-            it.cancelled = true
-            it.latch.countDown()
-        }
+        gestureGate.cancelAll()
     }
 
-    internal fun dispatch(gesture: android.accessibilityservice.GestureDescription): Boolean {
-        val wait = GestureWait()
-        activeGestures.add(wait)
-        return try {
-            val ok = dispatchGesture(gesture, object : GestureResultCallback() {
+    /**
+     * Sends [gesture] only if no control stop happened since [entryEpoch];
+     * the epoch check, registration, and send are atomic against stop.
+     */
+    internal fun dispatch(
+        gesture: android.accessibilityservice.GestureDescription,
+        entryEpoch: Long
+    ): Boolean {
+        val wait = gestureGate.dispatch(entryEpoch) { w ->
+            dispatchGesture(gesture, object : GestureResultCallback() {
                 override fun onCompleted(g: android.accessibilityservice.GestureDescription?) {
-                    wait.completed = true
-                    wait.latch.countDown()
+                    w.completed = true
+                    w.latch.countDown()
                 }
                 override fun onCancelled(g: android.accessibilityservice.GestureDescription?) {
                     // The gesture itself failed (for example Android cancelled it); the control
                     // session is not halted and the next command may proceed.
-                    wait.latch.countDown()
+                    w.latch.countDown()
                 }
             }, null)
-            if (!ok) return false
+        } ?: return false
+        return try {
             wait.latch.await(3, java.util.concurrent.TimeUnit.SECONDS)
             wait.completed && !wait.cancelled
         } finally {
-            activeGestures.remove(wait)
+            gestureGate.release(wait)
         }
     }
 

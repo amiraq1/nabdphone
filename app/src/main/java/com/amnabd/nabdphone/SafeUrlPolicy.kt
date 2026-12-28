@@ -121,6 +121,21 @@ object SafeUrlPolicy {
         if (b.size == 16 && (b[0].toInt() and 0xfe) == 0xfc) return true
         if (b.size == 4 && b[0].toInt() == 0) return true
         if (b.size == 4 && (b[0].toInt() and 0xff) == 100 && (b[1].toInt() and 0xc0) == 64) return true
+        // IANA special-purpose ranges that are not globally reachable:
+        // TEST-NET-1/2/3, benchmarking 198.18.0.0/15, documentation 2001:db8::/32,
+        // and local-use NAT64 64:ff9b:1::/48.
+        if (b.size == 4) {
+            val o = IntArray(4) { b[it].toInt() and 0xff }
+            if (o[0] == 192 && o[1] == 0 && o[2] == 2) return true
+            if (o[0] == 198 && o[1] in 18..19) return true
+            if (o[0] == 198 && o[1] == 51 && o[2] == 100) return true
+            if (o[0] == 203 && o[1] == 0 && o[2] == 113) return true
+        }
+        if (b.size == 16) {
+            val o = IntArray(16) { b[it].toInt() and 0xff }
+            if (o[0] == 0x20 && o[1] == 0x01 && o[2] == 0x0d && o[3] == 0xb8) return true
+            if (o[0] == 0 && o[1] == 0x64 && o[2] == 0xff && o[3] == 0x9b && o[4] == 0 && o[5] == 1) return true
+        }
         return false
     }
 }

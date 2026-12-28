@@ -176,6 +176,9 @@ object TimedControlGate {
             .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
             .commit()
         PhoneAccessibilityService.instance?.stopEpochTracker?.bump()
+        // Every stop path (lock, revoke, expiry, settings) releases gesture waiters,
+        // not only the explicit stopControl path.
+        PhoneAccessibilityService.instance?.cancelActiveGesture()
         StopControlTileService.requestTileUpdate(ctx)
         if (reason != null) {
             try {

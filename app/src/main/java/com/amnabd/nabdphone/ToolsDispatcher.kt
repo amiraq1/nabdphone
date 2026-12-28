@@ -34,7 +34,7 @@ object ToolsDispatcher {
     private data class ErrorMeta(val retryable: Boolean, val userAction: String)
 
     private fun errorMeta(reason: String): ErrorMeta = when (reason) {
-        "window_changed", "stale_ref", "capture_timeout", "capture_failed", "read_failed",
+        "window_changed", "stale_ref", "capture_timeout", "capture_failed", "capture_busy", "read_failed",
         "expected_screen_not_reached", "command_timeout" -> ErrorMeta(true, "none")
         "app_not_allowlisted", "reply_not_allowlisted" -> ErrorMeta(false, "ask_user_to_allowlist_app")
         "sensitive_app_blocked" -> ErrorMeta(false, "ask_user_to_enable_one_task_allow")
@@ -124,7 +124,7 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_screenshot",
-            "Return a JPEG screenshot of the foreground app as MCP image content (image/jpeg). Refused when paused, foreground unknown, or sensitive.",
+            "Return a JPEG screenshot of the foreground app as MCP image content (image/jpeg). Refused when paused, foreground unknown, or sensitive. If another screenshot is already being processed, refused with retryable capture_busy; wait briefly and retry.",
             objectSchema(
                 JSONObject().put(
                     "maxWidth",

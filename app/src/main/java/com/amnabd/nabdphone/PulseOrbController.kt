@@ -42,7 +42,7 @@ internal class PulseOrbController(
     private val service: AccessibilityService,
     private val foregroundPackage: () -> String?
 ) : PulseOrbSink {
-    private companion object {
+    companion object {
         const val TAG = "PulseOrb"
         const val CONTROL_DISPLAY_MS = 1500L
         const val WAIT_TAIL_MS = 250L

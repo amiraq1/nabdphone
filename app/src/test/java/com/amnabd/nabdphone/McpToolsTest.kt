@@ -58,7 +58,7 @@ class McpToolsTest {
     }
 
     @Test fun everyStructuredRefusalIsAnErrorWithoutImageData() {
-        for (reason in listOf("paused", "self_app", "sensitive_app", "overlay_present", "ime_visible", "window_changed", "unknown_foreground")) {
+        for (reason in listOf("paused", "self_app", "sensitive_app", "overlay_present", "ime_visible", "window_changed", "unknown_foreground", "capture_busy")) {
             val b = Backend(ToolsDispatcher.screenshotOutcome("{\"refused\":true,\"reason\":\"$reason\"}"))
             val result = call(b, "phone_screenshot")
             assertTrue(reason, result.getBoolean("isError"))
@@ -79,6 +79,23 @@ class McpToolsTest {
         assertEquals("overlay_present", detailJson.getString("reason"))
         assertEquals("TYPE_SYSTEM:com.example.hud", detailJson.getString("detail"))
         assertEquals("refused:overlay_present(TYPE_SYSTEM:com.example.hud)", detailed.logResult)
+    }
+
+
+    @Test fun captureBusyIsRetryableAndDocumentedForClients() {
+        val refusal = JSONObject(ToolsDispatcher.refusalText("capture_busy"))
+        assertEquals("capture_busy", refusal.getString("reason"))
+        assertTrue(refusal.getBoolean("retryable"))
+        val definitions = ToolsDispatcher.definitionsJson(read)
+        var screenshotDescription: String? = null
+        for (i in 0 until definitions.length()) {
+            val definition = definitions.getJSONObject(i)
+            if (definition.getString("name") == "phone_screenshot") {
+                screenshotDescription = definition.getString("description")
+            }
+        }
+        assertNotNull(screenshotDescription)
+        assertTrue(screenshotDescription!!.contains("capture_busy"))
     }
 
     @Test fun anImageOutcomeThatIsMarkedAsAnErrorNeverCarriesImageData() {

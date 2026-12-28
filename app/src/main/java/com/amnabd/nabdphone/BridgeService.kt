@@ -89,13 +89,9 @@ class BridgeService : Service() {
             OneTaskAllow.get(this).onPause()
             TimedControlGate.clearAndDisableIfActive(this)
             unregisterNetworkCallback()
-            // Under the process-wide pairing lock: cancels the live session and invalidates
-            // codes approved but not yet exchanged, so pause cannot race a token exchange.
-            AndroidBridgeBackend(this).pausePairing()
-            // commit(): pause must survive a process kill
-            Prefs.prefs(this).edit()
-                .putBoolean(Prefs.KEY_PAUSE, true)
-                .commit()
+            // Single pause entry point: flag first (MCP stops at once), then session and
+            // pending codes cancelled under the pairing lock.
+            AndroidBridgeBackend(this).pause()
             TunnelSupervisor.stop()
             stopSelf()
             return START_NOT_STICKY

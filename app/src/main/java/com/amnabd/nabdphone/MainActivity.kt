@@ -406,7 +406,7 @@ class MainActivity : AppCompatActivity() {
             val prefs = Prefs.prefs(this)
             if (prefs.getBoolean(Prefs.KEY_PAUSE, false)) {
                 // Resume: clear read pause and restart the bridge service.
-                prefs.edit().putBoolean(Prefs.KEY_PAUSE, false).apply()
+                AndroidBridgeBackend(this).resume()
                 ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
             } else {
                 // Pause: pause reads and stop the bridge (foreground service Pause action).
@@ -456,7 +456,7 @@ class MainActivity : AppCompatActivity() {
     private fun resumeFromPause() {
         val prefs = Prefs.prefs(this)
         if (prefs.getBoolean(Prefs.KEY_PAUSE, false)) {
-            prefs.edit().putBoolean(Prefs.KEY_PAUSE, false).apply()
+            AndroidBridgeBackend(this).resume()
             ContextCompat.startForegroundService(this, Intent(this, BridgeService::class.java))
         }
         refreshBridgeUi()
@@ -610,15 +610,15 @@ class MainActivity : AppCompatActivity() {
         pauseSwitch.isChecked = Prefs.pauseOn(this)
         pauseSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener
-            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, checked).apply()
             if (checked) {
-                // Same lock as token exchange: cancels the live pairing session and
-                // invalidates approved-but-unexchanged codes, so this Pause path cannot
-                // race an in-flight exchange into minting a surviving token.
-                AndroidBridgeBackend(this).pausePairing()
+                // Single pause entry point: flag first, then session/codes cancelled
+                // under the exchange lock.
+                AndroidBridgeBackend(this).pause()
                 OneTaskAllow.get(this).onPause()
                 TimedControlGate.clearAndDisableIfActive(this)
                 refreshOpsLog()
+            } else {
+                AndroidBridgeBackend(this).resume()
             }
             updateOneTaskBanner()
             refreshControlTimerUi()

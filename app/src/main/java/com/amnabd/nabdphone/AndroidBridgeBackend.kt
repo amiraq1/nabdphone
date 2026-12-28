@@ -215,10 +215,24 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         gate.cancelSession(invalidatePending = true, burn = false)
     }
 
-    /** Pause closes every way in, including codes approved but not yet exchanged. */
-    fun pausePairing() {
-        gate.cancelSession(invalidatePending = true, burn = false)
-    }
+    /**
+     * THE pause entry point. Every pause path (notification, main switch, control
+     * indicator, orb, future tile/shortcut) calls this and nothing else writes
+     * [Prefs.KEY_PAUSE]: the flag is committed first so MCP stops immediately, then
+     * the pairing session and pending codes are cancelled under [pairingLock].
+     */
+    fun pause() = pauseController.pause()
+
+    /** Clears the paused flag only; never resurrects a pairing session. */
+    fun resume() = pauseController.resume()
+
+    private val pauseController = PauseController(
+        writePausedFlag = { paused ->
+            // commit(): pause must survive a process kill
+            Prefs.prefs(appCtx).edit().putBoolean(Prefs.KEY_PAUSE, paused).commit()
+        },
+        cancelPairingSession = { gate.cancelSession(invalidatePending = true, burn = false) },
+    )
 
     @SuppressLint("ApplySharedPref") // commit(): guess counts must survive a process kill
     private fun persistLimiter(limiter: PairingRateLimiter): Boolean =

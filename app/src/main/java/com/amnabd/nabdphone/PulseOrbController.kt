@@ -526,7 +526,7 @@ internal class PulseOrbController(
         try {
             val prefs = Prefs.prefs(service)
             if (prefs.getBoolean(Prefs.KEY_PAUSE, false)) {
-                prefs.edit().putBoolean(Prefs.KEY_PAUSE, false).apply()
+                AndroidBridgeBackend(service).resume()
                 ContextCompat.startForegroundService(service, Intent(service, BridgeService::class.java))
             } else {
                 val pauseIntent = Intent(service, BridgeService::class.java).setAction(BridgeService.ACTION_PAUSE)

@@ -430,6 +430,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                     replyAllowlist = Prefs.replyAllowlist(appCtx)
                 )
             },
+            // phone_reply_notification always needs human approval; no approval
+            // UI is wired yet, so fail closed like ControlTools.gate.
+            approve = { "approval_unavailable" },
             sendReply = { svc.reply(key, text.orEmpty()) }
         )
     }
@@ -459,6 +462,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             controlEnabled: () -> Boolean,
             stopEpochTracker: ControlStopEpoch?,
             validate: () -> String?,
+            approve: () -> String? = { "approval_unavailable" },
             sendReply: () -> String?
         ): ToolOutcome {
             val entryEpoch = stopEpochTracker?.current()
@@ -467,6 +471,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }
             if (!controlEnabled()) return ControlTools.refuse("control_disabled")
             validate()?.let { return ControlTools.refuse(it) }
+            // Always-approved tool: only an explicit approval (null) may send.
+            approve()?.let { return ControlTools.refuse(it) }
+            // Re-check everything after approval: state may have changed meanwhile.
             if (isPaused()) return ControlTools.refuse("paused")
             if (isScreenLocked()) return ControlTools.refuse("screen_locked")
             stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }

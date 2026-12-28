@@ -273,13 +273,23 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome = when (name) {
-        in ControlTools.NAMES -> controlTool(name, arguments, call)
-        "phone_run_command" -> runCommand(arguments, call)
-        "phone_reply_notification" -> replyNotification(arguments, call)
+        in ControlTools.NAMES -> withControlGlow { controlTool(name, arguments, call) }
+        "phone_run_command" -> withControlGlow { runCommand(arguments, call) }
+        "phone_reply_notification" -> withControlGlow { replyNotification(arguments, call) }
         "phone_list_commands" -> listCommands()
         "phone_get_notifications" -> getNotifications()
         "phone_preview_command" -> previewCommand(arguments, call)
         else -> callTool(name, arguments)
+    }
+
+    private inline fun withControlGlow(block: () -> ToolOutcome): ToolOutcome {
+        val svc = PhoneAccessibilityService.instance
+        svc?.beginControlGlow()
+        return try {
+            block()
+        } finally {
+            svc?.endControlGlow()
+        }
     }
 
     /** Defence in depth: McpProtocol already checked the scope; the policy checks it again against the live screen. */

@@ -708,6 +708,12 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_FREE_CONTROL, checked).apply()
         }
+        val activityGlowSwitch = findViewById<MaterialSwitch>(R.id.activityGlowSwitch)
+        activityGlowSwitch.isChecked = Prefs.activityGlowOn(this)
+        activityGlowSwitch.setOnCheckedChangeListener { _, checked ->
+            if (syncingSwitches) return@setOnCheckedChangeListener
+            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_ACTIVITY_GLOW, checked).apply()
+        }
         controlIndicatorSwitch.isChecked = Prefs.controlIndicatorOn(this)
         controlIndicatorSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener

@@ -81,6 +81,11 @@ object PairingClaims {
  *
  * On Android the lock is process-wide (shared across backend instances: the UI creates its
  * own backend to open/close the window while the server thread checks codes and exchanges).
+ *
+ * Lock ordering: pairing lock first, then the OAuth store lock (exchange persists tokens
+ * inside this lock; revoke-all purges under it too). No path takes the store lock and then
+ * this one, so the ordering cannot deadlock. Every Pause path (notification, UI switch,
+ * control-indicator button) cancels the session through this lock.
  */
 class PairingGate(
     private val store: PairingStateStore,

@@ -612,6 +612,10 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PAUSE, checked).apply()
             if (checked) {
+                // Same lock as token exchange: cancels the live pairing session and
+                // invalidates approved-but-unexchanged codes, so this Pause path cannot
+                // race an in-flight exchange into minting a surviving token.
+                AndroidBridgeBackend(this).pausePairing()
                 OneTaskAllow.get(this).onPause()
                 TimedControlGate.clearAndDisableIfActive(this)
                 refreshOpsLog()

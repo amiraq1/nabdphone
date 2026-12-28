@@ -393,4 +393,45 @@ class OAuthStoreTest {
             assertTrue(rot is TokenOutcome.Failure)
         }
     }
+
+    /**
+     * Legacy records predate token_endpoint_auth_method persistence. Pinned derivation:
+     * secret present => client_secret_post, no secret => none. A legacy client that actually
+     * registered client_secret_basic therefore loads as client_secret_post and must re-pair
+     * (or present form-post credentials) — stated in the PR/release notes.
+     */
+    @Test fun legacyClientWithoutAuthMethodDerivesFromSecretPresence() {
+        val secretHash = TokenHash.sha256Hex("legacy-secret")
+        val legacy = """
+            {"clients":[
+              {"client_id":"legacy-conf","client_name":"LegacyConf","redirect_uris":["$redirect"],
+               "scope":"phone:read","secret_hash":"$secretHash","created_at_ms":1,"activated":true},
+              {"client_id":"legacy-pub","client_name":"LegacyPub","redirect_uris":["$redirect"],
+               "scope":"phone:read","created_at_ms":1,"activated":true}
+            ],"tokens":[],"codes":[],"consumed_codes":[]}
+        """.trimIndent()
+        val restored = OAuthStore.deserialize(legacy)
+        val clients = restored.listClients().associateBy { it.clientId }
+        assertEquals("client_secret_post", clients.getValue("legacy-conf").tokenEndpointAuthMethod)
+        assertFalse(clients.getValue("legacy-conf").isPublic)
+        assertEquals("none", clients.getValue("legacy-pub").tokenEndpointAuthMethod)
+        assertTrue(clients.getValue("legacy-pub").isPublic)
+        // The derived method is enforced: legacy-conf via Basic is refused, via form-post works.
+        var code = codeFor(restored, "legacy-conf")
+        var res = restored.exchangeAuthorizationCode(
+            code, "legacy-conf", redirect, verifier, "legacy-secret", now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        code = codeFor(restored, "legacy-conf")
+        res = restored.exchangeAuthorizationCode(
+            code, "legacy-conf", redirect, verifier, "legacy-secret", now, "client_secret_post"
+        )
+        assertTrue(res is TokenOutcome.Success)
+        // Legacy public client exchanges with bare client_id only.
+        val pubCode = codeFor(restored, "legacy-pub")
+        val pubRes = restored.exchangeAuthorizationCode(
+            pubCode, "legacy-pub", redirect, verifier, null, now, "none"
+        )
+        assertTrue(pubRes is TokenOutcome.Success)
+    }
 }

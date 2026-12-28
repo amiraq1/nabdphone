@@ -2,6 +2,15 @@
 <resources>
     <string name="control_enabled_title">السماح بالتحكم</string>
     <string name="control_enabled_detail">معطّل افتراضياً. عند تفعيله يستطيع عميل يملك نطاق phone:control النقر والكتابة والتمرير وفتح التطبيقات. التطبيقات الحساسة وهذا التطبيق محظورة دائماً.</string>
+    <string name="allow_funnel_control_title">السماح بالتحكم عبر Funnel</string>
+    <string name="allow_funnel_control_detail">معطّل افتراضياً لحماية الهاتف عند النشر على الإنترنت العام؛ تفعيله يعرّض أوامر التحكم عبر نفق Funnel.</string>
+    <string name="session_allowlists_title">قوائم السماح للجلسة</string>
+    <string name="control_allowlist_title">تطبيقات التحكم المسموحة</string>
+    <string name="control_allowlist_detail">فارغة افتراضياً؛ عندما تكون فارغة يُمنع التحكم داخل كل التطبيقات. تُمسح عند إغلاق التطبيق أو إلغاء الكل.</string>
+    <string name="control_allowlist_empty">لا توجد تطبيقات مسموحة للتحكم حالياً (التحكم داخل التطبيقات ممنوع).</string>
+    <string name="reply_allowlist_title">تطبيقات الرد على الإشعارات المسموحة</string>
+    <string name="reply_allowlist_detail">منفصلة عن القراءة والتحكم وفارغة افتراضياً؛ الرد محصور بالتطبيقات المضافة هنا وضمن جلسة التحكم.</string>
+    <string name="reply_allowlist_empty">لا توجد تطبيقات مسموحة للرد حالياً (الرد على الإشعارات ممنوع).</string>
     <string name="pulse_orb_title">كرة النبض المتحركة</string>
     <string name="pulse_orb_detail">تظهر كرة نابضة صغيرة أثناء تنفيذ إجراءات التحكم. عند إيقافها يعود مؤشر التحكم السابق.</string>
     <!-- Approval strictness levels (replaces the approve_each switch). -->

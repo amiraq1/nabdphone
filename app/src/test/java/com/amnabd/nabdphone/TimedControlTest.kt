@@ -89,15 +89,45 @@ class TimedControlTest {
     fun expiryBumpsStopEpochSoInFlightRequestRefusesEvenAfterResume() {
         var now = 1_000L
         val timer = TimedControl { now }
-        val guard = TouchStopGuard(isMonitoringAvailable = { true })
-        val entryEpoch = guard.currentStopEpoch()
+        val tracker = ControlStopEpoch()
+        val entryEpoch = tracker.current()
 
         timer.start(TimedControl.DURATION_15_MIN_MS)
         now += TimedControl.DURATION_15_MIN_MS + 1L
-        assertTrue(timer.expireIfDue { guard.onPaused() })
+        assertTrue(timer.expireIfDue { tracker.bump() })
 
-        // Even if someone resumes the guard, the in-flight request's entryEpoch is rejected.
-        guard.resume()
-        assertEquals(TouchStopGuard.REASON_USER_TOUCH, guard.checkRefusal(entryEpoch))
+        // Even if control is re-enabled immediately, the in-flight request's entryEpoch is rejected.
+        assertEquals(ControlStopEpoch.REASON_CONTROL_STOPPED, tracker.refusalIfChanged(entryEpoch))
+    }
+
+    @Test
+    fun revokeControlDisablesManualAndTimedModesAndBumpsStopEpoch() {
+        val timer = TimedControl { 1_000L }
+        val tracker = ControlStopEpoch()
+        var persistedControlEnabled = true
+
+        // Manual mode (no active timer) -> revokeControl disables control and increments stopEpoch.
+        val manualEpoch = tracker.current()
+        timer.revokeControl {
+            persistedControlEnabled = false
+            tracker.bump()
+        }
+        assertFalse(timer.isActive())
+        assertFalse(persistedControlEnabled)
+        assertEquals(manualEpoch + 1, tracker.current())
+        assertEquals(ControlStopEpoch.REASON_CONTROL_STOPPED, tracker.refusalIfChanged(manualEpoch))
+
+        // Timed mode -> revokeControl clears timer, disables control, and increments stopEpoch.
+        persistedControlEnabled = true
+        timer.start(TimedControl.DURATION_15_MIN_MS)
+        val timedEpoch = tracker.current()
+        timer.revokeControl {
+            persistedControlEnabled = false
+            tracker.bump()
+        }
+        assertFalse(timer.isActive())
+        assertFalse(persistedControlEnabled)
+        assertEquals(timedEpoch + 1, tracker.current())
+        assertEquals(ControlStopEpoch.REASON_CONTROL_STOPPED, tracker.refusalIfChanged(timedEpoch))
     }
 }

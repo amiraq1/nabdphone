@@ -1,5 +1,6 @@
 package com.amnabd.nabdphone
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -50,9 +51,21 @@ class BridgeService : Service() {
 
     private val tunnelListener = TunnelSupervisor.Listener { main.post { refreshNotification() } }
 
+    private val screenLockReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF) {
+                if (Prefs.controlEnabled(this@BridgeService) || TimedControlGate.timer.isActive()) {
+                    TimedControlGate.disableForScreenLock(this@BridgeService)
+                }
+            }
+        }
+    }
+
     private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         if (key == Prefs.KEY_PAUSE || key == Prefs.KEY_NET_MODE || key == Prefs.KEY_TS_HOSTNAME) {
             thread(name = "nabd-reconcile") { reconcileTunnel() }
+            main.post { refreshNotification() }
+        } else if (key == Prefs.KEY_CONTROL_ENABLED) {
             main.post { refreshNotification() }
         }
     }
@@ -62,8 +75,10 @@ class BridgeService : Service() {
     override fun onCreate() {
         super.onCreate()
         createChannel()
+        registerReceiver(screenLockReceiver, android.content.IntentFilter(Intent.ACTION_SCREEN_OFF))
     }
 
+    @SuppressLint("ApplySharedPref")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         // First statement, before any other work: Android 14-16 throw
         // ForegroundServiceDidNotStartInTimeException if startForeground() is late. This also covers
@@ -73,17 +88,22 @@ class BridgeService : Service() {
             // Pause closes every way in: reads are refused, the pairing window shuts, the tunnel stops.
             OneTaskAllow.get(this).onPause()
             TimedControlGate.clearAndDisableIfActive(this)
-            ApprovalGate.queue.cancelAll()
             unregisterNetworkCallback()
-            PairingWindowController(PrefsWindowStore(this)).close()
+            // Under the process-wide pairing lock: cancels the live session and invalidates
+            // codes approved but not yet exchanged, so pause cannot race a token exchange.
+            AndroidBridgeBackend(this).pausePairing()
+            // commit(): pause must survive a process kill
             Prefs.prefs(this).edit()
                 .putBoolean(Prefs.KEY_PAUSE, true)
-                .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
-                .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
-                .apply()
+                .commit()
             TunnelSupervisor.stop()
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_STOP_CONTROL) {
+            TimedControlGate.stopControl(this, "notif_stop")
+            refreshNotification()
+            return START_STICKY
         }
         if (intent?.action == ACTION_RESTART_TUNNEL) {
             thread(name = "nabd-tunnel-restart") {
@@ -124,6 +144,7 @@ class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        try { unregisterReceiver(screenLockReceiver) } catch (_: Exception) {}
         OneTaskAllow.get(this).onBridgeStopped()
         TimedControlGate.clearAndDisableIfActive(this)
         unregisterNetworkCallback()
@@ -217,10 +238,26 @@ class BridgeService : Service() {
             this, 0, Intent(this, BridgeService::class.java).setAction(ACTION_PAUSE),
             PendingIntent.FLAG_IMMUTABLE
         )
+        val stopControlIntent = PendingIntent.getService(
+            this, 1, Intent(this, BridgeService::class.java).setAction(ACTION_STOP_CONTROL),
+            PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopControlAction = NotificationCompat.Action.Builder(
+            0, getString(R.string.notif_stop_control), stopControlIntent
+        ).setAuthenticationRequired(false).build()
+        val publicNotif = NotificationCompat.Builder(this, CHANNEL)
+            .setSmallIcon(android.R.drawable.presence_online)
+            .setContentTitle(getString(R.string.notif_title))
+            .addAction(stopControlAction)
+            .setOngoing(true)
+            .build()
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_online)
             .setContentTitle(getString(R.string.notif_title))
             .setContentText(statusText())
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotif)
+            .addAction(stopControlAction)
             .addAction(0, getString(R.string.notif_pause), pauseIntent)
             .setOngoing(true)
             .build()
@@ -238,6 +275,7 @@ class BridgeService : Service() {
 
     companion object {
         const val ACTION_PAUSE = "com.amnabd.nabdphone.action.PAUSE"
+        const val ACTION_STOP_CONTROL = "com.amnabd.nabdphone.action.STOP_CONTROL"
         const val ACTION_RESTART_TUNNEL = "com.amnabd.nabdphone.action.RESTART_TUNNEL"
         private const val CHANNEL = "bridge"
         private const val NOTIF_ID = 1001

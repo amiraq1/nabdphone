@@ -227,10 +227,28 @@ class OneTaskAllowManagerTest {
         assertTrue(text.contains("user_action_required"))
         assertTrue(text.contains("ask_user_to_enable_one_task_allow"))
         assertTrue(text.contains("sensitive_app_blocked"))
-        // Normal reasons keep the simple shape.
+        // Standard refusals carry code, reason, retryable, and user_action.
         val simple = org.json.JSONObject(ToolsDispatcher.refusalText("self_app"))
         assertTrue(simple.getBoolean("refused"))
+        assertEquals("self_app", simple.getString("code"))
         assertEquals("self_app", simple.getString("reason"))
-        assertEquals(2, simple.length())
+        assertFalse(simple.getBoolean("retryable"))
+        assertEquals("ask_user_to_leave_nabdphone", simple.getString("user_action"))
+
+        // Transient errors are marked retryable=true with user_action="none".
+        val transientErr = org.json.JSONObject(ToolsDispatcher.refusalText("window_changed"))
+        assertEquals("window_changed", transientErr.getString("code"))
+        assertTrue(transientErr.getBoolean("retryable"))
+        assertEquals("none", transientErr.getString("user_action"))
+
+        // Allowlist refusals include code, reason, retryable=false, and user_action.
+        for (r in listOf("app_not_allowlisted", "reply_not_allowlisted")) {
+            val obj = org.json.JSONObject(ToolsDispatcher.refusalText(r))
+            assertTrue(obj.getBoolean("refused"))
+            assertEquals(r, obj.getString("code"))
+            assertEquals(r, obj.getString("reason"))
+            assertFalse(obj.getBoolean("retryable"))
+            assertEquals("ask_user_to_allowlist_app", obj.getString("user_action"))
+        }
     }
 }

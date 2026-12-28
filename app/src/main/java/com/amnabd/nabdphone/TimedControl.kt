@@ -37,6 +37,15 @@ class TimedControl(private val clock: () -> Long = System::currentTimeMillis) {
         disablePersisted()
     }
 
+    /**
+     * Unconditionally clears any in-memory timer and invokes [onRevoke] (which disables
+     * control_enabled and bumps the stop epoch) on Revoke All, regardless of timed vs manual mode.
+     */
+    fun revokeControl(onRevoke: () -> Unit) {
+        clear()
+        onRevoke()
+    }
+
     fun isActive(): Boolean = synchronized(lock) { expiresAtMs != null }
 
     fun remainingMs(): Long? = synchronized(lock) {
@@ -103,6 +112,7 @@ object TimedControlGate {
         val appCtx = ctx.applicationContext
         timer.resetOnProcessStart {
             Prefs.prefs(appCtx).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).commit()
+            Prefs.clearSessionAllowlists(appCtx)
         }
     }
 
@@ -113,6 +123,38 @@ object TimedControlGate {
         timer.clear()
         if (wasActive) {
             disableControl(ctx.applicationContext, "cleared")
+        }
+    }
+
+    @Synchronized
+    fun disableForScreenLock(ctx: Context) {
+        cancelScheduled()
+        timer.clear()
+        disableControl(ctx.applicationContext, "screen_locked")
+    }
+
+    @Synchronized
+    fun stopControl(ctx: Context, reason: String) {
+        val appCtx = ctx.applicationContext
+        val wasActive = Prefs.controlEnabled(appCtx) || timer.isActive()
+        cancelScheduled()
+        timer.clear()
+        if (wasActive) {
+            disableControl(appCtx, reason)
+        } else {
+            PhoneAccessibilityService.instance?.stopEpochTracker?.bump()
+        }
+        PhoneAccessibilityService.instance?.cancelActiveGesture()
+    }
+
+    @Synchronized
+    fun forceDisable(ctx: Context) {
+        val wasActive = timer.isActive()
+        cancelScheduled()
+        val appCtx = ctx.applicationContext
+        timer.revokeControl {
+            disableControl(appCtx, if (wasActive) "revoked" else null)
+            Prefs.clearSessionAllowlists(appCtx)
         }
     }
 
@@ -129,14 +171,17 @@ object TimedControlGate {
         expiryRunnable = null
     }
 
-    private fun disableControl(ctx: Context, reason: String) {
+    private fun disableControl(ctx: Context, reason: String?) {
         Prefs.prefs(ctx).edit()
             .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
             .commit()
-        PhoneAccessibilityService.instance?.touchGuard?.onPaused()
-        try {
-            OperationLog.append(ctx, "timed_control", "system", reason)
-        } catch (_: Exception) {
+        PhoneAccessibilityService.instance?.stopEpochTracker?.bump()
+        StopControlTileService.requestTileUpdate(ctx)
+        if (reason != null) {
+            try {
+                OperationLog.append(ctx, "timed_control", "system", reason)
+            } catch (_: Exception) {
+            }
         }
     }
 }

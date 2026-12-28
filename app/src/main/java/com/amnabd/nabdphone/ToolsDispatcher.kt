@@ -31,14 +31,39 @@ object ToolsDispatcher {
     fun scopeRefusal(tool: String, grantedScopes: Collection<String>): String? =
         if (requiredScope(tool) in grantedScopes) null else "insufficient_scope"
 
+    private data class ErrorMeta(val retryable: Boolean, val userAction: String)
+
+    private fun errorMeta(reason: String): ErrorMeta = when (reason) {
+        "window_changed", "stale_ref", "capture_timeout", "capture_failed", "read_failed",
+        "expected_screen_not_reached", "command_timeout" -> ErrorMeta(true, "none")
+        "app_not_allowlisted", "reply_not_allowlisted" -> ErrorMeta(false, "ask_user_to_allowlist_app")
+        "sensitive_app_blocked" -> ErrorMeta(false, "ask_user_to_enable_one_task_allow")
+        "paused" -> ErrorMeta(false, "ask_user_to_resume_bridge")
+        "control_disabled" -> ErrorMeta(false, "ask_user_to_enable_control")
+        "screen_locked" -> ErrorMeta(false, "ask_user_to_unlock_screen")
+        "funnel_control_disabled" -> ErrorMeta(false, "ask_user_to_switch_from_funnel_or_allow")
+        "self_app" -> ErrorMeta(false, "ask_user_to_leave_nabdphone")
+        "control_stopped" -> ErrorMeta(false, "ask_user_to_enable_control")
+        "accessibility_unavailable" -> ErrorMeta(false, "ask_user_to_enable_accessibility")
+        "notification_access_disabled" -> ErrorMeta(false, "ask_user_to_enable_notification_access")
+        "system_ui_active", "ime_visible", "overlay_present", "multi_window" -> ErrorMeta(true, "ask_user_to_clear_foreground_overlay")
+        else -> ErrorMeta(false, "none")
+    }
+
     /** Structured refusal text, the same shape the Android backend produces. */
-    fun refusalText(reason: String, detail: String? = null): String {
-        val obj = JSONObject().put("refused", true).put("reason", reason)
+    fun refusalText(reason: String, detail: String? = null, actionDispatched: Boolean = false): String {
+        val meta = errorMeta(reason)
+        val obj = JSONObject()
+            .put("refused", true)
+            .put("code", reason)
+            .put("reason", reason)
+            .put("retryable", meta.retryable)
+            .put("user_action", meta.userAction)
         if (!detail.isNullOrBlank()) obj.put("detail", detail)
+        if (actionDispatched) obj.put("action_dispatched", true)
         if (reason == "sensitive_app_blocked") {
             obj.put("app_protected", true)
                 .put("user_action_required", true)
-                .put("user_action", "ask_user_to_enable_one_task_allow")
                 .put(
                     "message",
                     "هذا التطبيق محمي. المستخدم وحده يستطيع فتح تطبيق نبض فون وتفعيل «السماح المؤقت لمهمة واحدة» لهذا التطبيق. " +
@@ -87,8 +112,15 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_get_tree",
-            "Return the foreground app screen tree as JSON text. Refused when paused, foreground unknown, or sensitive.",
-            objectSchema(JSONObject())
+            "Return the foreground app screen tree as JSON text. Use mode='interactive' for a compact list of actionable elements with snapshot_id and ref_id. Refused when paused, foreground unknown, or sensitive.",
+            objectSchema(
+                JSONObject().put(
+                    "mode",
+                    JSONObject().put("type", "string").put("enum", JSONArray().put("full").put("interactive"))
+                        .put("default", "full")
+                        .put("description", "full (default) returns the complete tree; interactive returns actionable elements with snapshot_id and ref_id")
+                )
+            )
         ),
         Triple(
             "phone_screenshot",
@@ -118,9 +150,10 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_click",
-            "Click an element. Give exactly one of node_id (from phone_get_tree), resource_id, text, description, or x and y (0..1) with layout_direction (rtl or ltr, must match the screen). Refused with ambiguous_match if several elements match. Needs phone:control and the control switch on.",
+            "Click an element. Give snapshot_id + ref_id (from mode='interactive'), or exactly one of node_id, resource_id, text, description, or x and y (0..1) with layout_direction (rtl or ltr). Refused with stale_ref if the snapshot or element changed. Needs phone:control and the control switch on.",
             objectSchema(
                 JSONObject()
+                    .put("snapshot_id", str()).put("ref_id", str())
                     .put("node_id", str()).put("resource_id", str()).put("text", str()).put("description", str())
                     .put("x", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
                     .put("y", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
@@ -129,18 +162,20 @@ object ToolsDispatcher {
         ),
         Triple(
             "phone_type",
-            "Type text into an editable field chosen by node_id, resource_id, text or description. Refused for password and OTP/PIN/CVV fields.",
+            "Type text into an editable field chosen by snapshot_id + ref_id, or node_id, resource_id, text or description. Refused for password and OTP/PIN/CVV fields.",
             objectSchema(
                 JSONObject()
+                    .put("snapshot_id", str()).put("ref_id", str())
                     .put("node_id", str()).put("resource_id", str()).put("text", str()).put("description", str())
                     .put("value", JSONObject().put("type", "string").put("maxLength", ControlTools.MAX_TYPE_CHARS))
             ).put("required", JSONArray().put("value"))
         ),
         Triple(
             "phone_scroll",
-            "Scroll the screen or the scrollable node node_id up, down, left or right.",
+            "Scroll the screen or the scrollable node (snapshot_id + ref_id or node_id) up, down, left or right.",
             objectSchema(
                 JSONObject().put("direction", JSONObject().put("type", "string").put("enum", JSONArray().put("up").put("down").put("left").put("right")))
+                    .put("snapshot_id", str()).put("ref_id", str())
                     .put("node_id", str())
             ).put("required", JSONArray().put("direction"))
         ),

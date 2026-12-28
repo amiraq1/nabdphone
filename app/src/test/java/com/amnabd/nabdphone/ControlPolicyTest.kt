@@ -77,4 +77,47 @@ class ControlPolicyTest {
     @Test fun refusesSystemUiForeground() {
         assertEquals("system_ui_active", ControlPolicy.refusal(false, true, control, WindowPolicy.SYSTEM_UI_PACKAGE, emptyList(), okWindows, false))
     }
+
+    @Test fun refusesControlInFunnelByDefaultUnlessAllowed() {
+        assertEquals(
+            "funnel_control_disabled",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, netMode = NetMode.FUNNEL, allowControlInFunnel = false)
+        )
+        assertNull(
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, netMode = NetMode.FUNNEL, allowControlInFunnel = true)
+        )
+        assertNull(
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, netMode = NetMode.TAILNET, allowControlInFunnel = false)
+        )
+    }
+
+    @Test fun refusesControlWhenScreenLocked() {
+        assertEquals(
+            "screen_locked",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, screenLocked = true)
+        )
+    }
+
+    @Test fun sessionAllowlistBlocksEmptyAndNonAllowlistedApps() {
+        // Empty allowlist blocks control inside apps.
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = emptySet())
+        )
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.launchRefusal(app, emptyList(), allowedPackages = emptySet())
+        )
+        // Non-allowlisted app is blocked; allowlisted app passes.
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = setOf("com.other.app"))
+        )
+        assertNull(
+            ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = setOf(app))
+        )
+        assertNull(
+            ControlPolicy.launchRefusal(app, emptyList(), allowedPackages = setOf(app))
+        )
+    }
 }

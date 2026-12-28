@@ -96,6 +96,9 @@ sealed interface PairingCheck {
 
     /** The correct code, but another client already claimed this pairing session. */
     object Conflict : PairingCheck
+
+    /** The claim could not be persisted; approval is refused fail-closed, no code is issued. */
+    object StorageFailed : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
 }
 
@@ -192,12 +195,18 @@ interface BridgeBackend : OAuthPort {
     fun isPairingWindowOpen(nowMs: Long): Boolean
 
     /**
-     * Called by the router after an authorization-code exchange actually issued tokens.
-     * This — not consent approval — is when the pairing code is burned and the window closes,
-     * so a client whose token exchange fails can retry inside the same window instead of
-     * hitting pairing_closed. Default: nothing to burn (test fakes override to mirror Android).
+     * Exchanges an authorization code and, when tokens are issued to the client that claimed
+     * the live pairing session, completes that session (burn pairing code, close window,
+     * invalidate other pending codes) as ONE atomic step. Consent approval alone burns
+     * nothing, so a client whose token exchange fails can retry inside the same window
+     * instead of hitting pairing_closed; but exchange and completion must not be separable,
+     * or two concurrent exchanges could both succeed before invalidation runs.
+     * Default: plain exchange, nothing to complete (simple test fakes).
      */
-    fun onPairingTokenIssued(clientId: String) {}
+    fun exchangeAuthorizationCodeAndCompletePairing(
+        code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
+        clientSecret: String?, nowMs: Long
+    ): TokenOutcome = exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
     fun isPaused(): Boolean
     fun callTool(name: String, arguments: JSONObject?): ToolOutcome
 

@@ -15,11 +15,21 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
     var windowForcedOpen = true
     val window = PairingWindowController(MemoryWindowStore())
     var pairingUnavailable = false
-    /** Mirrors AndroidBridgeBackend's atomic claim, bound to [pairingIssuedAtMs]. */
-    var pairingIssuedAtMs = 1_000L
-    var pairingClaim: PairingClaim? = null
+    /** The real PairingGate over in-memory state, so claim/exchange atomicity mirrors Android. */
+    val pairingStore = MemoryPairingStateStore()
+    val gate = PairingGate(
+        store = pairingStore,
+        invalidatePendingCodes = { store.invalidatePendingAuthorizationCodes() },
+        closeWindow = { window.close() },
+        burnCode = { pairingExpired = true }
+    )
+    val pairingClaim: PairingClaim? get() = gate.currentState()?.claim
     val limiter = PairingRateLimiter()
-    val logs = mutableListOf<Triple<String, String, String>>()
+    val logs = java.util.Collections.synchronizedList(mutableListOf<Triple<String, String, String>>())
+
+    init {
+        gate.openSession(1_000L)
+    }
 
     override fun registerClient(
         name: String?, redirectUris: List<String>, scope: String?, nowMs: Long,
@@ -32,6 +42,9 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
     override fun exchangeAuthorizationCode(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long) =
         store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
 
+    override fun exchangeAuthorizationCodeAndCompletePairing(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long): TokenOutcome =
+        gate.exchangeAndComplete { store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs) }
+
     override fun rotateRefreshToken(refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long) =
         store.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs)
 
@@ -40,51 +53,40 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
         store.revokeToken(token, clientId, clientSecret)
 
     override fun revokeAll() {
-        store.revokeAll()
-        window.close()
+        synchronized(gate.lock) {
+            store.revokeAll()
+            gate.cancelSession(invalidatePending = false, burn = true)
+        }
     }
     override fun listClients() = store.listClients()
     override fun clientCount() = store.clientCount()
 
     override fun checkPairingCode(code: String, clientId: String, nowMs: Long): PairingCheck {
-        if (pairingExpired) return PairingCheck.Expired
-        if (pairingUnavailable) return PairingCheck.Unavailable
-        if (limiter.isLocked(nowMs)) return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
-        // Same normalization the real backend applies (PairingCodes.matches).
-        return if (PairingDigits.normalize(code) == PairingDigits.normalize(pairingCode)) {
-            // Mirrors AndroidBridgeBackend: first correct presentation claims the session for
-            // that client; same client may retry, another client conflicts. Consent alone
-            // burns nothing; code and window die only when tokens are issued.
-            when (val decision = PairingClaims.decide(pairingClaim, clientId, pairingIssuedAtMs)) {
-                is PairingClaimDecision.Conflict -> PairingCheck.Conflict
-                is PairingClaimDecision.Allow -> {
-                    pairingClaim = decision.claim
-                    limiter.recordSuccess()
-                    PairingCheck.Ok
-                }
+        synchronized(gate.lock) {
+            if (pairingExpired) return PairingCheck.Expired
+            if (pairingUnavailable) return PairingCheck.Unavailable
+            if (limiter.isLocked(nowMs)) return PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
+            // Same normalization the real backend applies (PairingCodes.matches).
+            return if (PairingDigits.normalize(code) == PairingDigits.normalize(pairingCode)) {
+                val result = gate.claim(clientId)
+                if (result == PairingCheck.Ok) limiter.recordSuccess()
+                result
+            } else if (limiter.recordFailure(nowMs)) {
+                PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
+            } else {
+                PairingCheck.Invalid
             }
-        } else if (limiter.recordFailure(nowMs)) {
-            PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
-        } else {
-            PairingCheck.Invalid
         }
     }
 
     override fun isPairingWindowOpen(nowMs: Long): Boolean = windowForcedOpen || window.isOpen(nowMs)
 
-    override fun onPairingTokenIssued(clientId: String) {
-        // Mirrors AndroidBridgeBackend: only the claiming client completes the session.
-        if (!PairingClaims.completesSession(pairingClaim, clientId, pairingIssuedAtMs)) return
-        store.invalidatePendingAuthorizationCodes()
-        pairingClaim = null
-        pairingExpired = true // the code is burned
-        window.close() // one pairing per window, completed
-    }
-
-    /** Simulates generating a fresh code/window: new session, claim cleared. */
+    /**
+     * Simulates «رمز جديد»: a fresh session (new UUID) that cancels the previous attempt —
+     * pending authorization codes are invalidated and the old claim dies.
+     */
     fun rotatePairingCode(newIssuedAtMs: Long) {
-        pairingIssuedAtMs = newIssuedAtMs
-        pairingClaim = null
+        gate.openSession(newIssuedAtMs)
         pairingExpired = false
     }
 
@@ -469,7 +471,7 @@ class HttpRouterTest {
 
         // Fresh token at the advanced clock, then Revoke All kills client+token. Re-authorizing
         // needs a fresh pairing code: the first one was burned when its tokens were issued.
-        backend.pairingExpired = false
+        backend.rotatePairingCode(now)
         val (access2, _) = tokenPair(router, clientId, secret)
         assertEquals(200, mcpCall(router, access2, """{"jsonrpc":"2.0","id":3,"method":"ping"}""").status)
         backend.revokeAll()
@@ -849,7 +851,7 @@ class HttpRouterTest {
             )
         )
         assertEquals(401, failed.status)
-        backend.pairingExpired = false
+        // Same claimed session: re-consent and exchange succeed without a new code.
         tokenPair(router, clientId, secret)
 
         val events = backend.logs.map { it.first to it.third }
@@ -1279,17 +1281,17 @@ class HttpRouterTest {
         assertEquals(200, exchange(router, aId, aSecret, secondCode).status)
     }
 
-    @Test fun staleIssuanceDoesNotCloseNewerWindow() {
+    @Test fun newWindowCancelsPreviousAttemptAndStaleCodeCannotExchange() {
         val (backend, router) = newRouter()
         val (aId, aSecret) = register(router, "ClientA")
         val (bId, bSecret) = register(router, "ClientB")
         val codeA = authorizeCode(router, aId) // A claims session 1
-        backend.rotatePairingCode(2_000L) // user generates a fresh code: session 2
+        backend.rotatePairingCode(2_000L) // «رمز جديد» cancels session 1, pending codes included
         val codeB = authorizeCode(router, bId) // B claims session 2
-        // A's still-pending code exchanges: tokens issue, but B's newer window must survive.
-        assertEquals(200, exchange(router, aId, aSecret, codeA).status)
+        // Policy: A's pending code died with its session; the newer window is unaffected.
+        assertEquals(400, exchange(router, aId, aSecret, codeA).status)
         assertFalse(backend.pairingExpired)
-        assertEquals(PairingClaim(bId, 2_000L), backend.pairingClaim)
+        assertEquals(bId, backend.pairingClaim?.clientId)
         // B completes its own session normally.
         assertEquals(200, exchange(router, bId, bSecret, codeB).status)
         assertTrue(backend.pairingExpired)
@@ -1305,6 +1307,81 @@ class HttpRouterTest {
         assertEquals(200, exchange(router, aId, aSecret, codeA).status)
         // B's pre-obtained code was invalidated by A's completed pairing.
         assertEquals(400, exchange(router, bId, bSecret, codeB).status)
+    }
+
+    /** Runs [tasks] on parallel threads released together; returns their results in order. */
+    private fun <T> concurrently(tasks: List<() -> T>): List<T> {
+        val ready = java.util.concurrent.CountDownLatch(tasks.size)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val results = arrayOfNulls<Any?>(tasks.size)
+        val errors = java.util.Collections.synchronizedList(mutableListOf<Throwable>())
+        val threads = tasks.mapIndexed { i, task ->
+            Thread {
+                ready.countDown()
+                go.await()
+                try { results[i] = task() } catch (t: Throwable) { errors.add(t) }
+            }.apply { start() }
+        }
+        ready.await()
+        go.countDown()
+        threads.forEach { it.join(30_000) }
+        assertTrue("worker errors: $errors", errors.isEmpty())
+        @Suppress("UNCHECKED_CAST")
+        return results.map { it as T }
+    }
+
+    @Test fun concurrentExchangesOfTwoCodesForClaimedClientIssueExactlyOneTokenFamily() {
+        val (_, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        // Same claimed client approves twice (retry path), holding two pending codes.
+        val code1 = authorizeCode(router, aId)
+        val code2 = authorizeCode(router, aId)
+        val statuses = concurrently(listOf(
+            { exchange(router, aId, aSecret, code1).status },
+            { exchange(router, aId, aSecret, code2).status }
+        ))
+        // Exchange + completion are atomic: exactly one succeeds, the other code is invalidated.
+        assertEquals(listOf(200, 400), statuses.sorted())
+    }
+
+    @Test fun concurrentStaleExchangeLosesToNewerSessionCompletion() {
+        val (backend, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        val (bId, bSecret) = register(router, "ClientB")
+        val codeA = authorizeCode(router, aId) // session 1
+        backend.rotatePairingCode(2_000L) // cancels session 1
+        val codeB = authorizeCode(router, bId) // session 2, claimed by B
+        val statuses = concurrently(listOf(
+            { exchange(router, aId, aSecret, codeA).status },
+            { exchange(router, bId, bSecret, codeB).status }
+        ))
+        assertEquals(400, statuses[0]) // stale code rejected
+        assertEquals(200, statuses[1]) // newer session completes
+        assertTrue(backend.pairingExpired)
+    }
+
+    @Test fun claimStorageFailureRefusesApprovalFailClosed() {
+        val (backend, router) = newRouter()
+        val (aId, _) = register(router, "ClientA")
+        val (bId, _) = register(router, "ClientB")
+        backend.pairingStore.failWrites = true // commit() fails
+        val refused = approve(router, aId)
+        assertEquals(503, refused.status)
+        assertTrue(backend.logs.any { it.third == "error:pairing_storage_failed" })
+        assertNull(backend.pairingClaim) // nothing half-claimed
+        // Storage recovers: A can claim, and B is then refused as a second client.
+        backend.pairingStore.failWrites = false
+        assertEquals(302, approve(router, aId).status)
+        assertEquals(403, approve(router, bId).status)
+    }
+
+    @Test fun openingNewWindowWhileApprovalPendingInvalidatesPendingCodes() {
+        val (backend, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        val codeA = authorizeCode(router, aId)
+        backend.rotatePairingCode(2_000L)
+        assertEquals(400, exchange(router, aId, aSecret, codeA).status)
+        assertNull(backend.pairingClaim)
     }
 
     @Test fun clientNameCannotInjectFakeLogLines() {

@@ -10,6 +10,8 @@
     <string name="notif_text_tunnel_failed">تعذّر تشغيل النفق (الوصول المحلي يعمل)</string>
     <string name="notif_text_paused">متوقف مؤقتاً</string>
     <string name="notif_pause">إيقاف مؤقت</string>
+    <string name="notif_stop_control">إيقاف التحكم</string>
+    <string name="tile_stop_control">إيقاف التحكم</string>
     <string name="notif_bind_failed_title">تعذّر تشغيل الجسر</string>
     <string name="notif_bind_failed_text">المنفذ 8765 مشغول بتطبيق آخر أو تعذّر الربط. لم يبدأ الخادم.</string>
     <string name="pairing_status_valid">صالح لمدة %1$s</string>

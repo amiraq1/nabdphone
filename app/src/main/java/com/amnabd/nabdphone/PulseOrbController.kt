@@ -529,7 +529,6 @@ internal class PulseOrbController(
                 prefs.edit().putBoolean(Prefs.KEY_PAUSE, false).apply()
                 ContextCompat.startForegroundService(service, Intent(service, BridgeService::class.java))
             } else {
-                ApprovalGate.queue.cancelAll()
                 val pauseIntent = Intent(service, BridgeService::class.java).setAction(BridgeService.ACTION_PAUSE)
                 ContextCompat.startForegroundService(service, pauseIntent)
             }
@@ -540,37 +539,7 @@ internal class PulseOrbController(
         evaluate()
     }
 
-    private fun decidePending(approve: Boolean) {
-        // Never decide from a cached request: re-read the queue now so a request that was never
-        // displayed (safePending fallback) or a stale cache cannot be approved/denied.
-        val displayedId = if (visual == OrbVisualState.APPROVAL) pendingRequest?.requestId else null
-        val current = safePending()
-        val allowed = orbApprovalDecisionAllowed(
-            displayedId,
-            current?.requestId,
-            current?.expiresAtMs,
-            System.currentTimeMillis(),
-            SystemClock.uptimeMillis(),
-            touchGuardUntilMs
-        )
-        if (!allowed || current == null) {
-            // Refuse, then re-sync: nothing is decided and no notification is cancelled.
-            evaluate()
-            return
-        }
-        var decided = false
-        try {
-            decided = ApprovalGate.queue.decide(current.requestId, approve)
-        } catch (_: Exception) {
-            decided = false
-        }
-        if (decided) {
-            try {
-                ApprovalGate.cancelNotification(service, current.requestId)
-            } catch (_: Exception) {
-                // ignore: the decision itself already landed
-            }
-        }
+    private fun decidePending(@Suppress("UNUSED_PARAMETER") approve: Boolean) {
         expansion = OrbExpansion(false, SystemClock.uptimeMillis())
         evaluate()
     }
@@ -774,11 +743,7 @@ internal class PulseOrbController(
         )
     }
 
-    private fun safePending(): ApprovalRequest? = try {
-        ApprovalGate.queue.pending().firstOrNull()
-    } catch (_: Exception) {
-        null
-    }
+    private fun safePending(): ApprovalRequest? = null
 
     private fun orbToolLabel(tool: String?): String {
         val name = tool.orEmpty().trim().lowercase(Locale.ROOT)

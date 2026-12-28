@@ -18,9 +18,14 @@ object ControlPolicy {
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
         approvalPending: Boolean = false,
-        allow: OneTaskAllowManager? = null
+        allow: OneTaskAllowManager? = null,
+        netMode: NetMode = NetMode.LOCAL_ONLY,
+        allowControlInFunnel: Boolean = true,
+        screenLocked: Boolean = false,
+        allowedPackages: Set<String>? = null
     ): String? = refusalWithDetail(
-        paused, controlEnabled, scopes, foregroundPackage, extras, windows, allowOwnIndicator, approvalPending, allow
+        paused, controlEnabled, scopes, foregroundPackage, extras, windows,
+        allowOwnIndicator, approvalPending, allow, netMode, allowControlInFunnel, screenLocked, allowedPackages
     )?.reason
 
     fun refusalWithDetail(
@@ -32,18 +37,28 @@ object ControlPolicy {
         windows: List<WindowModel>?,
         allowOwnIndicator: Boolean = false,
         approvalPending: Boolean = false,
-        allow: OneTaskAllowManager? = null
+        allow: OneTaskAllowManager? = null,
+        netMode: NetMode = NetMode.LOCAL_ONLY,
+        allowControlInFunnel: Boolean = true,
+        screenLocked: Boolean = false,
+        allowedPackages: Set<String>? = null
     ): WindowPolicy.Refusal? {
         if (paused) return WindowPolicy.Refusal("paused")
         if (!controlEnabled) return WindowPolicy.Refusal("control_disabled")
+        if (screenLocked) return WindowPolicy.Refusal("screen_locked")
+        if (netMode == NetMode.FUNNEL && !allowControlInFunnel) return WindowPolicy.Refusal("funnel_control_disabled")
         if (Scope.CONTROL !in scopes) return WindowPolicy.Refusal("insufficient_scope")
         if (approvalPending) return WindowPolicy.Refusal("approval_pending")
         if (foregroundPackage == WindowPolicy.SYSTEM_UI_PACKAGE) return WindowPolicy.Refusal("system_ui_active")
         if (foregroundPackage.isNullOrBlank()) return WindowPolicy.Refusal("unknown_foreground")
         if (ReadPolicy.isSelf(foregroundPackage)) return WindowPolicy.Refusal("self_app")
+        val oneTaskPermitted = allow?.permitsControl(foregroundPackage) == true
         if (SensitiveApps.isSensitive(foregroundPackage, extras)) {
             if (allow == null) return WindowPolicy.Refusal("sensitive_app")
-            if (!allow.permitsControl(foregroundPackage)) return WindowPolicy.Refusal("sensitive_app_blocked")
+            if (!oneTaskPermitted) return WindowPolicy.Refusal("sensitive_app_blocked")
+        }
+        if (allowedPackages != null && !oneTaskPermitted && foregroundPackage !in allowedPackages) {
+            return WindowPolicy.Refusal("app_not_allowlisted")
         }
         // No window list means the screen could not be inspected: fail closed.
         if (windows == null) return WindowPolicy.Refusal("unknown_foreground")
@@ -74,7 +89,12 @@ object ControlPolicy {
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
     /** Whether [pkg] may be opened by phone_open_app or a command's launch step. Never this app, never a sensitive one unless allowed. */
-    fun launchRefusal(pkg: String?, extras: List<String>, allow: OneTaskAllowManager? = null): String? = when {
+    fun launchRefusal(
+        pkg: String?,
+        extras: List<String>,
+        allow: OneTaskAllowManager? = null,
+        allowedPackages: Set<String>? = null
+    ): String? = when {
         pkg.isNullOrBlank() || pkg.length > 255 || !packagePattern.matches(pkg) -> "invalid_package"
         ReadPolicy.isSelf(pkg) -> "self_app"
         SensitiveApps.isSensitive(pkg, extras) -> when {
@@ -82,6 +102,7 @@ object ControlPolicy {
             allow.permitsControl(pkg) -> null
             else -> "sensitive_app_blocked"
         }
+        allowedPackages != null && pkg !in allowedPackages -> "app_not_allowlisted"
         else -> null
     }
 }

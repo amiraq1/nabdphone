@@ -3,7 +3,8 @@ package com.amnabd.nabdphone
 /** Persistence for the pairing-window deadline (SharedPreferences on Android, memory in tests). */
 interface WindowStore {
     fun until(): Long
-    fun setUntil(valueMs: Long)
+    /** Synchronous write; false means the deadline was not persisted. */
+    fun setUntil(valueMs: Long): Boolean
 }
 
 /**
@@ -14,13 +15,13 @@ interface WindowStore {
  */
 class PairingWindowController(private val store: WindowStore) {
 
+    /** Returns the deadline, or 0 when it could not be persisted (window must stay closed). */
     fun open(nowMs: Long): Long {
         val until = nowMs + DURATION_MS
-        store.setUntil(until)
-        return until
+        return if (store.setUntil(until)) until else 0L
     }
 
-    fun close() = store.setUntil(0L)
+    fun close(): Boolean = store.setUntil(0L)
 
     /**
      * Open only while the deadline is in the future AND not further away than one window length
@@ -43,5 +44,5 @@ class PairingWindowController(private val store: WindowStore) {
 /** In-memory store, used by tests and by fakes. */
 class MemoryWindowStore(private var value: Long = 0L) : WindowStore {
     override fun until(): Long = value
-    override fun setUntil(valueMs: Long) { value = valueMs }
+    override fun setUntil(valueMs: Long): Boolean { value = valueMs; return true }
 }

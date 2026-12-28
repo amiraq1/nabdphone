@@ -1,3 +1,146 @@
+# Verification - Remove stop-on-touch (`refactor/remove-touch-stop`)
+
+- Removed the immediate stop-on-real-touch path entirely: `TouchWatchOverlay`, `SyntheticTouchTracker`,
+  `TouchStopGuard`, the `user_touch` / `touch_monitor_unavailable` refusals, and the
+  `TouchWatchOverlay.WINDOW_TITLE` overlay exemption. Touching the screen no longer halts a control
+  session or refuses subsequent commands.
+- Explicit stops are unchanged and independent of any touch overlay: notification "Stop Control"
+  action and Quick Settings Tile (`TimedControlGate.stopControl`, PR #53), in-app stop buttons,
+  screen lock (`disableForScreenLock`), timer expiry, pause, and revoke-all (`forceDisable`).
+  Each bumps `ControlStopEpoch`, cancels the active gesture wait (`cancelActiveGesture()`), and
+  in-flight requests refuse with `control_stopped` even if control is re-enabled immediately.
+- Allowlist / sensitive-app guard, timed control, and `self_app` refusal are untouched.
+- JVM tests: `TouchStopGuardTest` removed; stop-epoch behaviour is covered by
+  `ControlStopEpochTest`, `StopControlTest`, and `TimedControlTest`; overlay policy by
+  `WindowPolicyTest.ownIndicatorOverlayAllowedOnlyWhenExplicitlyAllowed`.
+- Not yet verified on a real device for this change: that touching the screen during/between
+  control commands no longer stops the session, and that notification/QS-tile stop still halts
+  an in-flight command immediately. Owner to verify on device before merge. (Notification/QS-tile
+  stop itself was device-verified in PR #53, before this removal.)
+- Historical sections below describe earlier builds that still had stop-on-touch; they are kept
+  as a record and do not describe current behaviour.
+
+# Verification - Stop Control Notification Action & Quick Settings Tile (`feat/stop-tile-and-notification`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Verified on real device
+
+- **Persistent notification `إيقاف التحكم` (`BridgeService.ACTION_STOP_CONTROL`)**:
+  - Uses `VISIBILITY_PRIVATE` + `setPublicVersion` so the lock screen only shows the title (`جسر نبض فون`) and `إيقاف التحكم` action (no hostnames, IPs, URLs, pairing codes, or app names).
+  - After `phone_scroll` (`ok: true`) and opening the notification shade via `adb shell cmd statusbar expand-notifications` (`control_enabled: true`, `control_mode: timed`), tapping `إيقاف التحكم` immediately set `control_enabled=false`, `control_mode=off`, kept `paused=false` and `bridge_running=true`.
+  - When pulling down the notification shade manually during an active `phone_scroll` loop, `stop_source=user_touch deviceId=5` arrived first (on the shade-pull touch) and halted the session at `NOTIF_SCROLL_17` with `user_touch`.
+- **Quick Settings Tile `إيقاف التحكم` (`StopControlTileService`)**:
+  - After `phone_scroll` (`ok: true`) and opening Quick Settings via `adb shell cmd statusbar expand-settings` (`control_enabled: true`, `control_mode: timed`), tapping the `إيقاف التحكم` tile immediately set `control_enabled=false`, `control_mode=off`, kept `paused=false` and `bridge_running=true`.
+- **Lock screen**:
+  - Tapping `إيقاف التحكم` in the notification and the `إيقاف التحكم` Quick Settings Tile on the lock screen did not enable or resume control (`control_enabled=false`, `control_mode=off`, `paused=false`, `bridge_running=true`), and `phone_scroll` remained refused with `screen_locked`.
+
+## Not proven on this device
+
+- `adb shell cmd statusbar click-tile` (even after `add-tile`) did not trigger `TileService.onClick()` on Xiaomi MIUI Control Center, so no-touch `click-tile` isolation was not proven on this device.
+
+## Refusal code after button stop
+
+- When `TimedControlGate.stopControl` runs without a prior `user_touch`, `control_enabled` becomes `false` (`touchGuard.isHalted()` remains `false`), so subsequent control calls refuse with `control_disabled` (verified in `StopControlTest`). When the user physically taps the screen to pull the shade/tap the button, `TouchWatchOverlay` also fires `user_touch`.
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`StopControlTest.tileStateReflectsControlActiveOnlyAndActionsAreDistinct`, `StopControlTest.stopDuringInFlightWaitCancelsImmediatelyAndNeverResumesControl`).
+
+---
+# Verification - Final `main` (`7c988f9`) Real-Device Run
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`.
+Built & installed `main` (`7c988f9`, Merge PR #51) via `installDebug` without wiping data.
+
+## Verified on real device (`main` `7c988f9`)
+
+1. **Touch during scrolling (5/5 attempts, control re-enabled each time)**:
+   - Attempt 1: stopped at `A1_SCROLL_13` with `user_touch`, `control_enabled=false`.
+   - Attempt 2: stopped at `A2_SCROLL_6` with `user_touch`, `control_enabled=false`.
+   - Attempt 3: stopped at `A3_SCROLL_15` with `user_touch`, `control_enabled=false`.
+   - Attempt 4: stopped at `A4_SCROLL_5` with `user_touch`, `control_enabled=false`.
+   - Attempt 5: stopped at `A5_SCROLL_6` with `user_touch`, `control_enabled=false`.
+2. **Touch between two commands**:
+   - `phone_status` became `"control_enabled": false`, `"control_mode": "off"`.
+   - Next `phone_scroll` refused with `{"refused":true,"code":"user_touch","reason":"user_touch","retryable":false,"user_action":"ask_user_to_resume_after_touch"}` (`isError: true`).
+3. **Screen lock (`phone_status`: `"foreground_state":"locked"`, `"foreground_package":"com.android.systemui"`, `"control_enabled":false`)**:
+   - `phone_get_notifications`: refused with `screen_locked` (`isError: true`).
+   - `phone_get_tree` (`mode="full"`): refused with `screen_locked` (`isError: true`).
+   - `phone_get_tree` (`mode="interactive"`): refused with `screen_locked` (`isError: true`).
+   - `phone_screenshot`: refused with `screen_locked` (`isError: true`).
+   - `phone_scroll`: refused with `screen_locked` (`isError: true`).
+4. **10 consecutive `phone_scroll` commands without touch**:
+   - `9/10` succeeded (`ok: true`); `SCROLL_4` returned retryable `window_changed`; `0` false `user_touch` stops; `phone_status` remained `"control_enabled": true`, `"control_mode": "timed"`.
+
+---
+# Verification - Synthetic Touch `deviceId = -1` Fix (`fix/synthetic-touch-device-id`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Real-device diagnosis & verification
+
+- **Real touch `deviceId` on `23078PND5G`**: Logged `ACTION_OUTSIDE deviceId=5` (neither `0` nor `-1`) before applying the fix; temporary log removed afterwards.
+- **10 consecutive `phone_scroll` without touch**: `10/10` succeeded (`ok: true`, `0` false `user_touch` stops; also verified `35/35` and `60/60` in follow-up scroll loops with `0` false `user_touch` stops).
+- **10 consecutive coordinate `phone_click` without touch** (`x: 0.5, y: 0.12, layout_direction: "rtl"`): `10/10` succeeded (`target: "coordinates"`, `ok: true`, `0` false stops); `phone_status` remained `"control_enabled": true`, `"control_mode": "timed"`.
+- **Touch between commands**: `phone_status` became `"control_enabled": false`, `"control_mode": "off"`, and the next `phone_scroll` refused with `{"refused":true,"code":"user_touch","reason":"user_touch","retryable":false,"user_action":"ask_user_to_resume_after_touch"}`.
+- **Touch during scrolling**: Stopped on user touch at `TOUCH_DURING_15` with `user_touch`, and `phone_status` became `"control_enabled": false`, `"control_mode": "off"`.
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`TouchStopGuardTest.syntheticDeviceIdMinusOneIgnoredOnceDuringGestureAndHaltsOutsideOrOnSecondEvent`).
+
+---
+# Verification - Screen Lock Read Refusal (`fix/screen-lock-read-refusal`)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`. Nothing was merged.
+
+## Verified on real device
+
+- **Screen lock (`phone_status`)**: `"foreground_state":"locked"`, `"foreground_package":"com.android.systemui"`, `"control_enabled":false`.
+- **`phone_get_notifications` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_reply_notification` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_preview_command` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_tree` (`mode="full"`) (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_tree` (`mode="interactive"`) (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_screenshot` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_scroll` (locked)**: Refused with `{"refused":true,"code":"screen_locked","reason":"screen_locked","retryable":false,"user_action":"ask_user_to_unlock_screen"}` (`isError: true`).
+- **`phone_get_notifications` (after unlock)**: Succeeded (`isError: false`, `14,650` chars).
+- **`phone_wait` (500 ms, unlocked)**: Succeeded (`{"ms":500,"ok":true,"tool":"phone_wait"}`), `control_enabled` remained `true`.
+
+## JVM tests
+
+- `./gradlew.bat --no-daemon :app:testDebugUnitTest`: passed (`ReadPolicyTest.screenLockedRefusesReadsEvenWhenPackageUnknownOrAllowed`, `NotificationFilterTest.notificationReadAndReplyAreRefusedWhenScreenLocked`).
+
+## Known issue (inherited from `main` `cc46dcd`)
+
+- **`phone_scroll` false `user_touch` (`deviceId=-1`)**: On `23078PND5G`, `phone_scroll` triggered a false `user_touch` (`1/1` on diagnostic run) because `TouchWatchOverlay` received `ACTION_OUTSIDE` with `deviceId=-1` (`KeyCharacterMap.VIRTUAL_KEYBOARD`) during `dispatchGesture`, while `SyntheticTouchTracker` (merged from `main` PR #49) only ignores `deviceId == 0`. To be fixed in a separate PR.
+- Touch-between-commands using `phone_scroll` was blocked by this `deviceId=-1` issue on this run (though touch-between-commands and touch-during-`phone_wait` were verified on PR #49).
+
+---
+# Verification - Phase 0 Real-Device Check (main + TouchWatchOverlay fix)
+
+Date: 2026-12-27. Device: `23078PND5G` (Android 16, API 36, ADB `CEBIIVXCPB8T5HPZ`) via `adb forward tcp:8765 tcp:8765`.
+
+## Verified on real device
+
+- **OAuth 2.1 + PKCE (`http://127.0.0.1:8765`)**: Dynamic client registration (`/oauth/register`), browser consent + pairing code, authorization code exchange (`/oauth/token`, `scope=phone:read phone:control`).
+- **MCP `initialize` & `phone_status`**: Negotiated `2025-06-18`; `phone_status` returned live state (`paused: false`, `guard_on: true`, `accessibility_enabled: true`, `bridge_running: true`).
+- **`phone_global_action` (`action: "home"`)**: Executed on device (`isError: false`, `{"action":"home","ok":true,"tool":"phone_global_action"}`). Also verified fail-closed refusals on device for `funnel_control_disabled` (while `NetMode.FUNNEL` was active with `allow_control_in_funnel=false`) and `self_app` (while NabdPhone was in foreground).
+- **`phone_get_tree`**: Returned full live accessibility tree (`isError: false`, 9,613 chars).
+- **`phone_screenshot`**: Returned live JPEG image content (`isError: false`, `type: "image"`, `mimeType: "image/jpeg"`, 258,840 base64 chars). During Phase 0 testing, `TouchWatchOverlay` (0x0 `TYPE_ACCESSIBILITY_OVERLAY`) had `root == null` so `WindowPolicy` saw `TYPE_ACCESSIBILITY_OVERLAY:?` and refused screenshots; fixed by setting `TouchWatchOverlay.WINDOW_TITLE` on `LayoutParams.title` and matching it in `TouchWatchOverlay.resolveWindowPackage()` only when `type == TYPE_ACCESSIBILITY_OVERLAY`, `isAttached == true`, and bounds are `<= 4x4 px`.
+- **`force-stop` reset**: Verified on device in both 15-minute timed mode and manual mode that `control_enabled` returns disabled after `force-stop`.
+- **Phase 1 `phone_status` & structured errors**: Verified on device (`foreground_state`, `foreground_package`, `control_enabled`, `control_mode`, `control_remaining_ms`, `net_mode`, `allow_control_in_funnel`; and structured `code`, `reason`, `retryable`, `user_action` on refusals).
+- **Session allowlist & `revokeAll` end-to-end**: Verified on device: empty `controlAllowlist` refuses `phone_scroll` and `phone_open_app` with `app_not_allowlisted`; adding `com.android.settings` allows `phone_scroll`; holding `revokeAll` immediately returns `401` on existing token, sets `control_enabled=false`, and clears `control_allowlist_packages` & `reply_allowlist_packages`.
+- **Banking/sensitive app priority over allowlist**: Verified on device with `mobi.foo.zaincash` (first screen only, no login) added to `controlAllowlist`: both `phone_get_tree` and `phone_scroll` still refused with `sensitive_app_blocked`.
+- **Screen lock (`screen_locked`)**: Verified on device after `KEYCODE_POWER`: `phone_scroll` refused with `screen_locked` and ended active control.
+- **Go (`funnel-daemon/`)**: `go vet ./...` clean; `go test -v -timeout 60s ./...` passed (21 tests).
+
+## Not yet verified on real device (JVM-tested only)
+
+- Password field redaction & `password_field_refused` on a live password screen, immediate stop on real user touch (`user_touch` via `TouchWatchOverlay` — `PhoneAccessibilityService` entered `Crashed services` on MIUI after process restart), and `phone_reply_notification` (`reply_not_allowlisted` — `NotificationBridgeService` was not enabled in system Notification Access).
+
+---
 # Verification - phase 4 (phase4/control-and-commands, from phase3/tailscale-funnel 0a1f629)
 
 Design and tables: `docs/PHASE4-SPEC.md`. Nothing was pushed.

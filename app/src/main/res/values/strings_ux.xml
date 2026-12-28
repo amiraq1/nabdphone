@@ -65,7 +65,7 @@
     <string name="protection_privacy_title">الخصوصية</string>
     <string name="protection_control_title">التحكم بالهاتف</string>
     <string name="control_confirm_title">تشغيل التحكم بالهاتف؟</string>
-    <string name="control_confirm_message">عند تفعيل التحكم تُنفَّذ جميع الأوامر مباشرةً (بما في ذلك فتح الروابط والرد على الإشعارات) دون طلب موافقتك. التطبيقات الحساسة محظورة ما لم تسمح بها بنفسك، وهذا التطبيق محظور دائماً. يمكنك الإيقاف الفوري بلمس الشاشة أو بزر الإيقاف.</string>
+    <string name="control_confirm_message">عند تفعيل التحكم تُنفَّذ جميع الأوامر مباشرةً (بما في ذلك فتح الروابط والرد على الإشعارات) دون طلب موافقتك. التطبيقات الحساسة محظورة ما لم تسمح بها بنفسك، وهذا التطبيق محظور دائماً. يمكنك الإيقاف الفوري بزر «إيقاف التحكم» في الإشعار الدائم أو بلاطة الإعدادات السريعة، أو بقفل الشاشة.</string>
     <string name="control_confirm_ok">تشغيل التحكم</string>
     <string name="control_duration_15m">15 دقيقة (موصى به)</string>
     <string name="control_duration_1h">ساعة واحدة</string>
@@ -178,6 +178,6 @@
     <string name="onboarding_back">السابق</string>
     <string name="onboarding_skip">تخطي الآن</string>
     <string name="onboarding_bubble_1">أتحكم بهاتفك بإذنك فقط</string>
-    <string name="onboarding_bubble_2">يمكنك إيقاف التحكم بلمسة واحدة</string>
+    <string name="onboarding_bubble_2">يمكنك إيقاف التحكم فوراً من الإشعار أو الإعدادات السريعة</string>
     <string name="onboarding_bubble_3">تطبيقاتك الحساسة محمية دائماً</string>
 </resources>

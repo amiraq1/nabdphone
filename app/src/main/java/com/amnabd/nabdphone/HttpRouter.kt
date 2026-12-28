@@ -426,6 +426,10 @@ class HttpRouter(
                 logOAuth("oauth_authorize", ok.client.name, "error:pairing_conflict")
                 consentResponse(403, ok, "هذا الرمز محجوز لعميل آخر بدأ الاقتران. أكمل الربط من العميل الأول، أو ولّد رمزاً جديداً من التطبيق.")
             }
+            is PairingCheck.StorageFailed -> {
+                logOAuth("oauth_authorize", ok.client.name, "error:pairing_storage_failed")
+                consentResponse(503, ok, "تعذّر حفظ حالة الاقتران على الهاتف، فلم يُرسَل أي شيء. أعد المحاولة، أو ولّد رمزاً جديداً من التطبيق.")
+            }
             is PairingCheck.Invalid -> {
                 logOAuth("oauth_authorize", ok.client.name, "error:pairing_invalid")
                 consentResponse(403, ok, "رمز الاقتران غير صحيح. لم يُرسَل أي شيء. أعد إدخال الرمز من الهاتف.")
@@ -439,8 +443,9 @@ class HttpRouter(
                 )) {
                     is CreateCodeOutcome.Success -> {
                         // Consent approved and a code issued. The pairing code/window stay alive
-                        // until the token exchange succeeds (see onPairingTokenIssued), so a
-                        // client that fails there can retry instead of hitting pairing_closed.
+                        // until the token exchange succeeds (exchange + completion are atomic in
+                        // the backend), so a client that fails there can retry instead of
+                        // hitting pairing_closed.
                         logOAuth("oauth_authorize", ok.client.name, "ok")
                         val params = LinkedHashMap<String, String?>()
                         params["code"] = created.code
@@ -559,7 +564,9 @@ class HttpRouter(
 
         return when (form["grant_type"].orEmpty()) {
             "authorization_code" -> {
-                val outcome = backend.exchangeAuthorizationCode(
+                // Exchange and pairing completion are one atomic backend step: a second
+                // concurrent exchange cannot slip in before pending codes are invalidated.
+                val outcome = backend.exchangeAuthorizationCodeAndCompletePairing(
                     code = form["code"].orEmpty(),
                     clientId = clientId,
                     redirectUri = form["redirect_uri"],
@@ -568,11 +575,8 @@ class HttpRouter(
                     nowMs = clock()
                 )
                 when (outcome) {
-                    is TokenOutcome.Success -> {
+                    is TokenOutcome.Success ->
                         logOAuth("oauth_token", clientLabel(outcome.clientId), "ok:authorization_code")
-                        // Pairing is complete only now: burn the pairing code, close the window.
-                        backend.onPairingTokenIssued(outcome.clientId)
-                    }
                     is TokenOutcome.Failure ->
                         logOAuth("oauth_token", clientLabel(clientId), "error:${outcome.error}")
                 }
@@ -670,6 +674,8 @@ class HttpRouter(
                 mapOf("WWW-Authenticate" to www)
             )
         }
+        // Validation succeeded: this, and only this, marks the request authenticated.
+        req.authenticated = true
         val clientId = valid.clientId
         val scopes = Scope.parse(valid.scope).toSet()
         val text = req.bodyText().trim()

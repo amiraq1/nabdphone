@@ -140,4 +140,30 @@ class WindowPolicyTest {
         assertEquals("self_app", selfRefusal?.reason)
         assertNull(selfRefusal?.detail)
     }
+
+    @Test fun ownIndicatorOverlayAllowedOnlyWhenExplicitlyAllowed() {
+        // Our own control indicator / pulse orb overlay passes only with allowOwnIndicator=true.
+        val ownOverlay = WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, ReadPolicy.SELF_PACKAGE, false, false)
+        assertNull(
+            WindowPolicy.refusalWithDetail(
+                listOf(app("com.example.app"), ownOverlay),
+                guard = true, extras = emptyList(), allowOwnIndicator = true
+            )
+        )
+        assertEquals(
+            "self_app",
+            WindowPolicy.refusalWithDetail(
+                listOf(app("com.example.app"), ownOverlay),
+                guard = true, extras = emptyList(), allowOwnIndicator = false
+            )?.reason
+        )
+
+        // An unidentified accessibility overlay is never exempted by title or size.
+        val unknownOverlay = WindowModel(WindowPolicy.TYPE_ACCESSIBILITY_OVERLAY, null, false, false)
+        val r = WindowPolicy.refusalWithDetail(
+            listOf(app("com.example.app"), unknownOverlay),
+            guard = true, extras = emptyList(), allowOwnIndicator = true
+        )
+        assertEquals("overlay_present", r?.reason)
+    }
 }

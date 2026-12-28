@@ -140,3 +140,26 @@ func TestProxyHidesUpstreamFailureDetails(t *testing.T) {
 		t.Errorf("error body leaks details: %q", body)
 	}
 }
+
+func TestProxyAppendsUpstreamTimingOnlyWhenAppSentIt(t *testing.T) {
+	// App sent timing (authenticated): proxy appends its upstream duration.
+	timed := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Server-Timing", "queue;dur=0, parse;dur=1, route;dur=2, total;dur=3")
+		_, _ = w.Write([]byte("ok"))
+	}))
+	t.Cleanup(timed.Close)
+	w := httptest.NewRecorder()
+	proxyFor(t, timed).ServeHTTP(w, httptest.NewRequest("GET", "https://phone.tail1234.ts.net/", nil))
+	got := w.Header().Get("Server-Timing")
+	if !strings.HasPrefix(got, "queue;dur=0") || !strings.Contains(got, ", upstream;dur=") {
+		t.Errorf("Server-Timing = %q, want app split plus upstream;dur=<ms>", got)
+	}
+
+	// App sent none (unauthenticated, public Funnel): proxy must not create it.
+	up, _ := newUpstream(t)
+	w2 := httptest.NewRecorder()
+	proxyFor(t, up).ServeHTTP(w2, httptest.NewRequest("GET", "https://phone.tail1234.ts.net/", nil))
+	if got := w2.Header().Get("Server-Timing"); got != "" {
+		t.Errorf("Server-Timing = %q, want absent for unauthenticated response", got)
+	}
+}

@@ -13,6 +13,12 @@ object Prefs {
     const val KEY_PULSE_ORB = "pulse_orb_on"
     /** Master switch for every phone:control tool. Off until the person turns it on. */
     const val KEY_CONTROL_ENABLED = "control_enabled"
+    /** Whether phone:control is allowed while NetMode.FUNNEL is active. Default false (disabled in Funnel). */
+    const val KEY_ALLOW_CONTROL_IN_FUNNEL = "allow_control_in_funnel"
+    /** Per-session allowed packages for phone:control; empty by default (blocks control inside apps). */
+    const val KEY_CONTROL_ALLOWLIST = "control_allowlist_packages"
+    /** Separate allowlist for phone_reply_notification; empty by default (blocks all replies). */
+    const val KEY_REPLY_ALLOWLIST = "reply_allowlist_packages"
     /** Ask for approval on every control action, not just the high-risk ones. Kept only for migration and for syncing the legacy key. */
     const val KEY_APPROVE_EACH = "approve_each_control"
     /** The approval strictness level: "safe_auto", "balanced" or "strict". */
@@ -24,7 +30,10 @@ object Prefs {
     const val KEY_TS_HOSTNAME = "ts_hostname"
     const val KEY_TS_AUTHKEY_WRAPPED = "ts_authkey_wrapped"
     const val KEY_PAIRING_CLAIM_CLIENT = "pairing_claim_client"
-    const val KEY_PAIRING_CLAIM_ISSUED_AT = "pairing_claim_issued_at"
+    /** Random UUID identifying the live pairing session; absent = no live session (incl. legacy state). */
+    const val KEY_PAIRING_SESSION_ID = "pairing_session_id"
+    /** Pre-UUID claim binding; read by nothing, removed on every session write so it cannot resurrect. */
+    const val KEY_PAIRING_CLAIM_ISSUED_AT_LEGACY = "pairing_claim_issued_at"
     const val KEY_PAIRING_FAILURES = "pairing_failures"
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
     /** UI-only: the first-run welcome slides are shown once, then never again. */
@@ -45,6 +54,14 @@ object Prefs {
     fun tsHostname(ctx: Context): String = prefs(ctx).getString(KEY_TS_HOSTNAME, null)?.takeIf { NetMode.isValidHostname(it) } ?: "nabdphone"
     fun startOnBoot(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_START_ON_BOOT, false)
     fun controlEnabled(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_ENABLED, false)
+    fun allowControlInFunnel(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ALLOW_CONTROL_IN_FUNNEL, false)
+    fun controlAllowlist(ctx: Context): Set<String> =
+        PackageList.parse(prefs(ctx).getString(KEY_CONTROL_ALLOWLIST, "").orEmpty()).toSet()
+    fun replyAllowlist(ctx: Context): Set<String> =
+        PackageList.parse(prefs(ctx).getString(KEY_REPLY_ALLOWLIST, "").orEmpty()).toSet()
+    fun clearSessionAllowlists(ctx: Context) {
+        prefs(ctx).edit().remove(KEY_CONTROL_ALLOWLIST).remove(KEY_REPLY_ALLOWLIST).commit()
+    }
     /** Approval strictness. Defaults to SAFE_AUTO: today's fresh-install behaviour (approveEachControl default false). */
     fun approvalStrictness(ctx: Context): ApprovalStrictness {
         val p = prefs(ctx)

@@ -27,9 +27,22 @@ import java.util.concurrent.TimeUnit
 class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private val appCtx: Context = ctx.applicationContext
     private val oauth = PersistentOAuthStore(appCtx)
-    private val pairingLock = Any()
     private val window = PairingWindowController(PrefsWindowStore(appCtx))
     private val pairingCodes = AndroidPairingCodes.get(appCtx)
+
+    /**
+     * All pairing-state transitions (claim, exchange+completion, open/close, pause, revoke)
+     * serialize on the process-wide [pairingLock]: MainActivity builds its own backend to
+     * open/close the window while the server thread verifies codes and exchanges tokens,
+     * so an instance lock would not serialize them against each other.
+     */
+    private val gate = PairingGate(
+        store = PrefsPairingStateStore(appCtx),
+        invalidatePendingCodes = { oauth.invalidatePendingAuthorizationCodes() },
+        closeWindow = { window.close() },
+        burnCode = { pairingCodes.invalidate() },
+        lock = pairingLock
+    )
 
     // ---- OAuthPort delegation ----
 
@@ -47,6 +60,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
         clientSecret: String?, nowMs: Long
     ): TokenOutcome = oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+
+    /** Exchange + pairing completion in one critical section (see PairingGate). */
+    override fun exchangeAuthorizationCodeAndCompletePairing(
+        code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
+        clientSecret: String?, nowMs: Long
+    ): TokenOutcome = gate.exchangeAndComplete {
+        oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+    }
 
     override fun rotateRefreshToken(
         refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
@@ -66,13 +87,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     /** Revoke All also invalidates the pairing code, so a leaked code cannot register a new client afterwards. */
     override fun revokeAll() {
-        oauth.revokeAll()
-        synchronized(pairingLock) { clearPairing() }
-        window.close()
+        synchronized(pairingLock) {
+            oauth.revokeAll()
+            gate.cancelSession(invalidatePending = false, burn = true)
+        }
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
-        TimedControlGate.clearAndDisableIfActive(appCtx)
-        ApprovalGate.queue.cancelAll()
+        TimedControlGate.forceDisable(appCtx)
+        InteractiveSnapshotStore.global.clear()
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
 
@@ -96,42 +118,43 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             }
             // One code source (PairingCodes, shared with the UI). Digit scripts and invisible direction
             // marks are normalized; the 10-minute life is enforced by PairingSession. Single use is
-            // enforced at token issuance (onPairingTokenIssued), not here: burning the code on
-            // consent alone stranded clients whose token exchange then failed — their retry hit
-            // pairing_closed and every attempt created yet another registered client.
+            // enforced at token issuance, not here: burning the code on consent alone stranded
+            // clients whose token exchange then failed — their retry hit pairing_closed and every
+            // attempt created yet another registered client. No live session state (never opened,
+            // completed, paused, or legacy pre-UUID state) means no code is acceptable.
+            val state = gate.currentState() ?: return PairingCheck.Expired
             val expected = pairingCodes.current()
             if (expected == null) {
                 // A stored but unreadable code is not a wrong guess; no stored code means used/expired/revoked.
                 return if (prefs.contains(Prefs.KEY_PAIRING_WRAPPED)) PairingCheck.Unavailable else PairingCheck.Expired
             }
-            val issuedAtMs = prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L)
-            val session = PairingSession(expected, issuedAtMs)
+            val session = PairingSession(expected, state.issuedAtMs)
             return when (session.check(PairingDigits.normalize(code), nowMs)) {
                 PairingSession.Result.OK -> {
-                    // Atomic claim: the first client to present the correct code owns this
-                    // pairing session. The same client may re-present it to retry a failed
-                    // token exchange; any other client is refused, so one window can never
-                    // produce two paired clients. The claim is persisted (commit) so process
-                    // death cannot reopen the session to a second client.
-                    when (val decision = PairingClaims.decide(readClaim(prefs), clientId, issuedAtMs)) {
-                        is PairingClaimDecision.Conflict -> PairingCheck.Conflict
-                        is PairingClaimDecision.Allow -> {
-                            prefs.edit()
-                                .putString(Prefs.KEY_PAIRING_CLAIM_CLIENT, decision.claim.clientId)
-                                .putLong(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT, decision.claim.issuedAtMs)
-                                .commit()
-                            // Correct entry still resets the guess limiter; failures below still feed it.
-                            limiter.recordSuccess()
-                            persistLimiter(limiter)
-                            PairingCheck.Ok
-                        }
+                    // Atomic claim, persisted before approval is granted: the first client to
+                    // present the correct code owns this session; the same client may retry a
+                    // failed exchange, any other client conflicts, and a failed commit refuses
+                    // the approval outright (StorageFailed) instead of issuing a code whose
+                    // claim process death could forget.
+                    val result = gate.claim(clientId)
+                    if (result == PairingCheck.Ok) {
+                        limiter.recordSuccess()
+                        persistLimiter(limiter)
                     }
+                    result
                 }
                 PairingSession.Result.EXPIRED, PairingSession.Result.NONE -> PairingCheck.Expired
                 PairingSession.Result.INVALID -> {
                     val nowLocked = limiter.recordFailure(nowMs)
-                    persistLimiter(limiter)
-                    if (nowLocked) PairingCheck.Locked(limiter.remainingLockoutMs(nowMs)) else PairingCheck.Invalid
+                    // Fail closed if the failure cannot be persisted: an unrecorded guess must
+                    // not become a free guess after a process kill.
+                    if (!persistLimiter(limiter)) {
+                        PairingCheck.Locked(5 * 60 * 1000L)
+                    } else if (nowLocked) {
+                        PairingCheck.Locked(limiter.remainingLockoutMs(nowMs))
+                    } else {
+                        PairingCheck.Invalid
+                    }
                 }
             }
         }
@@ -140,76 +163,39 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun isPairingWindowOpen(nowMs: Long): Boolean = window.isOpen(nowMs, isPaused())
 
     /**
-     * One pairing per window, completed: only once tokens were actually issued is the code
-     * burned and the window closed. Until then the user can retry a failed exchange with the
-     * same code inside the same window.
+     * Opens the 10-minute pairing window with a freshly rotated code (through the shared
+     * PairingCodes, so the UI and the verifier see the same value). Opening a new window
+     * cancels the previous pairing attempt: pending authorization codes are invalidated and
+     * the old claim dies. Returns the code, or null if any part could not be persisted —
+     * a code whose session/window state is not durable is never presented as valid.
      */
-    override fun onPairingTokenIssued(clientId: String) {
-        synchronized(pairingLock) {
-            val prefs = Prefs.prefs(appCtx)
-            // Only the client that claimed the live session completes it. A token issued to
-            // anyone else (stale code from an older session) must not burn a newer window.
-            if (!PairingClaims.completesSession(
-                    readClaim(prefs), clientId, prefs.getLong(Prefs.KEY_PAIRING_ISSUED_AT, 0L)
-                )
-            ) return
-            // No authorization code issued during this window may exchange after completion.
-            oauth.invalidatePendingAuthorizationCodes()
-            clearPairing()
-            window.close()
-        }
-    }
-
-    private fun readClaim(prefs: android.content.SharedPreferences): PairingClaim? {
-        val clientId = prefs.getString(Prefs.KEY_PAIRING_CLAIM_CLIENT, null) ?: return null
-        return PairingClaim(clientId, prefs.getLong(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT, 0L))
-    }
-
-    /**
-     * Opens the 10-minute pairing window with a freshly rotated code (through the shared PairingCodes,
-     * so the UI and the verifier see the same value). Returns the code, or null if it could not be stored.
-     */
-    @SuppressLint("ApplySharedPref") // commit(): the issue time must be durable before the UI shows the code
     fun openPairingWindow(nowMs: Long): String? {
         synchronized(pairingLock) {
             val code = pairingCodes.rotate() ?: return null
-            // A fresh code is a fresh session: any previous claim dies with the old code.
-            Prefs.prefs(appCtx).edit()
-                .putLong(Prefs.KEY_PAIRING_ISSUED_AT, nowMs)
-                .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
-                .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
-                .commit()
-            window.open(nowMs)
+            if (!gate.openSession(nowMs)) return null // gate already failed closed
+            if (window.open(nowMs) == 0L) {
+                gate.cancelSession(invalidatePending = false, burn = true)
+                return null
+            }
             return code
         }
     }
 
     fun closePairingWindow() {
-        synchronized(pairingLock) {
-            Prefs.prefs(appCtx).edit()
-                .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
-                .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
-                .commit()
-            window.close()
-        }
+        gate.cancelSession(invalidatePending = true, burn = false)
     }
 
-    /** Deletes the active code. commit() so a process kill cannot resurrect a burned code. */
-    @SuppressLint("ApplySharedPref")
-    private fun clearPairing() {
-        pairingCodes.invalidate()
-        Prefs.prefs(appCtx).edit()
-            .remove(Prefs.KEY_PAIRING_ISSUED_AT)
-            .remove(Prefs.KEY_PAIRING_CLAIM_CLIENT)
-            .remove(Prefs.KEY_PAIRING_CLAIM_ISSUED_AT)
-            .commit()
+    /** Pause closes every way in, including codes approved but not yet exchanged. */
+    fun pausePairing() {
+        gate.cancelSession(invalidatePending = true, burn = false)
     }
-    private fun persistLimiter(limiter: PairingRateLimiter) {
+
+    @SuppressLint("ApplySharedPref") // commit(): guess counts must survive a process kill
+    private fun persistLimiter(limiter: PairingRateLimiter): Boolean =
         Prefs.prefs(appCtx).edit()
             .putInt(Prefs.KEY_PAIRING_FAILURES, limiter.failuresSnapshot())
             .putLong(Prefs.KEY_PAIRING_LOCKOUT_UNTIL, limiter.lockoutUntilSnapshot())
-            .apply()
-    }
+            .commit()
     // ---- tools ----
 
     override fun isPaused(): Boolean = Prefs.pauseOn(appCtx)
@@ -229,36 +215,32 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         else -> callTool(name, arguments)
     }
 
-    private fun clientName(call: CallContext): String =
-        listClients().firstOrNull { it.clientId == call.clientId }?.name ?: "?"
-
-    private fun approver(call: CallContext): (String, String, String) -> String? = { tool, app, summary ->
-        // Read the level at decision time and log the decision with it: no summary, no typed text,
-        // no URL, no parameters — tool, client and a short approval outcome only.
-        val level = Prefs.approvalStrictness(appCtx).storageValue
-        val reason = ApprovalGate.request(appCtx, clientName(call), tool, app, summary) { isPaused() }
-        val outcome = if (reason == null) "approved" else "refusal:$reason"
-        OperationLog.append(appCtx, tool, call.clientId, "approval:$level:$outcome")
-        reason
-    }
-
     /** Defence in depth: McpProtocol already checked the scope; the policy checks it again against the live screen. */
     private fun controlEnv(service: PhoneAccessibilityService, tool: String, call: CallContext) = ControlEnv(
         driver = service.controlDriver(tool),
         policy = { service.controlRefusal(call.scopes) },
         extraSensitive = Prefs.extraSensitive(appCtx),
-        approve = approver(call),
-        strictness = { Prefs.approvalStrictness(appCtx) },
+        approve = { _, _, _ -> null },
+        strictness = { ApprovalStrictness.SAFE_AUTO },
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
-        touchGuard = service.touchGuard
+        stopEpochTracker = service.stopEpochTracker,
+        allowedPackages = Prefs.controlAllowlist(appCtx),
+        snapshotStore = InteractiveSnapshotStore.global
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
         // Cheap refusals first so a disabled bridge never touches the screen.
         if (isPaused()) return ControlTools.refuse("paused")
         TimedControlGate.checkAndExpire(appCtx)
+        if ((appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true) {
+            TimedControlGate.disableForScreenLock(appCtx)
+            return ControlTools.refuse("screen_locked")
+        }
         if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
+            return ControlTools.refuse("funnel_control_disabled")
+        }
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         return ControlTools.run(name, arguments, controlEnv(service, name, call))
     }
@@ -284,7 +266,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private fun runCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (isPaused()) return ControlTools.refuse("paused")
         TimedControlGate.checkAndExpire(appCtx)
+        if ((appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true) {
+            TimedControlGate.disableForScreenLock(appCtx)
+            return ControlTools.refuse("screen_locked")
+        }
         if (!Prefs.controlEnabled(appCtx)) return ControlTools.refuse("control_disabled")
+        if (Prefs.netMode(appCtx) == NetMode.FUNNEL && !Prefs.allowControlInFunnel(appCtx)) {
+            return ControlTools.refuse("funnel_control_disabled")
+        }
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         val pkg = arguments?.optString("package_name", "").orEmpty()
         val id = arguments?.optString("id", "").orEmpty()
@@ -293,14 +282,12 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         val given = arguments?.optJSONObject("params")
         if (given != null) for (k in given.keys()) params[k] = given.opt(k) as? String ?: return ControlTools.refuse("invalid_params")
         val env = controlEnv(service, "phone_run_command", call)
-        // One approval for the whole command, read at decision time.
-        val approve = env.approve
         val executor = CommandExecutor(
             env.driver, env.policy, env.extraSensitive,
-            approve = { summary -> approve("phone_run_command", pkg, summary) },
-            strictness = { Prefs.approvalStrictness(appCtx) },
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
             clock = System::currentTimeMillis,
-            touchGuard = service.touchGuard
+            stopEpochTracker = service.stopEpochTracker
         )
         val r = executor.run(map, id, params)
         val body = JSONObject().put("ok", r.ok).put("status", r.status).put("steps_completed", r.stepsCompleted)
@@ -315,9 +302,13 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
      * Read-only: the control switch does not gate it, only the pause does. The orb shows READING via
      * notifyOrbRead (never the control indicator/driver). Refusals are fail-closed.
      */
+    private fun isDeviceLocked(): Boolean =
+        (appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+
     private fun previewCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (Scope.READ !in call.scopes) return ControlTools.refuse("insufficient_scope")
         if (isPaused()) return ControlTools.refuse("paused")
+        if (isDeviceLocked()) return ControlTools.refuse("screen_locked")
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
         // Exact argument shape and param parsing as runCommand: non-string values are invalid_params.
         val pkg = arguments?.optString("package_name", "").orEmpty()
@@ -343,7 +334,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     private fun getNotifications(): ToolOutcome {
         try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_notifications") } catch (_: Exception) {}
-        if (isPaused()) return refuse("paused")
+        notificationReadRefusal(isPaused(), isDeviceLocked(), NotificationBridgeService.instance != null)?.let {
+            return refuse(it)
+        }
         val svc = NotificationBridgeService.instance ?: return refuse("notification_bridge_disabled")
         val views = NotificationFilter.filter(svc.models(), Prefs.extraSensitive(appCtx))
         val arr = JSONArray()
@@ -359,88 +352,144 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
 
     private fun replyNotification(arguments: JSONObject?, call: CallContext): ToolOutcome {
         if (Scope.CONTROL !in call.scopes) return ControlTools.refuse("insufficient_scope")
+        if (isPaused()) return ControlTools.refuse("paused")
+        if (isDeviceLocked()) {
+            TimedControlGate.disableForScreenLock(appCtx)
+            return ControlTools.refuse("screen_locked")
+        }
         val key = arguments?.optString("key", "").orEmpty()
         val text = arguments?.optString("text", "")
         if (key.isEmpty() || key.length > 256) return ControlTools.refuse("invalid_arguments")
         val svc = NotificationBridgeService.instance ?: return ControlTools.refuse("notification_bridge_disabled")
-        val guard = PhoneAccessibilityService.instance?.touchGuard
+        val stopEpochTracker = PhoneAccessibilityService.instance?.stopEpochTracker
             ?: return ControlTools.refuse("accessibility_unavailable")
         return executeNotificationReply(
             isPaused = { isPaused() },
+            isScreenLocked = {
+                val locked = isDeviceLocked()
+                if (locked) TimedControlGate.disableForScreenLock(appCtx)
+                locked
+            },
             controlEnabled = {
                 TimedControlGate.checkAndExpire(appCtx)
                 Prefs.controlEnabled(appCtx)
             },
-            touchGuard = guard,
+            stopEpochTracker = stopEpochTracker,
             validate = {
                 val extras = Prefs.extraSensitive(appCtx)
                 val target = svc.models().firstOrNull { it.key == key } ?: return@executeNotificationReply "notification_not_found"
-                NotificationFilter.replyRefusal(target.packageName, target.canReply, text, extras)
+                NotificationFilter.replyRefusal(
+                    target.packageName, target.canReply, text, extras,
+                    replyAllowlist = Prefs.replyAllowlist(appCtx)
+                )
             },
             sendReply = { svc.reply(key, text.orEmpty()) }
         )
     }
 
     internal companion object {
+        /** Process-wide: every backend instance (server, UI, pause) serializes pairing state on this. */
+        internal val pairingLock = Any()
+
+        internal fun notificationReadRefusal(
+            paused: Boolean,
+            screenLocked: Boolean,
+            bridgeAvailable: Boolean
+        ): String? = when {
+            paused -> "paused"
+            screenLocked -> "screen_locked"
+            !bridgeAvailable -> "notification_bridge_disabled"
+            else -> null
+        }
+
         /**
-         * Captures [touchGuard]'s stopEpoch at entry, holds control active across validation,
-         * and re-checks pause, controlEnabled, and stopEpoch immediately before sending the reply.
+         * Captures the stop epoch at entry and re-checks pause, screen lock, controlEnabled,
+         * and the stop epoch immediately before sending the reply.
          */
         internal fun executeNotificationReply(
             isPaused: () -> Boolean,
+            isScreenLocked: () -> Boolean = { false },
             controlEnabled: () -> Boolean,
-            touchGuard: TouchStopGuard?,
+            stopEpochTracker: ControlStopEpoch?,
             validate: () -> String?,
             sendReply: () -> String?
         ): ToolOutcome {
-            val entryEpoch = touchGuard?.currentStopEpoch()
-            touchGuard?.beginControl()
-            try {
-                if (isPaused()) return ControlTools.refuse("paused")
-                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
-                touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
-                validate()?.let { return ControlTools.refuse(it) }
-                if (isPaused()) return ControlTools.refuse("paused")
-                if (!controlEnabled()) return ControlTools.refuse("control_disabled")
-                touchGuard?.checkRefusal(entryEpoch)?.let { return ControlTools.refuse(it) }
-                sendReply()?.let { return ControlTools.refuse(it) }
-                return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
-            } finally {
-                touchGuard?.endControl()
-            }
+            val entryEpoch = stopEpochTracker?.current()
+            if (isPaused()) return ControlTools.refuse("paused")
+            if (isScreenLocked()) return ControlTools.refuse("screen_locked")
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }
+            if (!controlEnabled()) return ControlTools.refuse("control_disabled")
+            validate()?.let { return ControlTools.refuse(it) }
+            if (isPaused()) return ControlTools.refuse("paused")
+            if (isScreenLocked()) return ControlTools.refuse("screen_locked")
+            stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }
+            if (!controlEnabled()) return ControlTools.refuse("control_disabled")
+            sendReply()?.let { return ControlTools.refuse(it) }
+            return ToolOutcome(false, JSONObject().put("ok", true).toString(), "ok")
         }
     }
 
     override fun callTool(name: String, arguments: JSONObject?): ToolOutcome = when (name) {
         "phone_status" -> ToolOutcome(false, phoneStatusJson(), "ok")
-        "phone_get_tree" -> readTreeTool()
+        "phone_get_tree" -> readTreeTool(arguments)
         "phone_screenshot" -> screenshotTool(arguments)
         "phone_list_apps" -> listAppsTool()
         else -> refuse("unknown_tool")
     }
 
     private fun phoneStatusJson(): String {
+        TimedControlGate.checkAndExpire(appCtx)
+        val service = PhoneAccessibilityService.instance
+        val locked = (appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+        val fgPkg = service?.foregroundPackage()
+        val fgState = when {
+            service == null -> "unavailable"
+            locked -> "locked"
+            fgPkg.isNullOrBlank() -> "unknown"
+            ReadPolicy.isSelf(fgPkg) -> "self_app"
+            fgPkg == WindowPolicy.SYSTEM_UI_PACKAGE -> "system_ui"
+            SensitiveApps.isSensitive(fgPkg, Prefs.extraSensitive(appCtx)) -> "sensitive"
+            else -> "ready"
+        }
+        val controlEnabled = Prefs.controlEnabled(appCtx)
+        val remainingMs = TimedControlGate.timer.remainingMs()
+        val controlMode = when {
+            !controlEnabled -> "off"
+            TimedControlGate.timer.isActive() -> "timed"
+            else -> "manual"
+        }
         val obj = JSONObject()
             .put("paused", isPaused())
             .put("guard_on", Prefs.guardOn(appCtx))
-            .put("accessibility_enabled", PhoneAccessibilityService.instance != null)
+            .put("accessibility_enabled", service != null)
             .put("bridge_running", LocalServer.running)
             .put("paired_clients", clientCount())
             .put("mcp_url", HttpRouter.MCP_URL)
             .put("bind", "127.0.0.1")
+            .put("foreground_state", fgState)
+            .put("foreground_package", fgPkg ?: JSONObject.NULL)
+            .put("control_enabled", controlEnabled)
+            .put("control_mode", controlMode)
+            .put("control_remaining_ms", remainingMs ?: JSONObject.NULL)
+            .put("net_mode", Prefs.netMode(appCtx).name.lowercase())
+            .put("allow_control_in_funnel", Prefs.allowControlInFunnel(appCtx))
         return obj.toString()
     }
 
-    private fun readTreeTool(): ToolOutcome {
+    private fun readTreeTool(arguments: JSONObject?): ToolOutcome {
         try { PhoneAccessibilityService.instance?.notifyOrbRead("phone_get_tree") } catch (_: Exception) {}
         if (isPaused()) return refuse("paused")
+        if (isDeviceLocked()) return refuse("screen_locked")
+        val mode = arguments?.optString("mode", "full")?.lowercase() ?: "full"
+        if (mode != "full" && mode != "interactive") return refuse("invalid_arguments")
         val service = PhoneAccessibilityService.instance ?: return refuse("accessibility_unavailable")
         // The service enforces ReadPolicy on the same root it serializes.
-        return outcomeFromServiceJson(service.readTree())
+        return outcomeFromServiceJson(service.readTree(mode))
     }
 
     private fun screenshotTool(arguments: JSONObject?): ToolOutcome {
         if (isPaused()) return refuse("paused")
+        if (isDeviceLocked()) return refuse("screen_locked")
         val service = PhoneAccessibilityService.instance ?: return refuse("accessibility_unavailable")
         val maxWidth = arguments?.optInt("maxWidth", 1080) ?: 1080
         if (maxWidth !in 1..4096) return refuse("invalid_width")
@@ -513,7 +562,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     private fun refuse(reason: String): ToolOutcome =
         ToolOutcome(
             true,
-            JSONObject().put("refused", true).put("reason", reason).toString(),
+            ToolsDispatcher.refusalText(reason),
             "refused:$reason"
         )
 }

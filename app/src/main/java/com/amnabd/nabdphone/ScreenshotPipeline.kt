@@ -180,9 +180,12 @@ class ScreenshotPipeline(
         }
 
         private fun cleanupFrameOnce() {
+            // Abandonment can happen before a frame exists; that must not consume the
+            // once-guard, or a frame arriving afterwards would never be cleaned up.
+            val cleanup = cleanupFrame ?: return
             if (cleanupDone.compareAndSet(false, true)) {
                 try {
-                    cleanupFrame?.invoke()
+                    cleanup()
                 } catch (_: Throwable) {
                     // Frame cleanup is best effort (see OnceAction).
                 }

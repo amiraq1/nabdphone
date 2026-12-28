@@ -53,31 +53,61 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         oauth.registerClient(name, redirectUris, scope, nowMs, tokenEndpointAuthMethod)
 
     override fun createAuthorizationCode(
-        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
-    ): CreateCodeOutcome = oauth.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs)
+        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long,
+        pairingSessionId: String?
+    ): CreateCodeOutcome =
+        oauth.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs, pairingSessionId)
 
     override fun exchangeAuthorizationCode(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
-        clientSecret: String?, nowMs: Long
-    ): TokenOutcome = oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+        clientSecret: String?, nowMs: Long, clientAuthMethod: String?
+    ): TokenOutcome = oauth.exchangeAuthorizationCode(
+        code, clientId, redirectUri, codeVerifier, clientSecret, nowMs, clientAuthMethod
+    )
 
     /** Exchange + pairing completion in one critical section (see PairingGate). */
     override fun exchangeAuthorizationCodeAndCompletePairing(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
-        clientSecret: String?, nowMs: Long
-    ): TokenOutcome = gate.exchangeAndComplete {
-        oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+        clientSecret: String?, nowMs: Long, clientAuthMethod: String?
+    ): TokenOutcome = gate.exchangeAndComplete(
+        clientId = clientId,
+        codePairingSession = { oauth.authorizationCodePairingSession(code) },
+        invalidateCode = { oauth.invalidateAuthorizationCode(code) }
+    ) {
+        oauth.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs, clientAuthMethod)
+    }
+
+    /**
+     * Check + claim + code creation under [pairingLock] as one step, code bound to the live
+     * session: «رمز جديد» / Pause / Revoke All cannot land between the pairing check and code
+     * creation, and exchange re-validates the bound session inside the same lock.
+     */
+    override fun approvePairingAndCreateCode(
+        pairingCode: String, clientId: String, redirectUri: String, scope: String,
+        codeChallenge: String, nowMs: Long
+    ): PairingApproval = synchronized(pairingLock) {
+        when (val check = checkPairingCode(pairingCode, clientId, nowMs)) {
+            is PairingCheck.Ok -> PairingApproval.Created(
+                oauth.createAuthorizationCode(
+                    clientId, redirectUri, scope, codeChallenge, nowMs, gate.currentState()?.sessionId
+                )
+            )
+            else -> PairingApproval.Refused(check)
+        }
     }
 
     override fun rotateRefreshToken(
-        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
-    ): TokenOutcome = oauth.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs)
+        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long,
+        clientAuthMethod: String?
+    ): TokenOutcome = oauth.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs, clientAuthMethod)
 
     override fun validateAccessToken(token: String, nowMs: Long): AccessOutcome =
         oauth.validateAccessToken(token, nowMs)
 
-    override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean {
-        val revoked = oauth.revokeToken(token, clientId, clientSecret)
+    override fun revokeToken(
+        token: String, clientId: String?, clientSecret: String?, clientAuthMethod: String?
+    ): Boolean {
+        val revoked = oauth.revokeToken(token, clientId, clientSecret, clientAuthMethod)
         if (revoked) {
             OneTaskAllow.get(appCtx).onClientAccessRevoked()
             PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()

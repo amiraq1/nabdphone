@@ -36,21 +36,38 @@ private class FakeBackend(val store: OAuthStore = OAuthStore()) : BridgeBackend 
         tokenEndpointAuthMethod: String?
     ) = store.registerClient(name, redirectUris, scope, nowMs, tokenEndpointAuthMethod)
 
-    override fun createAuthorizationCode(clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long) =
-        store.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs)
+    override fun createAuthorizationCode(clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long, pairingSessionId: String?) =
+        store.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs, pairingSessionId)
 
-    override fun exchangeAuthorizationCode(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long) =
-        store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+    override fun exchangeAuthorizationCode(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long, clientAuthMethod: String?) =
+        store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs, clientAuthMethod)
 
-    override fun exchangeAuthorizationCodeAndCompletePairing(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long): TokenOutcome =
-        gate.exchangeAndComplete { store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs) }
+    override fun exchangeAuthorizationCodeAndCompletePairing(code: String, clientId: String?, redirectUri: String?, codeVerifier: String?, clientSecret: String?, nowMs: Long, clientAuthMethod: String?): TokenOutcome =
+        gate.exchangeAndComplete(
+            clientId = clientId,
+            codePairingSession = { store.authorizationCodePairingSession(code) },
+            invalidateCode = { store.invalidateAuthorizationCode(code) }
+        ) { store.exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs, clientAuthMethod) }
 
-    override fun rotateRefreshToken(refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long) =
-        store.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs)
+    /** Mirrors AndroidBridgeBackend: check + claim + bound code creation under the gate lock. */
+    override fun approvePairingAndCreateCode(
+        pairingCode: String, clientId: String, redirectUri: String, scope: String,
+        codeChallenge: String, nowMs: Long
+    ): PairingApproval = synchronized(gate.lock) {
+        when (val check = checkPairingCode(pairingCode, clientId, nowMs)) {
+            is PairingCheck.Ok -> PairingApproval.Created(
+                store.createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs, gate.currentState()?.sessionId)
+            )
+            else -> PairingApproval.Refused(check)
+        }
+    }
+
+    override fun rotateRefreshToken(refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long, clientAuthMethod: String?) =
+        store.rotateRefreshToken(refreshToken, clientId, clientSecret, nowMs, clientAuthMethod)
 
     override fun validateAccessToken(token: String, nowMs: Long) = store.validateAccessToken(token, nowMs)
-    override fun revokeToken(token: String, clientId: String?, clientSecret: String?) =
-        store.revokeToken(token, clientId, clientSecret)
+    override fun revokeToken(token: String, clientId: String?, clientSecret: String?, clientAuthMethod: String?) =
+        store.revokeToken(token, clientId, clientSecret, clientAuthMethod)
 
     override fun revokeAll() {
         synchronized(gate.lock) {
@@ -1395,5 +1412,128 @@ class HttpRouterTest {
         val stored = backend.listClients().single().name
         assertFalse(stored.contains('\n'))
         assertFalse(stored.contains('\r'))
+    }
+
+    // ---- PR #58 security-review fixes: stale-approval race + auth-method enforcement ----
+
+    @Test fun pauseBetweenApprovalAndExchangeMintsNoToken() {
+        val (backend, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        val codeA = authorizeCode(router, aId)
+        backend.gate.cancelSession(invalidatePending = true, burn = false) // Pause
+        assertEquals(400, exchange(router, aId, aSecret, codeA).status)
+        assertNull(backend.pairingClaim)
+    }
+
+    @Test fun revokeAllBetweenApprovalAndExchangeMintsNoToken() {
+        val (backend, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        val codeA = authorizeCode(router, aId)
+        backend.revokeAll()
+        assertEquals(400, exchange(router, aId, aSecret, codeA).status)
+    }
+
+    @Test fun codeCreatedAfterSessionCancelledCannotExchange() {
+        // The exact P1 interleaving: approval check passed, «رمز جديد» cancelled the session,
+        // and only then was the code created (bound to the dead session). Exchange must refuse.
+        val (backend, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        assertEquals(302, approve(router, aId).status) // claims the live session
+        val deadSession = backend.gate.currentState()!!.sessionId
+        backend.rotatePairingCode(2_000L) // new window cancels the old session
+        val stale = backend.store.createAuthorizationCode(
+            aId, redirect, "phone:read", challengeFor(verifier), now, deadSession
+        ) as CreateCodeOutcome.Success
+        assertEquals(400, exchange(router, aId, aSecret, stale.code).status)
+    }
+
+    @Test fun concurrentExchangeOfTwoCodesSucceedsOnce() {
+        val (backend, router) = newRouter()
+        val (aId, aSecret) = register(router, "ClientA")
+        val code1 = authorizeCode(router, aId)
+        val code2 = authorizeCode(router, aId)
+        val ready = java.util.concurrent.CountDownLatch(2)
+        val go = java.util.concurrent.CountDownLatch(1)
+        val statuses = java.util.Collections.synchronizedList(mutableListOf<Int>())
+        val threads = listOf(code1, code2).map { code ->
+            Thread {
+                ready.countDown(); go.await()
+                statuses.add(exchange(router, aId, aSecret, code).status)
+            }.apply { start() }
+        }
+        ready.await(); go.countDown()
+        threads.forEach { it.join(30_000) }
+        assertEquals(listOf(200, 400), statuses.sorted())
+        assertNull(backend.pairingClaim) // session completed exactly once
+    }
+
+    private fun registerWithMethod(router: HttpRouter, method: String): Pair<String, String?> {
+        val body = JSONObject()
+            .put("client_name", "MethodClient")
+            .put("redirect_uris", org.json.JSONArray().put(redirect))
+            .put("scope", "phone:read")
+            .put("token_endpoint_auth_method", method)
+            .toString()
+        val resp = router.handle(req("POST", "/oauth/register", body))
+        assertEquals(201, resp.status)
+        val obj = json(resp)
+        return obj.getString("client_id") to obj.optString("client_secret").takeIf { it.isNotEmpty() }
+    }
+
+    private fun basicHeader(clientId: String, secret: String): String =
+        "Basic " + Base64.getEncoder().encodeToString("$clientId:$secret".toByteArray(Charsets.UTF_8))
+
+    @Test fun basicClientCannotAuthenticateViaFormPost() {
+        val (_, router) = newRouter()
+        val (clientId, secret) = registerWithMethod(router, "client_secret_basic")
+        val code = authorizeCode(router, clientId)
+        assertEquals(401, exchange(router, clientId, secret!!, code).status) // form post: refused
+        val code2 = authorizeCode(router, clientId)
+        val viaBasic = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(
+                    mapOf(
+                        "grant_type" to "authorization_code", "code" to code2,
+                        "redirect_uri" to redirect, "code_verifier" to verifier
+                    )
+                ),
+                mapOf("Authorization" to basicHeader(clientId, secret))
+            )
+        )
+        assertEquals(200, viaBasic.status)
+    }
+
+    @Test fun publicClientCannotAuthenticateViaBasic() {
+        val (_, router) = newRouter()
+        val (clientId, _) = registerWithMethod(router, "none")
+        val code = authorizeCode(router, clientId)
+        val viaBasic = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(
+                    mapOf(
+                        "grant_type" to "authorization_code", "code" to code,
+                        "redirect_uri" to redirect, "code_verifier" to verifier
+                    )
+                ),
+                mapOf("Authorization" to basicHeader(clientId, ""))
+            )
+        )
+        assertEquals(401, viaBasic.status)
+        val code2 = authorizeCode(router, clientId)
+        val bare = router.handle(
+            req(
+                "POST", "/oauth/token",
+                form(
+                    mapOf(
+                        "grant_type" to "authorization_code", "code" to code2,
+                        "redirect_uri" to redirect, "code_verifier" to verifier,
+                        "client_id" to clientId
+                    )
+                )
+            )
+        )
+        assertEquals(200, bare.status)
     }
 }

@@ -135,13 +135,28 @@ class PairingGate(
     /**
      * Runs the authorization-code [exchange] and, on success for the claiming client,
      * completes the session — atomically, under the same lock as [claim] and [openSession].
-     * A token issued to anyone else (no matching live claim) completes nothing.
+     * Before exchanging, the code's bound pairing session ([codePairingSession], read inside
+     * the lock) must still be the live session claimed by [clientId]: a code approved in a
+     * session that has since been cancelled («رمز جديد», Pause, Revoke All) or never bound
+     * to a session is invalidated and refused, so no stale approval can mint tokens.
      */
-    fun exchangeAndComplete(exchange: () -> TokenOutcome): TokenOutcome = synchronized(lock) {
+    fun exchangeAndComplete(
+        clientId: String?,
+        codePairingSession: () -> String?,
+        invalidateCode: () -> Unit,
+        exchange: () -> TokenOutcome
+    ): TokenOutcome = synchronized(lock) {
+        val state = store.read()
+        val boundSession = codePairingSession()
+        if (state == null || boundSession == null || boundSession != state.sessionId ||
+            state.claimClientId == null || state.claimClientId != clientId
+        ) {
+            invalidateCode()
+            return@synchronized TokenOutcome.Failure("invalid_grant", "pairing session cancelled")
+        }
         val outcome = exchange()
         if (outcome is TokenOutcome.Success) {
-            val state = store.read()
-            if (state != null && PairingClaims.completesSession(state.claim, outcome.clientId, state.sessionId)) {
+            if (PairingClaims.completesSession(state.claim, outcome.clientId, state.sessionId)) {
                 // No authorization code issued during this window may exchange after completion.
                 invalidatePendingCodes()
                 burnCode()

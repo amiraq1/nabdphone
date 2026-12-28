@@ -29,9 +29,11 @@ class OAuthStoreTest {
         return (out as CreateCodeOutcome.Success).code
     }
 
-    private fun exchanged(store: OAuthStore, clientId: String, secret: String?): TokenOutcome.Success {
+    private fun exchanged(
+        store: OAuthStore, clientId: String, secret: String?, authMethod: String? = null
+    ): TokenOutcome.Success {
         val code = codeFor(store, clientId)
-        val out = store.exchangeAuthorizationCode(code, clientId, redirect, verifier, secret, now)
+        val out = store.exchangeAuthorizationCode(code, clientId, redirect, verifier, secret, now, authMethod)
         assertTrue("$out", out is TokenOutcome.Success)
         return out as TokenOutcome.Success
     }
@@ -312,9 +314,46 @@ class OAuthStoreTest {
             assertEquals(method ?: "client_secret_post", out.tokenEndpointAuthMethod)
             assertNotNull(out.clientSecret)
             assertFalse(out.client.isPublic)
-            val pair = exchanged(store, out.client.clientId, out.clientSecret)
+            val pair = exchanged(store, out.client.clientId, out.clientSecret, out.tokenEndpointAuthMethod)
             assertTrue(store.validateAccessToken(pair.accessToken, now) is AccessOutcome.Valid)
         }
+    }
+
+    @Test fun registeredAuthMethodIsEnforcedAtTokenRefreshAndRevoke() {
+        val store = OAuthStore()
+        // client_secret_basic client presenting form-post credentials: refused.
+        val basic = store.registerClient("Basic", listOf(redirect), "phone:read", now, "client_secret_basic")
+            as RegisterOutcome.Success
+        var code = codeFor(store, basic.client.clientId)
+        var res = store.exchangeAuthorizationCode(
+            code, basic.client.clientId, redirect, verifier, basic.clientSecret, now, "client_secret_post"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        // Same client via its registered method: succeeds; refresh via post then refused.
+        val pair = exchanged(store, basic.client.clientId, basic.clientSecret, "client_secret_basic")
+        res = store.rotateRefreshToken(pair.refreshToken, basic.client.clientId, basic.clientSecret, now, "client_secret_post")
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        assertFalse(store.revokeToken(pair.refreshToken, basic.client.clientId, basic.clientSecret, "client_secret_post"))
+        assertTrue(store.revokeToken(pair.refreshToken, basic.client.clientId, basic.clientSecret, "client_secret_basic"))
+
+        // client_secret_post client presenting Basic: refused.
+        val post = store.registerClient("Post", listOf(redirect), "phone:read", now, "client_secret_post")
+            as RegisterOutcome.Success
+        code = codeFor(store, post.client.clientId)
+        res = store.exchangeAuthorizationCode(
+            code, post.client.clientId, redirect, verifier, post.clientSecret, now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+
+        // Public client presenting Basic with an empty password: refused; bare client_id works.
+        val pub = store.registerClient("Pub", listOf(redirect), "phone:read", now, "none")
+            as RegisterOutcome.Success
+        code = codeFor(store, pub.client.clientId)
+        res = store.exchangeAuthorizationCode(
+            code, pub.client.clientId, redirect, verifier, "", now, "client_secret_basic"
+        )
+        assertEquals("invalid_client", (res as TokenOutcome.Failure).error)
+        exchanged(store, pub.client.clientId, null, "none")
     }
 
     @Test fun unsupportedAuthMethodIsRejected() {

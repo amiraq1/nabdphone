@@ -22,10 +22,12 @@ data class ClientRecord(
     val secretHash: String?,
     val createdAtMs: Long,
     /** False until the client completes one authorization-code exchange; unactivated clients are pruned. */
-    val activated: Boolean = true
+    val activated: Boolean = true,
+    /** The RFC 7591 method this client registered with; enforced at token/refresh/revoke. */
+    val tokenEndpointAuthMethod: String = "client_secret_post"
 ) {
     /** A public client (token_endpoint_auth_method=none) has no secret; PKCE is its only proof. */
-    val isPublic: Boolean get() = secretHash == null
+    val isPublic: Boolean get() = tokenEndpointAuthMethod == "none"
 }
 
 data class TokenRecord(
@@ -50,7 +52,9 @@ data class CodeRecord(
     val codeChallenge: String,
     val issuedAtMs: Long,
     val expiresAtMs: Long,
-    val used: Boolean = false
+    val used: Boolean = false,
+    /** Pairing session that approved this code; exchange re-validates it against the live session. */
+    val pairingSessionId: String? = null
 )
 
 sealed interface RegisterOutcome {
@@ -100,6 +104,12 @@ sealed interface PairingCheck {
     /** The claim could not be persisted; approval is refused fail-closed, no code is issued. */
     object StorageFailed : PairingCheck
     data class Locked(val retryAfterMs: Long) : PairingCheck
+}
+
+/** Outcome of the atomic pairing-approval step: refused check, or a created authorization code. */
+sealed interface PairingApproval {
+    data class Refused(val check: PairingCheck) : PairingApproval
+    data class Created(val outcome: CreateCodeOutcome) : PairingApproval
 }
 
 /** Bounds on dynamic client registration data (RFC 7591 metadata is attacker-supplied and shown on the consent page). */
@@ -156,20 +166,35 @@ interface OAuthPort {
         tokenEndpointAuthMethod: String? = null
     ): RegisterOutcome
     fun createAuthorizationCode(
-        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
+        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long,
+        pairingSessionId: String? = null
     ): CreateCodeOutcome
 
+    /**
+     * [clientAuthMethod] is how the client actually authenticated on this request
+     * ("none" / "client_secret_post" / "client_secret_basic"); it must equal the method the
+     * client registered with. Null (direct internal callers) infers from secret presence.
+     */
     fun exchangeAuthorizationCode(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
-        clientSecret: String?, nowMs: Long
+        clientSecret: String?, nowMs: Long, clientAuthMethod: String? = null
     ): TokenOutcome
 
     fun rotateRefreshToken(
-        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
+        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long,
+        clientAuthMethod: String? = null
     ): TokenOutcome
 
     fun validateAccessToken(token: String, nowMs: Long): AccessOutcome
-    fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean
+    fun revokeToken(
+        token: String, clientId: String?, clientSecret: String?, clientAuthMethod: String? = null
+    ): Boolean
+
+    /** Pairing session that approved [code], or null when unknown/unbound. */
+    fun authorizationCodePairingSession(code: String): String? = null
+
+    /** Drops one pending authorization code (stale-session exchange attempt). */
+    fun invalidateAuthorizationCode(code: String) {}
 
     /**
      * Drops every unconsumed authorization code. Called when a claimed pairing completes, so a
@@ -205,8 +230,24 @@ interface BridgeBackend : OAuthPort {
      */
     fun exchangeAuthorizationCodeAndCompletePairing(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
-        clientSecret: String?, nowMs: Long
-    ): TokenOutcome = exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs)
+        clientSecret: String?, nowMs: Long, clientAuthMethod: String? = null
+    ): TokenOutcome =
+        exchangeAuthorizationCode(code, clientId, redirectUri, codeVerifier, clientSecret, nowMs, clientAuthMethod)
+
+    /**
+     * Pairing-code check + claim + authorization-code creation as ONE atomic step, with the
+     * code bound to the live pairing session. Splitting check and creation lets a «رمز جديد» /
+     * Pause / Revoke All land between them and still mint a code from the cancelled session.
+     * Default (simple fakes): sequential check then create, unbound.
+     */
+    fun approvePairingAndCreateCode(
+        pairingCode: String, clientId: String, redirectUri: String, scope: String,
+        codeChallenge: String, nowMs: Long
+    ): PairingApproval = when (val check = checkPairingCode(pairingCode, clientId, nowMs)) {
+        is PairingCheck.Ok ->
+            PairingApproval.Created(createAuthorizationCode(clientId, redirectUri, scope, codeChallenge, nowMs))
+        else -> PairingApproval.Refused(check)
+    }
     fun isPaused(): Boolean
     fun callTool(name: String, arguments: JSONObject?): ToolOutcome
 
@@ -248,12 +289,18 @@ class OAuthStore private constructor(
         }
     }
 
-    private fun verifyClientSecret(clientId: String, secret: String?): Boolean {
-        val hash = clients[clientId]?.secretHash
-        // Fail closed if the client does not exist; only a registered client with no secret is public.
-        if (!clients.containsKey(clientId)) return false
-        // A blank secret counts as absent: some clients send client_secret= or Basic with an empty password.
-        if (hash == null) return secret.isNullOrBlank()
+    /**
+     * The presented method must equal the registered one: a client_secret_basic client may not
+     * authenticate via form post (or vice versa), and a public client may not present Basic
+     * with an empty password. [presentedMethod] null infers from secret presence (internal
+     * callers); the HTTP router always passes the method it actually observed.
+     */
+    private fun verifyClientAuth(clientId: String, secret: String?, presentedMethod: String?): Boolean {
+        val client = clients[clientId] ?: return false
+        val presented = presentedMethod ?: if (secret.isNullOrBlank()) "none" else "client_secret_post"
+        if (presented != client.tokenEndpointAuthMethod) return false
+        if (client.isPublic) return secret.isNullOrBlank()
+        val hash = client.secretHash ?: return false
         if (secret.isNullOrBlank()) return false // a client that was issued a secret must present it
         return TokenHash.equalsHash(secret, hash)
     }
@@ -328,7 +375,8 @@ class OAuthStore private constructor(
             scope = effective.joinToString(" "),
             secretHash = secret?.let { TokenHash.sha256Hex(it) },
             createdAtMs = nowMs,
-            activated = false
+            activated = false,
+            tokenEndpointAuthMethod = issuedMethod
         )
         clients[client.clientId] = client
         return RegisterOutcome.Success(client, secret, issuedMethod)
@@ -336,7 +384,8 @@ class OAuthStore private constructor(
 
     @Synchronized
     override fun createAuthorizationCode(
-        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long
+        clientId: String, redirectUri: String, scope: String, codeChallenge: String, nowMs: Long,
+        pairingSessionId: String?
     ): CreateCodeOutcome {
         pruneExpired(nowMs)
         val client = clients[clientId]
@@ -362,7 +411,8 @@ class OAuthStore private constructor(
         codes[hash] = CodeRecord(
             codeHash = hash, clientId = clientId, redirectUri = redirectUri,
             scope = effective.joinToString(" "), codeChallenge = codeChallenge,
-            issuedAtMs = nowMs, expiresAtMs = nowMs + CODE_TTL_MS
+            issuedAtMs = nowMs, expiresAtMs = nowMs + CODE_TTL_MS,
+            pairingSessionId = pairingSessionId
         )
         return CreateCodeOutcome.Success(code)
     }
@@ -370,7 +420,7 @@ class OAuthStore private constructor(
     @Synchronized
     override fun exchangeAuthorizationCode(
         code: String, clientId: String?, redirectUri: String?, codeVerifier: String?,
-        clientSecret: String?, nowMs: Long
+        clientSecret: String?, nowMs: Long, clientAuthMethod: String?
     ): TokenOutcome {
         pruneExpired(nowMs)
         if (code.isBlank()) return TokenOutcome.Failure("invalid_request", "code is required")
@@ -388,7 +438,7 @@ class OAuthStore private constructor(
         if (rec.used) return TokenOutcome.Failure("invalid_grant", "code already used")
         if (clientId.isNullOrBlank()) return TokenOutcome.Failure("invalid_request", "client_id is required")
         val client = clients[clientId] ?: return TokenOutcome.Failure("invalid_client", "unknown client")
-        if (!verifyClientSecret(clientId, clientSecret)) {
+        if (!verifyClientAuth(clientId, clientSecret, clientAuthMethod)) {
             return TokenOutcome.Failure("invalid_client", "client authentication failed")
         }
         if (clientId != rec.clientId) return TokenOutcome.Failure("invalid_grant", "code was issued to a different client")
@@ -411,7 +461,8 @@ class OAuthStore private constructor(
 
     @Synchronized
     override fun rotateRefreshToken(
-        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long
+        refreshToken: String, clientId: String?, clientSecret: String?, nowMs: Long,
+        clientAuthMethod: String?
     ): TokenOutcome {
         pruneExpired(nowMs)
         if (refreshToken.isBlank()) return TokenOutcome.Failure("invalid_request", "refresh_token is required")
@@ -420,7 +471,7 @@ class OAuthStore private constructor(
         if (rec.kind != "refresh") return TokenOutcome.Failure("invalid_grant", "not a refresh token")
         if (clientId.isNullOrBlank()) return TokenOutcome.Failure("invalid_request", "client_id is required")
         clients[clientId] ?: return TokenOutcome.Failure("invalid_client", "unknown client")
-        if (!verifyClientSecret(clientId, clientSecret)) {
+        if (!verifyClientAuth(clientId, clientSecret, clientAuthMethod)) {
             return TokenOutcome.Failure("invalid_client", "client authentication failed")
         }
         if (clientId != rec.clientId) return TokenOutcome.Failure("invalid_grant", "refresh token belongs to a different client")
@@ -450,12 +501,14 @@ class OAuthStore private constructor(
     }
 
     @Synchronized
-    override fun revokeToken(token: String, clientId: String?, clientSecret: String?): Boolean {
+    override fun revokeToken(
+        token: String, clientId: String?, clientSecret: String?, clientAuthMethod: String?
+    ): Boolean {
         if (token.isBlank()) return false
         val hash = TokenHash.sha256Hex(token)
         val rec = tokens[hash] ?: return false
         if (!clientId.isNullOrBlank() && clientId != rec.clientId) return false
-        if (!verifyClientSecret(rec.clientId, clientSecret)) return false
+        if (!verifyClientAuth(rec.clientId, clientSecret, clientAuthMethod)) return false
         if (rec.kind == "refresh") revokeFamily(rec.familyId) else tokens[hash] = rec.copy(revoked = true)
         return true
     }
@@ -463,6 +516,15 @@ class OAuthStore private constructor(
     @Synchronized
     override fun invalidatePendingAuthorizationCodes() {
         codes.clear()
+    }
+
+    @Synchronized
+    override fun authorizationCodePairingSession(code: String): String? =
+        if (code.isBlank()) null else codes[TokenHash.sha256Hex(code)]?.pairingSessionId
+
+    @Synchronized
+    override fun invalidateAuthorizationCode(code: String) {
+        if (code.isNotBlank()) codes.remove(TokenHash.sha256Hex(code))
     }
 
     @Synchronized
@@ -512,6 +574,7 @@ class OAuthStore private constructor(
                 .put("scope", c.scope)
                 .put("created_at_ms", c.createdAtMs)
                 .put("activated", c.activated)
+                .put("token_endpoint_auth_method", c.tokenEndpointAuthMethod)
             c.secretHash?.let { o.put("secret_hash", it) }
             clientArr.put(o)
         }
@@ -541,6 +604,7 @@ class OAuthStore private constructor(
                     .put("issued_at_ms", code.issuedAtMs)
                     .put("expires_at_ms", code.expiresAtMs)
                     .put("used", code.used)
+                    .apply { code.pairingSessionId?.let { put("pairing_session_id", it) } }
             )
         }
         val consumedArr = JSONArray()
@@ -626,14 +690,19 @@ class OAuthStore private constructor(
                     val uris = mutableListOf<String>()
                     val ua = o.optJSONArray("redirect_uris") ?: JSONArray()
                     for (j in 0 until ua.length()) uris.add(ua.optString(j))
+                    val secretHash = o.optString("secret_hash", "").takeIf { it.isNotBlank() }
                     clients[id] = ClientRecord(
                         clientId = id,
                         name = o.optString("client_name", "MCP client").ifBlank { "MCP client" },
                         redirectUris = uris,
                         scope = o.optString("scope", Scope.READ),
-                        secretHash = o.optString("secret_hash", "").takeIf { it.isNotBlank() },
+                        secretHash = secretHash,
                         createdAtMs = o.optLong("created_at_ms", 0L),
-                        activated = o.optBoolean("activated", true)
+                        activated = o.optBoolean("activated", true),
+                        // Legacy records predate method persistence: derive from secret presence.
+                        tokenEndpointAuthMethod = o.optString("token_endpoint_auth_method", "")
+                            .takeIf { it in SUPPORTED_AUTH_METHODS }
+                            ?: if (secretHash == null) "none" else "client_secret_post"
                     )
                 }
                 val tokens = linkedMapOf<String, TokenRecord>()
@@ -668,7 +737,8 @@ class OAuthStore private constructor(
                         codeChallenge = o.optString("code_challenge"),
                         issuedAtMs = o.optLong("issued_at_ms", 0L),
                         expiresAtMs = o.optLong("expires_at_ms", 0L),
-                        used = o.optBoolean("used", false)
+                        used = o.optBoolean("used", false),
+                        pairingSessionId = o.optString("pairing_session_id", "").takeIf { it.isNotBlank() }
                     )
                 }
                 val consumed = linkedMapOf<String, ConsumedCode>()

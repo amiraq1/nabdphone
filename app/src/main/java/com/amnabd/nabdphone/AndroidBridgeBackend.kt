@@ -273,9 +273,45 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome = when (name) {
-        in ControlTools.NAMES -> withControlGlow { controlTool(name, arguments, call) }
-        "phone_run_command" -> withControlGlow { runCommand(arguments, call) }
-        "phone_reply_notification" -> withControlGlow { replyNotification(arguments, call) }
+        "phone_wait" -> withControlGlow { controlTool(name, arguments, call) }
+        in ControlTools.NAMES -> withControlGlow {
+            val epochTracker = PhoneAccessibilityService.instance?.stopEpochTracker
+            val entryEpoch = epochTracker?.current()
+            controlExecutionLock.withLock(
+                stopEpochTracker = epochTracker,
+                entryEpoch = entryEpoch,
+                onStopped = { ControlTools.refuse(ControlStopEpoch.REASON_CONTROL_STOPPED) }
+            ) {
+                controlTool(name, arguments, call, entryEpoch)
+            }
+        }
+        "phone_run_command" -> withControlGlow {
+            val epochTracker = PhoneAccessibilityService.instance?.stopEpochTracker
+            val entryEpoch = epochTracker?.current()
+            controlExecutionLock.withLock(
+                stopEpochTracker = epochTracker,
+                entryEpoch = entryEpoch,
+                onStopped = { ControlTools.refuse(ControlStopEpoch.REASON_CONTROL_STOPPED) }
+            ) {
+                runCommand(arguments, call, entryEpoch)
+            }
+        }
+        "phone_reply_notification" -> withControlGlow {
+            val epochTracker = PhoneAccessibilityService.instance?.stopEpochTracker
+            val entryEpoch = epochTracker?.current()
+            controlExecutionLock.withLock(
+                stopEpochTracker = epochTracker,
+                entryEpoch = entryEpoch,
+                onStopped = { ControlTools.refuse(ControlStopEpoch.REASON_CONTROL_STOPPED) }
+            ) {
+                replyNotification(arguments, call, entryEpoch)
+            }
+        }
+        "phone_get_tree" -> controlExecutionLock.withLock(
+            onStopped = { refuse(ControlStopEpoch.REASON_CONTROL_STOPPED) }
+        ) {
+            readTreeTool(arguments)
+        }
         "phone_list_commands" -> listCommands()
         "phone_get_notifications" -> getNotifications()
         "phone_preview_command" -> previewCommand(arguments, call)
@@ -293,7 +329,13 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     }
 
     /** Defence in depth: McpProtocol already checked the scope; the policy checks it again against the live screen. */
-    private fun controlEnv(service: PhoneAccessibilityService, tool: String, call: CallContext) = ControlEnv(
+    private fun controlEnv(
+        service: PhoneAccessibilityService,
+        tool: String,
+        call: CallContext,
+        entryStopEpoch: Long? = null,
+        executionLock: ControlExecutionLock? = null
+    ) = ControlEnv(
         driver = service.controlDriver(tool),
         policy = { service.controlRefusal(call.scopes) },
         extraSensitive = Prefs.extraSensitive(appCtx),
@@ -302,11 +344,18 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
         stopEpochTracker = service.stopEpochTracker,
+        entryStopEpoch = entryStopEpoch,
         allowedPackages = Prefs.controlAllowlistOrNull(appCtx),
-        snapshotStore = InteractiveSnapshotStore.global
+        snapshotStore = InteractiveSnapshotStore.global,
+        executionLock = executionLock
     )
 
-    private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
+    private fun controlTool(
+        name: String,
+        arguments: JSONObject?,
+        call: CallContext,
+        entryStopEpoch: Long? = null
+    ): ToolOutcome {
         // Cheap refusals first so a disabled bridge never touches the screen.
         if (isPaused()) return ControlTools.refuse("paused")
         TimedControlGate.checkAndExpire(appCtx)
@@ -319,7 +368,8 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             return ControlTools.refuse("funnel_control_disabled")
         }
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
-        return ControlTools.run(name, arguments, controlEnv(service, name, call))
+        val lockForTool = if (name == "phone_wait") controlExecutionLock else null
+        return ControlTools.run(name, arguments, controlEnv(service, name, call, entryStopEpoch, lockForTool))
     }
 
     private fun listCommands(): ToolOutcome {
@@ -340,7 +390,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         return ToolOutcome(false, JSONObject().put("commands", arr).toString(), "ok")
     }
 
-    private fun runCommand(arguments: JSONObject?, call: CallContext): ToolOutcome {
+    private fun runCommand(
+        arguments: JSONObject?,
+        call: CallContext,
+        entryStopEpoch: Long? = null
+    ): ToolOutcome {
         if (isPaused()) return ControlTools.refuse("paused")
         TimedControlGate.checkAndExpire(appCtx)
         if ((appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true) {
@@ -352,6 +406,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             return ControlTools.refuse("funnel_control_disabled")
         }
         val service = PhoneAccessibilityService.instance ?: return ControlTools.refuse("accessibility_unavailable")
+        service.stopEpochTracker.refusalIfChanged(entryStopEpoch)?.let { return ControlTools.refuse(it) }
         val pkg = arguments?.optString("package_name", "").orEmpty()
         val id = arguments?.optString("id", "").orEmpty()
         val map = CommandStore.maps(appCtx).firstOrNull { it.packageName == pkg } ?: return ControlTools.refuse("unknown_command")
@@ -427,7 +482,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         return ToolOutcome(false, JSONObject().put("notifications", arr).toString(), "ok")
     }
 
-    private fun replyNotification(arguments: JSONObject?, call: CallContext): ToolOutcome {
+    private fun replyNotification(
+        arguments: JSONObject?,
+        call: CallContext,
+        entryStopEpoch: Long? = null
+    ): ToolOutcome {
         if (Scope.CONTROL !in call.scopes) return ControlTools.refuse("insufficient_scope")
         if (isPaused()) return ControlTools.refuse("paused")
         if (isDeviceLocked()) {
@@ -452,6 +511,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
                 Prefs.controlEnabled(appCtx)
             },
             stopEpochTracker = stopEpochTracker,
+            entryStopEpoch = entryStopEpoch,
             validate = {
                 val extras = Prefs.extraSensitive(appCtx)
                 val target = svc.models().firstOrNull { it.key == key } ?: return@executeNotificationReply "notification_not_found"
@@ -467,6 +527,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     internal companion object {
         /** Process-wide: every backend instance (server, UI, pause) serializes pairing state on this. */
         internal val pairingLock = Any()
+
+        /** Process-wide: serializes mutating control commands and `phone_get_tree` across local and remote workers. */
+        internal val controlExecutionLock = ControlExecutionLock()
 
         internal fun notificationReadRefusal(
             paused: Boolean,
@@ -488,10 +551,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             isScreenLocked: () -> Boolean = { false },
             controlEnabled: () -> Boolean,
             stopEpochTracker: ControlStopEpoch?,
+            entryStopEpoch: Long? = null,
             validate: () -> String?,
             sendReply: () -> String?
         ): ToolOutcome {
-            val entryEpoch = stopEpochTracker?.current()
+            val entryEpoch = entryStopEpoch ?: stopEpochTracker?.current()
             if (isPaused()) return ControlTools.refuse("paused")
             if (isScreenLocked()) return ControlTools.refuse("screen_locked")
             stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return ControlTools.refuse(it) }

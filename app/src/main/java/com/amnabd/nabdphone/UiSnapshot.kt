@@ -1,5 +1,7 @@
 package com.amnabd.nabdphone
 
+import java.util.Locale
+
 /** Flat, pure view of one on-screen node. Text of sensitive nodes is never copied here. */
 data class UiNode(
     val ref: Int,

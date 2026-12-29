@@ -19,8 +19,8 @@ import java.util.concurrent.TimeUnit
  * Owns the activity glow frame window.
  *
  * - TYPE_ACCESSIBILITY_OVERLAY of this app (no overlay permission needed),
- *   FLAG_NOT_TOUCHABLE + FLAG_NOT_FOCUSABLE (no FLAG_SECURE): it can never block
- *   a touch, steal focus, or appear in the UI tree read by tools.
+ *   FLAG_NOT_TOUCHABLE + FLAG_NOT_FOCUSABLE: it can never block a touch,
+ *   steal focus, hide from manual screenshots, or appear in the UI tree read by tools.
  * - Shows ONLY during `phone:control` tool execution with a ~600ms minimum
  *   visible duration, concurrent operations counter, and a safety timeout.
  * - Hides immediately (bypassing minimum duration) on pause, explicit control

@@ -991,3 +991,145 @@ func TestDroidPodTokenAndMCPCompat(t *testing.T) {
 		}
 	})
 }
+
+func TestShortOAuthAliasesAndDiscoveryLog(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+	store := newOAuthStore("", clock)
+	bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+	srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+	// 1. Discovery logs request + response before /token, and keeps /oauth/* endpoints unchanged.
+	discReq := httptest.NewRequest(http.MethodGet, "/.well-known/oauth-authorization-server", nil)
+	discRec := httptest.NewRecorder()
+	srv.ServeHTTP(discRec, discReq)
+	if discRec.Code != http.StatusOK {
+		t.Fatalf("discovery status %d", discRec.Code)
+	}
+	var disc map[string]any
+	_ = json.Unmarshal(discRec.Body.Bytes(), &disc)
+	if disc["token_endpoint"] != "https://phone.tail1234.ts.net/oauth/token" {
+		t.Fatalf("discovery token_endpoint changed: %v", disc["token_endpoint"])
+	}
+
+	// 2. /register alias
+	regReq := httptest.NewRequest(http.MethodPost, "/register", strings.NewReader(`{
+		"client_name": "MuseAlias",
+		"redirect_uris": ["https://muse.example/callback"]
+	}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regRec := httptest.NewRecorder()
+	srv.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("/register failed: %d %s", regRec.Code, regRec.Body.String())
+	}
+	var regBody map[string]any
+	_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+	clientID := regBody["client_id"].(string)
+
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	challenge := s256Challenge(verifier)
+
+	// 3. GET /authorize renders form with action="/authorize"
+	q := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://muse.example/callback"},
+		"response_type":         {"code"},
+		"scope":                 {"phone:read"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}
+	getAuth := httptest.NewRequest(http.MethodGet, "/authorize?"+q.Encode(), nil)
+	getAuthRec := httptest.NewRecorder()
+	srv.ServeHTTP(getAuthRec, getAuth)
+	if getAuthRec.Code != http.StatusOK || !strings.Contains(getAuthRec.Body.String(), `action="/authorize"`) {
+		t.Fatalf("GET /authorize unexpected: %d", getAuthRec.Code)
+	}
+
+	// 4. POST /authorize enforces Origin and Sec-Fetch-Site guards
+	form := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://muse.example/callback"},
+		"response_type":         {"code"},
+		"scope":                 {"phone:read"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"pairing_code":          {"123456"},
+		"action":                {"approve"},
+	}
+	foreignAuth := httptest.NewRequest(http.MethodPost, "/authorize", strings.NewReader(form.Encode()))
+	foreignAuth.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	foreignAuth.Header.Set("Origin", "https://evil.example")
+	foreignRec := httptest.NewRecorder()
+	srv.ServeHTTP(foreignRec, foreignAuth)
+	if foreignRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /authorize foreign origin expected 403, got %d", foreignRec.Code)
+	}
+
+	crossAuth := httptest.NewRequest(http.MethodPost, "/authorize", strings.NewReader(form.Encode()))
+	crossAuth.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	crossAuth.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossRec := httptest.NewRecorder()
+	srv.ServeHTTP(crossRec, crossAuth)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /authorize cross-site expected 403, got %d", crossRec.Code)
+	}
+
+	okAuth := httptest.NewRequest(http.MethodPost, "/authorize", strings.NewReader(form.Encode()))
+	okAuth.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okAuth.Header.Set("Origin", "https://phone.tail1234.ts.net")
+	okAuthRec := httptest.NewRecorder()
+	srv.ServeHTTP(okAuthRec, okAuth)
+	if okAuthRec.Code != http.StatusFound {
+		t.Fatalf("POST /authorize expected 302, got %d: %s", okAuthRec.Code, okAuthRec.Body.String())
+	}
+	loc, _ := url.Parse(okAuthRec.Header().Get("Location"))
+	code := loc.Query().Get("code")
+
+	// 5. POST /token alias
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/token", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	srv.ServeHTTP(tokRec, tokReq)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("POST /token expected 200, got %d: %s", tokRec.Code, tokRec.Body.String())
+	}
+	var tokBody map[string]any
+	_ = json.Unmarshal(tokRec.Body.Bytes(), &tokBody)
+	access := tokBody["access_token"].(string)
+
+	// 6. POST /revoke alias
+	revReq := httptest.NewRequest(http.MethodPost, "/revoke", strings.NewReader("token="+url.QueryEscape(access)))
+	revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revRec := httptest.NewRecorder()
+	srv.ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("POST /revoke expected 200, got %d", revRec.Code)
+	}
+	mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+	mcpReq.Header.Set("Authorization", "Bearer "+access)
+	mcpRec := httptest.NewRecorder()
+	srv.ServeHTTP(mcpRec, mcpReq)
+	if mcpRec.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after /revoke, got %d", mcpRec.Code)
+	}
+
+	// Verify discovery response log was recorded before /token log
+	discIdx, tokIdx := -1, -1
+	for i, l := range bridge.logs {
+		if strings.HasPrefix(l, "discovery:GET:/.well-known/oauth-authorization-server->200:") && discIdx == -1 {
+			discIdx = i
+		}
+		if l == "http_req:POST:/token" && tokIdx == -1 {
+			tokIdx = i
+		}
+	}
+	if discIdx == -1 || tokIdx == -1 || discIdx >= tokIdx {
+		t.Fatalf("expected discovery log before /token log, got %v", bridge.logs)
+	}
+}

@@ -140,13 +140,13 @@ func normalizePath(raw string) string {
 		strings.HasSuffix(p, "/.well-known/openid-configuration") ||
 		strings.HasSuffix(p, "/.well-known/openid-configuration/mcp"):
 		return "/.well-known/openid-configuration"
-	case strings.HasSuffix(p, "/oauth/token"):
+	case p == "/token" || strings.HasSuffix(p, "/oauth/token") || strings.HasSuffix(p, "/mcp/token"):
 		return "/oauth/token"
-	case strings.HasSuffix(p, "/oauth/register"):
+	case p == "/register" || strings.HasSuffix(p, "/oauth/register") || strings.HasSuffix(p, "/mcp/register"):
 		return "/oauth/register"
-	case strings.HasSuffix(p, "/oauth/authorize"):
+	case p == "/authorize" || strings.HasSuffix(p, "/oauth/authorize") || strings.HasSuffix(p, "/mcp/authorize"):
 		return "/oauth/authorize"
-	case strings.HasSuffix(p, "/oauth/revoke"):
+	case p == "/revoke" || strings.HasSuffix(p, "/oauth/revoke") || strings.HasSuffix(p, "/mcp/revoke"):
 		return "/oauth/revoke"
 	case p == "/mcp" || strings.HasSuffix(p, "/mcp"):
 		return "/mcp"
@@ -179,13 +179,13 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			methodNotAllowed(w, "GET")
 			return
 		}
-		s.handleProtectedResource(w)
+		s.handleProtectedResource(w, r)
 	case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, "GET")
 			return
 		}
-		s.handleAuthServerDiscovery(w)
+		s.handleAuthServerDiscovery(w, r)
 	case "/oauth/register":
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
@@ -283,22 +283,34 @@ func (s *daemonServer) requirePairingOpen(w http.ResponseWriter, ctx context.Con
 	return true
 }
 
-func (s *daemonServer) handleProtectedResource(w http.ResponseWriter) {
+func (s *daemonServer) handleProtectedResource(w http.ResponseWriter, r *http.Request) {
+	rawPath := sanitizeRawPath(r.URL.Path)
+	resource := s.baseURL + "/mcp"
+	log.Printf("daemon_discovery method=%s path=%s status=200 resource=%s auth_server=%s", r.Method, rawPath, resource, s.baseURL)
+	if s.bridge != nil {
+		s.bridge.LogOperation(r.Context(), "discovery", r.Method, rawPath+"->200:"+resource)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
-		"resource":                 s.baseURL + "/mcp",
+		"resource":                 resource,
 		"authorization_servers":    []string{s.baseURL},
 		"scopes_supported":         []string{scopeRead, scopeControl},
 		"bearer_methods_supported": []string{"header"},
 	})
 }
 
-func (s *daemonServer) handleAuthServerDiscovery(w http.ResponseWriter) {
+func (s *daemonServer) handleAuthServerDiscovery(w http.ResponseWriter, r *http.Request) {
+	rawPath := sanitizeRawPath(r.URL.Path)
+	tokenEndpoint := s.baseURL + "/oauth/token"
+	log.Printf("daemon_discovery method=%s path=%s status=200 token_endpoint=%s", r.Method, rawPath, tokenEndpoint)
+	if s.bridge != nil {
+		s.bridge.LogOperation(r.Context(), "discovery", r.Method, rawPath+"->200:"+tokenEndpoint)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, map[string]any{
 		"issuer":                                s.baseURL,
 		"authorization_endpoint":                s.baseURL + "/oauth/authorize",
-		"token_endpoint":                        s.baseURL + "/oauth/token",
+		"token_endpoint":                        tokenEndpoint,
 		"registration_endpoint":                 s.baseURL + "/oauth/register",
 		"revocation_endpoint":                   s.baseURL + "/oauth/revoke",
 		"response_types_supported":              []string{"code"},
@@ -420,6 +432,14 @@ func (s *daemonServer) validateAuthorize(vals url.Values) (*authorizeParams, int
 	}, 0, "", "", false
 }
 
+func authorizeFormAction(rawPath string) string {
+	p := strings.TrimRight(rawPath, "/")
+	if p == "/authorize" {
+		return "/authorize"
+	}
+	return "/oauth/authorize"
+}
+
 func (s *daemonServer) handleAuthorizeGet(w http.ResponseWriter, r *http.Request) {
 	ap, status, _, desc, shouldRedirect := s.validateAuthorize(r.URL.Query())
 	if status != 0 {
@@ -430,7 +450,7 @@ func (s *daemonServer) handleAuthorizeGet(w http.ResponseWriter, r *http.Request
 		redirectError(w, ap.redirectURI, desc, "invalid_request", ap.state)
 		return
 	}
-	writeHTML(w, http.StatusOK, consentHTML(ap, ""), cspOrigin(ap.redirectURI))
+	writeHTML(w, http.StatusOK, consentHTML(ap, "", authorizeFormAction(r.URL.Path)), cspOrigin(ap.redirectURI))
 }
 
 func (s *daemonServer) handleAuthorizePost(w http.ResponseWriter, r *http.Request) {
@@ -463,8 +483,9 @@ func (s *daemonServer) handleAuthorizePost(w http.ResponseWriter, r *http.Reques
 	grantedScope := strings.Join(granted, " ")
 
 	approval, err := s.bridge.ApprovePairing(r.Context(), r.PostForm.Get("pairing_code"), ap.client.ClientID)
+	actionPath := authorizeFormAction(r.URL.Path)
 	if err != nil {
-		writeHTML(w, http.StatusServiceUnavailable, consentHTML(ap, "تعذّر التحقق من رمز الاقتران مع التطبيق. حاول مرة أخرى."), cspOrigin(ap.redirectURI))
+		writeHTML(w, http.StatusServiceUnavailable, consentHTML(ap, "تعذّر التحقق من رمز الاقتران مع التطبيق. حاول مرة أخرى.", actionPath), cspOrigin(ap.redirectURI))
 		return
 	}
 	if !approval.OK {
@@ -478,15 +499,15 @@ func (s *daemonServer) handleAuthorizePost(w http.ResponseWriter, r *http.Reques
 			w.Header().Set("Retry-After", strconv.FormatInt(retry, 10))
 			writeHTML(w, http.StatusTooManyRequests, errorHTML("تم إيقاف محاولات الاقتران مؤقتًا", "عدد كبير من المحاولات الفاشلة. حاول بعد قليل."), "")
 		case "unavailable":
-			writeHTML(w, http.StatusForbidden, consentHTML(ap, "لا يوجد رمز اقتران صالح. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة."), cspOrigin(ap.redirectURI))
+			writeHTML(w, http.StatusForbidden, consentHTML(ap, "لا يوجد رمز اقتران صالح. اضغط «رمز جديد» في التطبيق ثم أعد المحاولة.", actionPath), cspOrigin(ap.redirectURI))
 		case "expired":
-			writeHTML(w, http.StatusForbidden, consentHTML(ap, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة."), cspOrigin(ap.redirectURI))
+			writeHTML(w, http.StatusForbidden, consentHTML(ap, "انتهت صلاحية رمز الاقتران أو استُهلك. ولّد رمزاً جديداً من التطبيق ثم أعد المحاولة.", actionPath), cspOrigin(ap.redirectURI))
 		case "conflict":
-			writeHTML(w, http.StatusForbidden, consentHTML(ap, "هذا الرمز محجوز لعميل آخر بدأ الاقتران."), cspOrigin(ap.redirectURI))
+			writeHTML(w, http.StatusForbidden, consentHTML(ap, "هذا الرمز محجوز لعميل آخر بدأ الاقتران.", actionPath), cspOrigin(ap.redirectURI))
 		case "storage_failed":
-			writeHTML(w, http.StatusServiceUnavailable, consentHTML(ap, "تعذّر حفظ حالة الاقتران على الهاتف."), cspOrigin(ap.redirectURI))
+			writeHTML(w, http.StatusServiceUnavailable, consentHTML(ap, "تعذّر حفظ حالة الاقتران على الهاتف.", actionPath), cspOrigin(ap.redirectURI))
 		default:
-			writeHTML(w, http.StatusForbidden, consentHTML(ap, "رمز الاقتران غير صحيح. أعد إدخال الرمز من الهاتف."), cspOrigin(ap.redirectURI))
+			writeHTML(w, http.StatusForbidden, consentHTML(ap, "رمز الاقتران غير صحيح. أعد إدخال الرمز من الهاتف.", actionPath), cspOrigin(ap.redirectURI))
 		}
 		return
 	}
@@ -880,7 +901,10 @@ func errorHTML(title, desc string) string {
 		html.EscapeString(title) + `</h1><p>` + html.EscapeString(desc) + `</p></body></html>`
 }
 
-func consentHTML(ap *authorizeParams, errMsg string) string {
+func consentHTML(ap *authorizeParams, errMsg, actionPath string) string {
+	if actionPath == "" {
+		actionPath = "/oauth/authorize"
+	}
 	var b strings.Builder
 	b.WriteString(`<!DOCTYPE html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>NabdPhone — موافقة الاقتران</title></head>`)
 	b.WriteString(`<body style="font-family:sans-serif;margin:24px;color:#17251d;background:#f3ede0;"><h1>ربط عميل MCP بهذا الهاتف</h1>`)
@@ -897,7 +921,7 @@ func consentHTML(ap *authorizeParams, errMsg string) string {
 	if errMsg != "" {
 		b.WriteString(`<p style="color:#9b2226;font-weight:bold;">` + html.EscapeString(errMsg) + `</p>`)
 	}
-	b.WriteString(`<form method="post" action="/oauth/authorize">`)
+	b.WriteString(`<form method="post" action="` + html.EscapeString(actionPath) + `">`)
 	if asksControl {
 		b.WriteString(`<div style="border:2px solid #9b2226;border-radius:8px;padding:12px;margin:12px 0;">`)
 		b.WriteString(`<p><strong>هذا العميل يطلب أيضاً صلاحية التحكم بالهاتف (phone:control)</strong></p>`)

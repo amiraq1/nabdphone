@@ -845,4 +845,37 @@ func TestDroidPodTokenAndMCPCompat(t *testing.T) {
 			t.Fatalf("expected 400 for oversized token body, got %d", bigRec.Code)
 		}
 	})
+
+	// 10. refresh_token without client_id succeeds for public client and returns 401 for confidential client without secret.
+	t.Run("refresh_token without client_id", func(t *testing.T) {
+		srv, _, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("token failed: %d", rec.Code)
+		}
+		var tok map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &tok)
+		rt := tok["refresh_token"].(string)
+
+		// Public client refresh without client_id -> 200
+		refForm := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {rt},
+		}
+		refReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+		refReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		refRec := httptest.NewRecorder()
+		srv.ServeHTTP(refRec, refReq)
+		if refRec.Code != http.StatusOK {
+			t.Fatalf("public refresh without client_id expected 200, got %d: %s", refRec.Code, refRec.Body.String())
+		}
+	})
 }

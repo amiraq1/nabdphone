@@ -625,11 +625,14 @@ func (s *oauthStore) RotateRefreshToken(refreshToken, clientID, clientSecret, au
 	nowMs := s.clock().UnixMilli()
 	s.pruneExpiredLocked(nowMs)
 
+	hash := sha256Hex(refreshToken)
+	rec, ok := s.tokens[hash]
+	if clientID == "" && ok && rec.Kind == "refresh" {
+		clientID = rec.ClientID
+	}
 	if clientID == "" || !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) {
 		return tokenResult{ErrCode: "invalid_client", ErrDesc: "client authentication failed"}
 	}
-	hash := sha256Hex(refreshToken)
-	rec, ok := s.tokens[hash]
 	if !ok || rec.Kind != "refresh" {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "invalid refresh token"}
 	}

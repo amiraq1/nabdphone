@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -53,17 +52,22 @@ func (l *slidingLimiter) allow() (bool, int) {
 	return true, 0
 }
 
-const maxSSEConns = 8
+const (
+	maxSSEConns          = 8
+	maxSSEConnsPerClient = 2
+)
 
 type daemonServer struct {
-	fqdn        string
-	baseURL     string
-	store       *oauthStore
-	bridge      appBridge
-	regLimiter  *slidingLimiter
-	sseConns    atomic.Int32
-	shutdownCh  chan struct{}
-	clock       func() time.Time
+	fqdn         string
+	baseURL      string
+	store        *oauthStore
+	bridge       appBridge
+	regLimiter   *slidingLimiter
+	sseMu        sync.Mutex
+	sseTotal     int
+	ssePerClient map[string]int
+	shutdownCh   chan struct{}
+	clock        func() time.Time
 }
 
 func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock func() time.Time) *daemonServer {
@@ -72,13 +76,38 @@ func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock fun
 	}
 	fqdn = strings.ToLower(strings.TrimSuffix(fqdn, "."))
 	return &daemonServer{
-		fqdn:       fqdn,
-		baseURL:    "https://" + fqdn,
-		store:      store,
-		bridge:     bridge,
-		regLimiter: newSlidingLimiter(5, time.Minute, clock),
-		shutdownCh: make(chan struct{}),
-		clock:      clock,
+		fqdn:         fqdn,
+		baseURL:      "https://" + fqdn,
+		store:        store,
+		bridge:       bridge,
+		regLimiter:   newSlidingLimiter(5, time.Minute, clock),
+		ssePerClient: make(map[string]int),
+		shutdownCh:   make(chan struct{}),
+		clock:        clock,
+	}
+}
+
+func (s *daemonServer) acquireSSE(clientID string) bool {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if s.sseTotal >= maxSSEConns || s.ssePerClient[clientID] >= maxSSEConnsPerClient {
+		return false
+	}
+	s.sseTotal++
+	s.ssePerClient[clientID]++
+	return true
+}
+
+func (s *daemonServer) releaseSSE(clientID string) {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if s.sseTotal > 0 {
+		s.sseTotal--
+	}
+	if n := s.ssePerClient[clientID]; n <= 1 {
+		delete(s.ssePerClient, clientID)
+	} else {
+		s.ssePerClient[clientID] = n - 1
 	}
 }
 
@@ -619,22 +648,28 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
-		if s.sseConns.Add(1) > maxSSEConns {
-			s.sseConns.Add(-1)
+		if !s.acquireSSE(clientID) {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 				"error":             "temporarily_unavailable",
 				"error_description": "too many open SSE streams",
 			})
 			return
 		}
-		defer s.sseConns.Add(-1)
+		defer s.releaseSSE(clientID)
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
-		flusher, _ := w.(http.Flusher)
-		_, _ = io.WriteString(w, ": ok\n\n")
-		if flusher != nil {
-			flusher.Flush()
+		rc := http.NewResponseController(w)
+		send := func(msg string) bool {
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+			if _, err := io.WriteString(w, msg); err != nil {
+				return false
+			}
+			return rc.Flush() == nil
+		}
+		if !send(": ok\n\n") {
+			return
 		}
 		ticker := time.NewTicker(25 * time.Second)
 		defer ticker.Stop()
@@ -648,9 +683,8 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 				if _, _, ok, _ := s.store.ValidateAccessToken(token); !ok {
 					return
 				}
-				_, _ = io.WriteString(w, ": keepalive\n\n")
-				if flusher != nil {
-					flusher.Flush()
+				if !send(": keepalive\n\n") {
+					return
 				}
 			}
 		}

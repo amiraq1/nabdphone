@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -50,12 +51,15 @@ func (l *slidingLimiter) allow() (bool, int) {
 	return true, 0
 }
 
+const maxSSEConns = 8
+
 type daemonServer struct {
 	fqdn        string
 	baseURL     string
 	store       *oauthStore
 	bridge      appBridge
 	regLimiter  *slidingLimiter
+	sseConns    atomic.Int32
 	clock       func() time.Time
 }
 
@@ -591,6 +595,15 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == http.MethodGet {
+		if s.sseConns.Add(1) > maxSSEConns {
+			s.sseConns.Add(-1)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error":             "temporarily_unavailable",
+				"error_description": "too many open SSE streams",
+			})
+			return
+		}
+		defer s.sseConns.Add(-1)
 		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.WriteHeader(http.StatusOK)
@@ -606,6 +619,9 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 			case <-r.Context().Done():
 				return
 			case <-ticker.C:
+				if _, _, ok, _ := s.store.ValidateAccessToken(token); !ok {
+					return
+				}
 				_, _ = io.WriteString(w, ": keepalive\n\n")
 				if flusher != nil {
 					flusher.Flush()

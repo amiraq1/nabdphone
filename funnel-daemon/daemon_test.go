@@ -648,10 +648,99 @@ func TestDroidPodTokenAndMCPCompat(t *testing.T) {
 
 		delReq := httptest.NewRequest(http.MethodDelete, "/mcp", nil)
 		delReq.Header.Set("Authorization", "Bearer "+access)
+		delReq.Header.Set("Origin", "https://muse.example")
 		delRec := httptest.NewRecorder()
 		srv.ServeHTTP(delRec, delReq)
 		if delRec.Code != http.StatusOK {
 			t.Fatalf("DELETE /mcp expected 200, got %d", delRec.Code)
+		}
+	})
+
+	// 5. Empty redirect_uri= sent explicitly is rejected.
+	t.Run("token with empty redirect_uri rejected", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"redirect_uri":  {""},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for empty redirect_uri=, got %d", rec.Code)
+		}
+	})
+
+	// 6. Missing or wrong PKCE verifier is rejected.
+	t.Run("token with wrong PKCE verifier rejected", func(t *testing.T) {
+		srv, clientID, code, _ := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"code_verifier": {"wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz"},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for wrong PKCE verifier, got %d", rec.Code)
+		}
+	})
+
+	// 7. Confidential client omitting client_id and client_secret is rejected with 401 invalid_client.
+	t.Run("confidential client without client_id and secret rejected", func(t *testing.T) {
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "ConfClient",
+			"redirect_uris": ["https://conf.example/callback"],
+			"token_endpoint_auth_method": "client_secret_post"
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		authForm := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://conf.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(authForm.Encode()))
+		authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authRec := httptest.NewRecorder()
+		srv.ServeHTTP(authRec, authReq)
+		loc, _ := url.Parse(authRec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		srv.ServeHTTP(tokRec, tokReq)
+		if tokRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for confidential client without secret, got %d: %s", tokRec.Code, tokRec.Body.String())
 		}
 	})
 }

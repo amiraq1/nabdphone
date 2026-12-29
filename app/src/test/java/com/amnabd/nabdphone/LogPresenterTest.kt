@@ -102,4 +102,14 @@ class LogPresenterTest {
         assertEquals("onboarding_done", Prefs.KEY_ONBOARDING_DONE)
         assertFalse(Prefs.isPolicyKey(Prefs.KEY_ONBOARDING_DONE))
     }
+
+    @Test fun httpReqEntryDisplaysMethodAndRawPath() {
+        val entries = LogPresenter.parse(arr(Triple("http_req", "POST", "/api/muse/oauth/token")))
+        assertEquals(1, entries.size)
+        val entry = entries[0]
+        assertEquals(LogPresenter.Tool.HTTP_REQ, entry.toolKind)
+        assertEquals(LogPresenter.Category.READ, entry.category)
+        val line = LogPresenter.formatHttpRequestLine(entry)
+        assertTrue(line != null && line.contains("POST") && line.contains("/api/muse/oauth/token"))
+    }
 }

@@ -1033,8 +1033,8 @@ class MainActivity : AppCompatActivity() {
                 shape = GradientDrawable.OVAL
                 setColor(dotColor)
             }
-            val title = toolLabel(entry.toolKind)
-            val resultText = resultLabel(entry.result)
+            val title = LogPresenter.formatHttpRequestLine(entry) ?: toolLabel(entry.toolKind)
+            val resultText = if (entry.toolKind == LogPresenter.Tool.HTTP_REQ) "HTTP" else resultLabel(entry.result)
             val rel = formatRelative(LogPresenter.relativeTime(now, entry.ts))
             val meta = if (entry.client.isBlank()) rel
             else getString(R.string.log_meta_with_client, rel, "\u200E${entry.client}\u200E")
@@ -1066,6 +1066,7 @@ class MainActivity : AppCompatActivity() {
         LogPresenter.Tool.OAUTH_REGISTER -> getString(R.string.log_tool_oauth_register)
         LogPresenter.Tool.OAUTH_AUTHORIZE -> getString(R.string.log_tool_oauth_authorize)
         LogPresenter.Tool.OAUTH_TOKEN -> getString(R.string.log_tool_oauth_token)
+        LogPresenter.Tool.HTTP_REQ -> "طلب HTTP"
         LogPresenter.Tool.UNKNOWN -> getString(R.string.log_tool_unknown)
     }
 

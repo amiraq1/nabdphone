@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -60,6 +62,7 @@ type daemonServer struct {
 	bridge      appBridge
 	regLimiter  *slidingLimiter
 	sseConns    atomic.Int32
+	shutdownCh  chan struct{}
 	clock       func() time.Time
 }
 
@@ -74,7 +77,16 @@ func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock fun
 		store:      store,
 		bridge:     bridge,
 		regLimiter: newSlidingLimiter(5, time.Minute, clock),
+		shutdownCh: make(chan struct{}),
 		clock:      clock,
+	}
+}
+
+func (s *daemonServer) closeStreams() {
+	select {
+	case <-s.shutdownCh:
+	default:
+		close(s.shutdownCh)
 	}
 }
 
@@ -460,31 +472,43 @@ func (s *daemonServer) handleAuthorizePost(w http.ResponseWriter, r *http.Reques
 	redirectWithCode(w, ap.redirectURI, code, ap.state)
 }
 
-func parseTokenParams(r *http.Request) (url.Values, error) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+func parseTokenParams(w http.ResponseWriter, r *http.Request) (url.Values, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
 	if err != nil {
 		return nil, err
 	}
-	trimmed := strings.TrimSpace(string(body))
-	ctype := strings.ToLower(r.Header.Get("Content-Type"))
-	if strings.Contains(ctype, "application/json") || strings.HasPrefix(trimmed, "{") {
+	mediaType := ""
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		mt, _, err := mime.ParseMediaType(ct)
+		if err != nil {
+			return nil, err
+		}
+		mediaType = strings.ToLower(mt)
+	}
+	switch mediaType {
+	case "application/json":
 		var raw map[string]any
-		if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+		if err := json.Unmarshal(body, &raw); err != nil {
 			return nil, err
 		}
 		vals := url.Values{}
 		for k, v := range raw {
-			if str, ok := v.(string); ok {
-				vals.Set(k, str)
+			str, ok := v.(string)
+			if !ok {
+				return nil, errors.New("non-string token field")
 			}
+			vals.Set(k, str)
 		}
 		return vals, nil
+	case "", "application/x-www-form-urlencoded":
+		return url.ParseQuery(string(body))
+	default:
+		return nil, errors.New("unsupported content type")
 	}
-	return url.ParseQuery(trimmed)
 }
 
 func (s *daemonServer) handleToken(w http.ResponseWriter, r *http.Request) {
-	form, err := parseTokenParams(r)
+	form, err := parseTokenParams(w, r)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "malformed token request"})
 		return
@@ -617,6 +641,8 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 		for {
 			select {
 			case <-r.Context().Done():
+				return
+			case <-s.shutdownCh:
 				return
 			case <-ticker.C:
 				if _, _, ok, _ := s.store.ValidateAccessToken(token); !ok {

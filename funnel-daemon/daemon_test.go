@@ -743,4 +743,106 @@ func TestDroidPodTokenAndMCPCompat(t *testing.T) {
 			t.Fatalf("expected 401 for confidential client without secret, got %d: %s", tokRec.Code, tokRec.Body.String())
 		}
 	})
+
+	// 8. Replaying a confidential client's consumed code without secret returns 401 and keeps tokens valid.
+	t.Run("confidential client code replay without secret returns 401 and keeps tokens valid", func(t *testing.T) {
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "ConfClient",
+			"redirect_uris": ["https://conf.example/callback"],
+			"token_endpoint_auth_method": "client_secret_post"
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+		clientSecret := regBody["client_secret"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		authForm := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://conf.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(authForm.Encode()))
+		authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authRec := httptest.NewRecorder()
+		srv.ServeHTTP(authRec, authReq)
+		loc, _ := url.Parse(authRec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+
+		// Legitimate exchange with secret
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"client_secret": {clientSecret},
+			"code_verifier": {verifier},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		srv.ServeHTTP(tokRec, tokReq)
+		if tokRec.Code != http.StatusOK {
+			t.Fatalf("legit token failed: %d", tokRec.Code)
+		}
+		var tokBody map[string]any
+		_ = json.Unmarshal(tokRec.Body.Bytes(), &tokBody)
+		access := tokBody["access_token"].(string)
+
+		// Unauthenticated replay of consumed code (no secret) -> 401, tokens stay valid!
+		replayForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(replayForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayRec := httptest.NewRecorder()
+		srv.ServeHTTP(replayRec, replayReq)
+		if replayRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for unauthenticated replay, got %d: %s", replayRec.Code, replayRec.Body.String())
+		}
+
+		// Existing access token must still work!
+		mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+access)
+		mcpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusOK {
+			t.Fatalf("expected existing token to remain valid (200), got %d", mcpRec.Code)
+		}
+	})
+
+	// 9. parseTokenParams rejects non-string JSON fields and oversized bodies.
+	t.Run("token rejects non-string JSON and oversized body", func(t *testing.T) {
+		srv, _, _, _ := issueCode(t)
+		nonStrReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(`{"grant_type":123}`))
+		nonStrReq.Header.Set("Content-Type", "application/json; charset=utf-8")
+		nonStrRec := httptest.NewRecorder()
+		srv.ServeHTTP(nonStrRec, nonStrReq)
+		if nonStrRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for non-string JSON field, got %d", nonStrRec.Code)
+		}
+
+		bigBody := "grant_type=authorization_code&code=" + strings.Repeat("a", 70<<10)
+		bigReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(bigBody))
+		bigReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		bigRec := httptest.NewRecorder()
+		srv.ServeHTTP(bigRec, bigReq)
+		if bigRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for oversized token body, got %d", bigRec.Code)
+		}
+	})
 }

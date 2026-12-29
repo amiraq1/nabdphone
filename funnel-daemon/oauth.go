@@ -77,6 +77,7 @@ type codeRecord struct {
 
 type consumedCode struct {
 	CodeHash    string `json:"code_hash"`
+	ClientID    string `json:"client_id,omitempty"`
 	FamilyID    string `json:"family_id"`
 	ExpiresAtMs int64  `json:"expires_at_ms"`
 }
@@ -562,20 +563,27 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI strin
 	s.pruneExpiredLocked(nowMs)
 
 	codeHash := sha256Hex(code)
-	if prev, replayed := s.consumed[codeHash]; replayed {
-		s.revokeFamilyLocked(prev.FamilyID)
-		s.saveLocked()
-		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "authorization code already used"}
-	}
+	prev, replayed := s.consumed[codeHash]
 	rec, ok := s.codes[codeHash]
-	if !ok || rec.Used || nowMs >= rec.ExpiresAtMs {
-		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "invalid or expired authorization code"}
-	}
 	if clientID == "" {
-		clientID = rec.ClientID
+		if ok {
+			clientID = rec.ClientID
+		} else if replayed {
+			clientID = prev.ClientID
+		}
 	}
 	if clientID == "" || !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) {
 		return tokenResult{ErrCode: "invalid_client", ErrDesc: "client authentication failed"}
+	}
+	if replayed {
+		if prev.ClientID == "" || prev.ClientID == clientID {
+			s.revokeFamilyLocked(prev.FamilyID)
+			s.saveLocked()
+		}
+		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "authorization code already used"}
+	}
+	if !ok || rec.Used || nowMs >= rec.ExpiresAtMs {
+		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "invalid or expired authorization code"}
 	}
 	if rec.ClientID != clientID {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "client_id mismatch"}
@@ -591,6 +599,7 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI strin
 	familyID := randomID()
 	s.consumed[codeHash] = consumedCode{
 		CodeHash:    codeHash,
+		ClientID:    clientID,
 		FamilyID:    familyID,
 		ExpiresAtMs: nowMs + authCodeTTL.Milliseconds(),
 	}

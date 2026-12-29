@@ -85,13 +85,15 @@ func run(ctx context.Context, cfg config, em *emitter, store *oauthStore) string
 		store.SyncRevokedEpoch(appSt.RevokedEpoch)
 	}
 
+	dSrv := newDaemonServer(fqdn, store, bridge, time.Now)
 	httpSrv := &http.Server{
-		Handler:           newDaemonServer(fqdn, store, bridge, time.Now),
+		Handler:           dSrv,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    64 << 10,
 	}
+	httpSrv.RegisterOnShutdown(dSrv.closeStreams)
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpSrv.Serve(ln) }()
 

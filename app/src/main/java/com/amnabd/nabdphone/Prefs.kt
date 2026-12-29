@@ -40,6 +40,8 @@ object Prefs {
     const val KEY_PAIRING_LOCKOUT_UNTIL = "pairing_lockout_until"
     /** UI-only: the first-run welcome slides are shown once, then never again. */
     const val KEY_ONBOARDING_DONE = "onboarding_done"
+    /** Monotonic epoch bumped on revokeAll so the daemon invalidates all clients/tokens. */
+    const val KEY_DAEMON_REVOKED_EPOCH = "daemon_revoked_epoch"
 
     /** Preference keys that change what the read policy allows. Only these invalidate an in-flight read. */
     val POLICY_KEYS: Set<String> = setOf(KEY_GUARD, KEY_PAUSE, KEY_EXTRA_SENSITIVE)
@@ -121,4 +123,11 @@ object Prefs {
     fun controlIndicatorOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_CONTROL_INDICATOR, false)
     fun onboardingDone(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ONBOARDING_DONE, false)
     fun pulseOrbOn(ctx: Context): Boolean = controlEnabled(ctx) && prefs(ctx).getBoolean(KEY_PULSE_ORB, true)
+    fun daemonRevokedEpoch(ctx: Context): Long = prefs(ctx).getLong(KEY_DAEMON_REVOKED_EPOCH, 0L)
+    @android.annotation.SuppressLint("ApplySharedPref")
+    fun bumpDaemonRevokedEpoch(ctx: Context): Long {
+        val next = daemonRevokedEpoch(ctx) + 1L
+        prefs(ctx).edit().putLong(KEY_DAEMON_REVOKED_EPOCH, next).commit()
+        return next
+    }
 }

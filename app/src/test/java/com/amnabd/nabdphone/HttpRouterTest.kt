@@ -960,149 +960,21 @@ class HttpRouterTest {
         assertEquals(201, router.handle(req("POST", "/oauth/register", regBody)).status)
     }
 
-    // --- trusted reverse proxy (tsnet helper) ---
-
-    private val proxySecret = "s3cr3t-s3cr3t-s3cr3t-s3cr3t-s3cr3t-0123"
-    private val fqdn = "phone.tail1234.ts.net"
-
-    private fun proxyRouter(ready: Boolean = true): Pair<FakeBackend, HttpRouter> {
-        val backend = FakeBackend()
-        return backend to HttpRouter(
-            backend, { now }, proxySecret = { proxySecret },
-            trustedHost = { if (ready) fqdn else null }, registerLimitPerMinute = 1000
-        )
-    }
-
-    private fun viaProxy(
-        method: String, target: String, body: String = "", extra: Map<String, String> = emptyMap(),
-        secret: String? = proxySecret, host: String? = fqdn, proto: String? = "https"
-    ): HttpRequest {
-        val h = LinkedHashMap<String, String>()
-        if (secret != null) h["X-Nabd-Proxy-Auth"] = secret
-        if (host != null) h["X-Forwarded-Host"] = host
-        if (proto != null) h["X-Forwarded-Proto"] = proto
-        h["Host"] = "127.0.0.1:8765"
-        h.putAll(extra)
-        return req(method, target, body, h)
-    }
-
-    @Test fun forwardedHeadersWithoutTheSecretAreRefused() {
-        val (_, router) = proxyRouter()
-        for (secret in listOf<String?>(null, "", "wrong", proxySecret + "x", proxySecret.dropLast(1))) {
-            val r = router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", secret = secret))
-            assertEquals("secret=$secret", 403, r.status)
-        }
-        // A local app that only sets X-Forwarded-* (no secret at all) is refused too.
-        val spoof = router.handle(
-            req("GET", "/.well-known/oauth-protected-resource", headers = mapOf("X-Forwarded-Host" to fqdn, "X-Forwarded-Proto" to "https"))
-        )
-        assertEquals(403, spoof.status)
-        for (name in listOf("Forwarded", "X-Real-IP", "X-Forwarded-For")) {
-            assertEquals(name, 403, router.handle(req("GET", "/.well-known/oauth-protected-resource", headers = mapOf(name to "x"))).status)
-        }
-    }
-
-    @Test fun trustedProxyNeedsAReadyTunnelAndMatchingForwardedValues() {
-        val (_, notReady) = proxyRouter(ready = false)
-        assertEquals(403, notReady.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
-        val (_, router) = proxyRouter()
-        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", host = "evil.example")).status)
-        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", host = null)).status)
-        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", proto = "http")).status)
-        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource", proto = null)).status)
-        assertEquals(200, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
-    }
-
-    @Test fun forwardedHeadersAreRefusedImmediatelyWhenTunnelLeavesReadyState() {
-        val backend = FakeBackend()
-        val machine = TunnelStateMachine(NetMode.FUNNEL)
-        var secret: String? = proxySecret
-        val router = HttpRouter(
-            backend,
-            { now },
-            proxySecret = { secret },
-            trustedHost = { (machine.state as? TunnelState.Ready)?.fqdn },
-            registerLimitPerMinute = 1000
-        )
-        machine.onLine("""{"event":"ready","fqdn":"$fqdn","mode":"funnel"}""")
-        assertEquals(200, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
-
-        // Process exits or stops -> state transitions away from READY and secret is cleared.
-        machine.onProcessExit()
-        secret = null
-        assertEquals(403, router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")).status)
-    }
-
-    @Test fun metadataUsesThePublicHttpsNameOnlyForTheTrustedProxy() {
-        val (_, router) = proxyRouter()
-        val base = "https://$fqdn"
-        val disc = json(router.handle(viaProxy("GET", "/.well-known/oauth-authorization-server")))
-        assertEquals(base, disc.getString("issuer"))
-        assertEquals("$base/oauth/authorize", disc.getString("authorization_endpoint"))
-        assertEquals("$base/oauth/token", disc.getString("token_endpoint"))
-        assertEquals("$base/oauth/register", disc.getString("registration_endpoint"))
-        assertEquals("$base/oauth/revoke", disc.getString("revocation_endpoint"))
-        val pr = json(router.handle(viaProxy("GET", "/.well-known/oauth-protected-resource")))
-        assertEquals("$base/mcp", pr.getString("resource"))
-        assertEquals(base, pr.getJSONArray("authorization_servers").getString(0))
-        // Plain local requests keep the loopback names.
-        val local = json(router.handle(req("GET", "/.well-known/oauth-authorization-server")))
-        assertEquals("http://127.0.0.1:8765", local.getString("issuer"))
-    }
-
     @Test fun unauthorizedMcpAdvertisesResourceMetadata() {
-        val (_, router) = proxyRouter()
+        val (_, router) = newRouter()
         val body = """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""
-        val external = router.handle(viaProxy("POST", "/mcp", body))
-        assertEquals(401, external.status)
-        val ext = external.headers.entries.first { it.key.equals("WWW-Authenticate", true) }.value
-        assertTrue(ext, ext.startsWith("Bearer "))
-        assertTrue(ext, ext.contains("resource_metadata=\"https://$fqdn/.well-known/oauth-protected-resource\""))
-        assertFalse("no credentials: no error attribute", ext.contains("error="))
 
         val local = router.handle(req("POST", "/mcp", body))
+        assertEquals(401, local.status)
         val loc = local.headers.entries.first { it.key.equals("WWW-Authenticate", true) }.value
+        assertTrue(loc, loc.startsWith("Bearer "))
         assertTrue(loc, loc.contains("resource_metadata=\"http://127.0.0.1:8765/.well-known/oauth-protected-resource\""))
+        assertFalse("no credentials: no error attribute", loc.contains("error="))
 
         val bad = router.handle(req("POST", "/mcp", body, mapOf("Authorization" to "Bearer nope")))
         val badHeader = bad.headers.entries.first { it.key.equals("WWW-Authenticate", true) }.value
         assertTrue(badHeader, badHeader.contains("error=\"invalid_token\""))
         assertTrue(badHeader, badHeader.contains("resource_metadata="))
-    }
-
-    @Test fun onlyThePublicHttpsOriginIsAcceptedBehindTheProxy() {
-        val (_, router) = proxyRouter()
-        val reg = regBody
-        assertEquals(201, router.handle(viaProxy("POST", "/oauth/register", reg, mapOf("Origin" to "https://$fqdn"))).status)
-        assertEquals(201, router.handle(viaProxy("POST", "/oauth/register", reg)).status) // no Origin (native client)
-        for (origin in listOf("http://127.0.0.1:8765", "https://evil.example", "http://$fqdn", "https://$fqdn:444", "null")) {
-            assertEquals(origin, 403, router.handle(viaProxy("POST", "/oauth/register", reg, mapOf("Origin" to origin))).status)
-        }
-        // The public origin means nothing to a direct local connection.
-        assertEquals(403, router.handle(req("POST", "/oauth/register", reg, mapOf("Origin" to "https://$fqdn"))).status)
-    }
-
-    @Test fun fullOAuthFlowWorksThroughTheTrustedProxy() {
-        val (_, router) = proxyRouter()
-        val confBody = JSONObject(regBody).put("token_endpoint_auth_method", "client_secret_post").toString()
-        val regResp = router.handle(viaProxy("POST", "/oauth/register", confBody))
-        assertEquals(201, regResp.status)
-        val clientId = json(regResp).getString("client_id")
-        val secret = json(regResp).getString("client_secret")
-        val code = router.handle(viaProxy("POST", "/oauth/authorize", authorizePostBody(clientId, "424242"), mapOf("Origin" to "https://$fqdn")))
-        assertEquals(302, code.status)
-        val loc = code.headers.entries.first { it.key.equals("Location", true) }.value
-        val authCode = HttpCore.parseParameters(loc.substringAfter('?', "")).getValue("code")
-        val tok = router.handle(
-            viaProxy(
-                "POST", "/oauth/token",
-                form(mapOf("grant_type" to "authorization_code", "code" to authCode, "redirect_uri" to redirect, "code_verifier" to verifier, "client_id" to clientId, "client_secret" to secret))
-            )
-        )
-        assertEquals(200, tok.status)
-        val access = json(tok).getString("access_token")
-        val ping = router.handle(viaProxy("POST", "/mcp", """{"jsonrpc":"2.0","id":1,"method":"ping"}""", mapOf("Authorization" to "Bearer $access")))
-        assertEquals(200, ping.status)
     }
 
     @Test fun consentPageAcceptsTheCodeInAnyDigitScriptAndWithPastedMarks() {

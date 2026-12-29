@@ -70,11 +70,7 @@ object LocalServer {
     /** Binds synchronously; call from a worker thread, not the main thread. */
     fun start(ctx: Context): StartResult {
         val appCtx = ctx.applicationContext
-        val router = HttpRouter(
-            AndroidBridgeBackend(appCtx),
-            proxySecret = { ProxySecret.value() },
-            trustedHost = { TunnelSupervisor.readyHost() }
-        )
+        val router = HttpRouter(AndroidBridgeBackend(appCtx))
         return startWith(router)
     }
 

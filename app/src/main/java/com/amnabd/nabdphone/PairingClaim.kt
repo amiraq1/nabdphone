@@ -181,4 +181,19 @@ class PairingGate(
             closeWindow()
         }
     }
+
+    /** Completes a live session claimed by [clientId] with [sessionId] (used by the daemon channel). */
+    fun completeSessionFor(clientId: String, sessionId: String): Boolean = synchronized(lock) {
+        val state = store.read() ?: return@synchronized false
+        if (state.sessionId != sessionId || state.claimClientId != clientId) return@synchronized false
+        if (PairingClaims.completesSession(state.claim, clientId, state.sessionId)) {
+            invalidatePendingCodes()
+            burnCode()
+            store.write(null)
+            closeWindow()
+            true
+        } else {
+            false
+        }
+    }
 }

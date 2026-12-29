@@ -7,17 +7,19 @@ import (
 	"testing"
 )
 
+const testSecret = "0123456789abcdef0123456789abcdef"
+
 func env(m map[string]string) func(string) string {
 	return func(k string) string { return m[k] }
 }
 
 func validEnv() map[string]string {
 	return map[string]string{
-		"NABD_TS_MODE":      "funnel",
-		"NABD_TS_HOSTNAME":  "nabdphone",
-		"NABD_TS_STATE_DIR": "/data/user/0/app/files/tsnet-state",
-		"NABD_UPSTREAM":     "127.0.0.1:8765",
-		"NABD_PROXY_SECRET": testSecret,
+		"NABD_TS_MODE":        "funnel",
+		"NABD_TS_HOSTNAME":    "nabdphone",
+		"NABD_TS_STATE_DIR":   "/data/user/0/app/files/tsnet-state",
+		"NABD_APP_CHANNEL":    "127.0.0.1:45678",
+		"NABD_CHANNEL_SECRET": testSecret,
 	}
 }
 
@@ -26,26 +28,26 @@ func TestLoadConfigAcceptsAValidEnvironment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Mode != "funnel" || c.Hostname != "nabdphone" || c.Upstream != "127.0.0.1:8765" || c.AuthKey != "" {
+	if c.Mode != "funnel" || c.Hostname != "nabdphone" || c.AppChannel != "127.0.0.1:45678" || c.AuthKey != "" {
 		t.Errorf("unexpected config: %+v", c)
 	}
 }
 
 func TestLoadConfigRejectsBadValues(t *testing.T) {
 	cases := map[string]func(map[string]string){
-		"mode local":         func(m map[string]string) { m["NABD_TS_MODE"] = "local" },
-		"mode empty":         func(m map[string]string) { delete(m, "NABD_TS_MODE") },
+		"mode local":        func(m map[string]string) { m["NABD_TS_MODE"] = "local" },
+		"mode empty":        func(m map[string]string) { delete(m, "NABD_TS_MODE") },
 		"hostname uppercase": func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "Nabd" },
-		"hostname dot":       func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "a.b" },
-		"hostname hyphen":    func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "-a" },
-		"hostname empty":     func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "" },
-		"no state dir":       func(m map[string]string) { delete(m, "NABD_TS_STATE_DIR") },
-		"upstream remote":    func(m map[string]string) { m["NABD_UPSTREAM"] = "10.0.0.5:8765" },
-		"upstream hostname":  func(m map[string]string) { m["NABD_UPSTREAM"] = "localhost:8765" },
-		"upstream port 0":    func(m map[string]string) { m["NABD_UPSTREAM"] = "127.0.0.1:0" },
-		"upstream port big":  func(m map[string]string) { m["NABD_UPSTREAM"] = "127.0.0.1:70000" },
-		"upstream no port":   func(m map[string]string) { m["NABD_UPSTREAM"] = "127.0.0.1" },
-		"short secret":       func(m map[string]string) { m["NABD_PROXY_SECRET"] = "short" },
+		"hostname dot":      func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "a.b" },
+		"hostname hyphen":   func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "-a" },
+		"hostname empty":    func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "" },
+		"no state dir":      func(m map[string]string) { delete(m, "NABD_TS_STATE_DIR") },
+		"channel remote":    func(m map[string]string) { m["NABD_APP_CHANNEL"] = "10.0.0.5:8765" },
+		"channel hostname":  func(m map[string]string) { m["NABD_APP_CHANNEL"] = "localhost:8765" },
+		"channel port 0":    func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1:0" },
+		"channel port big":  func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1:70000" },
+		"channel no port":   func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1" },
+		"short secret":      func(m map[string]string) { m["NABD_CHANNEL_SECRET"] = "short" },
 	}
 	for name, mutate := range cases {
 		m := validEnv()
@@ -93,7 +95,7 @@ func TestEventsNeverContainSecrets(t *testing.T) {
 	cfg, _ := loadConfig(env(validEnv()))
 	em.starting()
 	em.ready("phone.tail1234.ts.net", cfg.Mode)
-	em.failure(classify(errTest("tskey-auth-SECRET unauthorized"), true), safeDetail(errTest("tskey-auth-SECRET unauthorized"), "tskey-auth-SECRET"))
+	em.failure(classify(errTest("tskey-auth-SECRET unauthorized"), true), safeDetail(errTest("tskey-auth-SECRET unauthorized"), "tskey-auth-SECRET", testSecret))
 	out := buf.String()
 	if strings.Contains(out, testSecret) || strings.Contains(out, "tskey") || strings.Contains(out, "SECRET") {
 		t.Errorf("secret in output: %q", out)

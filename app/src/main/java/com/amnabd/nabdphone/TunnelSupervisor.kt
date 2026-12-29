@@ -8,9 +8,10 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * Runs `libnabdfunnel.so` (the Go/tsnet helper, shipped as a native library so Android lets us
- * execute it) and mirrors its state. The helper is a reverse proxy: it terminates TLS on the
- * tailnet (or Funnel) and forwards to 127.0.0.1:8765 with the per-run [ProxySecret].
+ * Runs `libnabdfunnel.so` (the Go/tsnet OAuth + MCP server, shipped as a native library so
+ * Android lets us execute it) and mirrors its state. The daemon terminates TLS on the tailnet
+ * (or Funnel), serves discovery/OAuth/MCP directly, and talks to the app over an authenticated,
+ * HMAC-sealed loopback channel ([AppChannelServer]).
  *
  * - Stopping closes the helper's stdin (its shutdown signal), then destroys the process.
  * - Transient failures restart with exponential backoff ([RestartPolicy]); fatal ones do not.
@@ -32,6 +33,7 @@ object TunnelSupervisor {
 
     private var generation = 0
     private var process: Process? = null
+    private var channelServer: AppChannelServer? = null
     private var runner: Thread? = null
     private var activeKey: String? = null
 
@@ -78,6 +80,31 @@ object TunnelSupervisor {
         runner = thread(name = "nabd-tunnel", isDaemon = true) { runLoop(gen, appCtx, mode, hostname) }
     }
 
+    /** Sends an immediate revoke_all command to the running daemon over stdin. */
+    @Synchronized
+    fun revokeAll() {
+        val p = process ?: return
+        try {
+            p.outputStream.write("{\"cmd\":\"revoke_all\"}\n".toByteArray(Charsets.UTF_8))
+            p.outputStream.flush()
+        } catch (e: Exception) {
+            Log.w(TAG, "revokeAll stdin write failed: ${e.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * Resets only the tsnet node state directory (`filesDir/tsnet-state`).
+     * Preserves OAuth clients and tokens (`daemon-oauth.json` and `PersistentOAuthStore`).
+     */
+    @Synchronized
+    fun resetState(ctx: Context) {
+        stop()
+        val stateDir = File(ctx.applicationContext.filesDir, "tsnet-state")
+        if (stateDir.exists()) {
+            stateDir.deleteRecursively()
+        }
+    }
+
     @Synchronized
     fun stop() {
         generation++
@@ -92,6 +119,8 @@ object TunnelSupervisor {
             }
             if (!waitFor(p, 2_000)) p.destroyForcibly()
         }
+        channelServer?.stop()
+        channelServer = null
         runner?.interrupt()
         runner = null
         ProxySecret.clear()
@@ -143,17 +172,36 @@ object TunnelSupervisor {
         }
         val snapshot = AndroidNetwork.forEnvironment(ctx)
         Log.i(TAG, "launch mode=${mode.key} hostname=$hostname authKey=${if (keyState.key != null) "set" else "interactive"} net=${if (snapshot.isNotEmpty()) "snapshot" else "none"}")
-        // Captured so this run only ever clears its own secret: a newer run may already have
-        // generated (and handed out) a replacement by the time this one exits.
+
         val secret = ProxySecret.generate()
+        val backend = AndroidBridgeBackend(ctx)
+        val chServer = AppChannelServer(
+            channelSecret = secret,
+            backend = backend,
+            approveSession = { code, clientId, now -> backend.approvePairingSession(code, clientId, now) },
+            completeSession = { clientId, sessionId -> backend.completePairingSession(clientId, sessionId) },
+            controlEnabled = { Prefs.controlEnabled(ctx) },
+            allowControlInFunnel = { Prefs.allowControlInFunnel(ctx) },
+            freeControl = { Prefs.freeControlOn(ctx) },
+            revokedEpoch = { Prefs.daemonRevokedEpoch(ctx) }
+        )
+        val channelPort = try {
+            chServer.start()
+        } catch (e: Exception) {
+            ProxySecret.clearIfMatches(secret)
+            machine.reset(TunnelState.Failed("internal", false, "failed to bind local channel"))
+            return
+        }
+
         val pb = ProcessBuilder(binary.absolutePath)
         pb.environment().apply {
             clear() // nothing inherited: the helper gets only what it needs
             put("NABD_TS_MODE", mode.key)
             put("NABD_TS_HOSTNAME", hostname)
             put("NABD_TS_STATE_DIR", stateDir.absolutePath)
-            put("NABD_UPSTREAM", "127.0.0.1:${LocalServer.PORT}")
-            put("NABD_PROXY_SECRET", secret)
+            put("NABD_APP_CHANNEL", "127.0.0.1:$channelPort")
+            put("NABD_CHANNEL_SECRET", secret)
+            put("NABD_OAUTH_STATE_FILE", DaemonOAuthState.stateFile(ctx).absolutePath)
             put("HOME", ctx.filesDir.absolutePath)
             put("TMPDIR", ctx.cacheDir.absolutePath)
             put("NABD_DNS_SERVERS", DnsServers.forEnvironment(ctx))
@@ -163,6 +211,7 @@ object TunnelSupervisor {
         val p = try {
             pb.start()
         } catch (e: Exception) {
+            chServer.stop()
             ProxySecret.clearIfMatches(secret)
             machine.reset(TunnelState.Failed("binary_missing", true))
             return
@@ -178,10 +227,12 @@ object TunnelSupervisor {
         synchronized(this) {
             if (generation != gen) {
                 p.destroyForcibly()
+                chServer.stop()
                 ProxySecret.clearIfMatches(secret)
                 return
             }
             process = p
+            channelServer = chServer
         }
         try {
             p.inputStream.bufferedReader().useLines { lines ->
@@ -196,6 +247,7 @@ object TunnelSupervisor {
                 machine.reset(TunnelState.Failed("internal", false))
             }
         } finally {
+            chServer.stop()
             ProxySecret.clearIfMatches(secret)
             if (current(gen) && state is TunnelState.Ready) {
                 publish(machine.onProcessExit())
@@ -209,6 +261,7 @@ object TunnelSupervisor {
         if (!waitFor(p, 2_000)) p.destroyForcibly()
         synchronized(this) {
             if (process === p) process = null
+            if (channelServer === chServer) channelServer = null
         }
     }
 }

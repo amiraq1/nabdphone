@@ -37,7 +37,7 @@ android {
         applicationId = "com.amnabd.nabdphone"
         minSdk = 28
         targetSdk = 36
-        versionCode = 6
+        versionCode = 10
         versionName = "0.3.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

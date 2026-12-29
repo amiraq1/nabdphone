@@ -1614,7 +1614,9 @@ class HttpRouterTest {
         assertEquals(403, router.handle(req("POST", "/oauth/authorize/", "x=1", foreign)).status)
         // Consent navigation stays open on the alias spelling too.
         val (clientId, _) = register(router)
-        val page = router.handle(req("GET", "/oauth/authorize/?" + authorizeQuery(clientId), headers = foreign))
+        val page = router.handle(
+            req("GET", authorizeQuery(clientId).replace("/oauth/authorize?", "/oauth/authorize/?"), headers = foreign)
+        )
         assertEquals(200, page.status)
     }
 }

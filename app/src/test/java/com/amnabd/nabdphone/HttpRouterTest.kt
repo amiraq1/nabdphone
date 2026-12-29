@@ -558,14 +558,19 @@ class HttpRouterTest {
 
     private val regBody get() = JSONObject().put("redirect_uris", org.json.JSONArray().put(redirect)).toString()
 
-    @Test fun foreignOriginRefusedOnEveryPath() {
+    @Test fun foreignOriginOnlyRefusedOnConsentSubmit() {
+        // API endpoints are gated by secrets (PKCE code, pairing window, bearer token),
+        // so a browser-based MCP client's own Origin must not break them; only the
+        // consent form POST is a CSRF surface and stays strict.
         val (_, router) = newRouter()
-        for (origin in listOf("http://evil.example", "https://127.0.0.1:8765", "http://127.0.0.1:9", "null", "http://127.0.0.1.evil.example:8765")) {
-            assertEquals(origin, 403, router.handle(req("POST", "/oauth/register", regBody, mapOf("Origin" to origin))).status)
-            assertEquals(origin, 403, router.handle(req("GET", "/.well-known/oauth-authorization-server", headers = mapOf("Origin" to origin))).status)
-            assertEquals(origin, 403, router.handle(req("POST", "/mcp", "{}", mapOf("Origin" to origin))).status)
-            assertEquals(origin, 403, router.handle(req("POST", "/oauth/token", "grant_type=x", mapOf("Origin" to origin))).status)
-        }
+        val foreign = mapOf("Origin" to "https://agent.example")
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, foreign)).status)
+        assertEquals(200, router.handle(req("GET", "/.well-known/oauth-authorization-server", headers = foreign)).status)
+        assertEquals(401, router.handle(req("POST", "/mcp", "{}", foreign)).status) // reaches auth
+        assertEquals(400, router.handle(req("POST", "/oauth/token", "grant_type=x", foreign)).status) // reaches grant check
+        assertEquals(403, router.handle(req("POST", "/oauth/authorize", "client_id=x", foreign)).status)
+        // Opaque origin from in-app webviews rendering the consent page is accepted.
+        assertEquals(400, router.handle(req("POST", "/oauth/authorize", "client_id=x", mapOf("Origin" to "null"))).status)
     }
 
     @Test fun loopbackOriginAndNoOriginAreAccepted() {
@@ -602,8 +607,8 @@ class HttpRouterTest {
         assertEquals(200, router.handle(req("GET", authorizeQuery(clientId), headers = foreign)).status)
         // The state-changing consent POST from a foreign origin is still refused.
         assertEquals(403, router.handle(req("POST", "/oauth/authorize", "client_id=$clientId", foreign)).status)
-        // And a foreign Origin on any other GET is still refused.
-        assertEquals(403, router.handle(req("GET", "/.well-known/oauth-protected-resource", headers = foreign)).status)
+        // Discovery is public metadata: a foreign Origin GET is fine.
+        assertEquals(200, router.handle(req("GET", "/.well-known/oauth-protected-resource", headers = foreign)).status)
     }
 
     @Test fun contentTypeIsEnforcedAndNeverCorsPermissive() {
@@ -1070,16 +1075,17 @@ class HttpRouterTest {
         assertTrue(badHeader, badHeader.contains("resource_metadata="))
     }
 
-    @Test fun onlyThePublicHttpsOriginIsAcceptedBehindTheProxy() {
+    @Test fun consentSubmitAcceptsOwnAndOpaqueOriginsBehindTheProxy() {
         val (_, router) = proxyRouter()
-        val reg = regBody
-        assertEquals(201, router.handle(viaProxy("POST", "/oauth/register", reg, mapOf("Origin" to "https://$fqdn"))).status)
-        assertEquals(201, router.handle(viaProxy("POST", "/oauth/register", reg)).status) // no Origin (native client)
-        for (origin in listOf("http://127.0.0.1:8765", "https://evil.example", "http://$fqdn", "https://$fqdn:444", "null")) {
-            assertEquals(origin, 403, router.handle(viaProxy("POST", "/oauth/register", reg, mapOf("Origin" to origin))).status)
-        }
-        // The public origin means nothing to a direct local connection.
-        assertEquals(403, router.handle(req("POST", "/oauth/register", reg, mapOf("Origin" to "https://$fqdn"))).status)
+        val (clientId, _) = register(router)
+        // Consent page served over Funnel, submitted from the same origin: accepted.
+        assertEquals(302, router.handle(viaProxy("POST", "/oauth/authorize", authorizePostBody(clientId, "424242"), mapOf("Origin" to "https://$fqdn"))).status)
+        // Opaque webview origin and loopback origin are accepted too (pairing code still required).
+        val (_, r2) = proxyRouter()
+        val (c2, _) = register(r2)
+        assertEquals(302, r2.handle(viaProxy("POST", "/oauth/authorize", authorizePostBody(c2, "424242"), mapOf("Origin" to "null"))).status)
+        // A real foreign origin form post is still refused.
+        assertEquals(403, router.handle(viaProxy("POST", "/oauth/authorize", "client_id=$clientId", mapOf("Origin" to "https://evil.example"))).status)
     }
 
     @Test fun fullOAuthFlowWorksThroughTheTrustedProxy() {

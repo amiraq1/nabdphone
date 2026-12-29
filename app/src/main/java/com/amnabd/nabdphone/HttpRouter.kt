@@ -124,17 +124,21 @@ class HttpRouter(
 
     private val jsonPaths = setOf("/mcp", "/oauth/register")
     private val formPaths = setOf("/oauth/token", "/oauth/revoke", "/oauth/authorize")
-    private val strictPaths = setOf("/mcp", "/oauth/register", "/oauth/token", "/oauth/revoke")
 
     /**
-     * Defense in depth against web pages (CSRF / DNS rebinding) without any custom header:
-     * - Origin, when sent, must be exactly this server's own origin. Browsers send it on
-     *   cross-origin POSTs; native MCP clients send none, so they are unaffected. The one
-     *   exception is GET /oauth/authorize: the user is legitimately sent to the consent page
-     *   by an MCP client, so the navigation can carry a foreign Origin. It only renders the
-     *   page; the state-changing POST stays strict.
-     * - Sec-Fetch-Site: cross-site is refused on state-changing endpoints. (GET /oauth/authorize
-     *   stays open for the same reason.)
+     * One coherent browser policy, matched to what actually protects each endpoint:
+     * - GET discovery and GET /oauth/authorize are open to any navigation: public metadata
+     *   and a consent page the user is legitimately sent to by an MCP client.
+     * - POST /oauth/authorize is the only browser form, so it is the only CSRF surface:
+     *   a real foreign Origin or Sec-Fetch-Site: cross-site is refused. An opaque
+     *   Origin ("null", sent by in-app webviews/custom tabs that render the consent page)
+     *   and this server's own loopback/Funnel origins are accepted; approval still needs
+     *   the 6-digit pairing code inside its closed-by-default window.
+     * - /oauth/token, /oauth/register, /oauth/revoke and /mcp are API endpoints: MCP
+     *   clients (including browser-based ones) legitimately send their own Origin, and
+     *   each call is already gated by a secret the caller must possess (authorization
+     *   code + PKCE verifier, pairing window + rate limit, the token itself, bearer
+     *   token). Refusing foreign Origins there only broke real clients.
      * - POST bodies must declare the matching media type, so a cross-site form or
      *   fetch(..., {body}) with text/plain cannot reach the JSON/form parsers.
      */
@@ -161,16 +165,20 @@ class HttpRouter(
     }
 
     private fun guard(req: HttpRequest, ctx: Ctx, path: String): HttpResponse? {
-        val origin = req.header("Origin")
-        val consentPageNavigation = path == "/oauth/authorize" && req.method == "GET"
-        if (!consentPageNavigation && origin != null &&
-            ctx.origins.none { it.equals(origin.trim(), ignoreCase = true) }
-        ) {
-            return forbidden("origin not allowed")
-        }
-        val mutating = path in strictPaths || (path == "/oauth/authorize" && req.method == "POST")
-        if (mutating && req.header("Sec-Fetch-Site")?.trim()?.equals("cross-site", ignoreCase = true) == true) {
-            return forbidden("cross-site request refused")
+        val consentSubmit = path == "/oauth/authorize" && req.method == "POST"
+        if (consentSubmit) {
+            val origin = req.header("Origin")?.trim()
+            // Own origins on either surface (loopback page, Funnel page) plus the opaque
+            // "null" origin webviews send; any other real origin is a foreign form post.
+            val ownOrigins = allowedOrigins + ctx.origins
+            if (!origin.isNullOrEmpty() && !origin.equals("null", ignoreCase = true) &&
+                ownOrigins.none { it.equals(origin, ignoreCase = true) }
+            ) {
+                return forbidden("origin not allowed")
+            }
+            if (req.header("Sec-Fetch-Site")?.trim()?.equals("cross-site", ignoreCase = true) == true) {
+                return forbidden("cross-site request refused")
+            }
         }
         if (req.method == "POST") {
             val allowed = when (path) {

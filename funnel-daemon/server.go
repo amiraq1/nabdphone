@@ -621,6 +621,10 @@ func (s *daemonServer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// handleMCP serves GET (SSE stream), POST (JSON-RPC 2.0), and DELETE (session close) on /mcp.
+// Origin is intentionally not restricted on /mcp (an explicit Phase 1 exception to the MCP spec's
+// DNS-rebinding Origin check) so web-based MCP clients can connect directly; access is gated by
+// Bearer token validation instead.
 func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 	token := extractBearer(r)
 	clientID, scopeStr, valid, reason := "", "", false, "missing_token"

@@ -877,5 +877,117 @@ func TestDroidPodTokenAndMCPCompat(t *testing.T) {
 		if refRec.Code != http.StatusOK {
 			t.Fatalf("public refresh without client_id expected 200, got %d: %s", refRec.Code, refRec.Body.String())
 		}
+		var rotated map[string]any
+		_ = json.Unmarshal(refRec.Body.Bytes(), &rotated)
+		newAccess := rotated["access_token"].(string)
+
+		// Replaying old refresh token without client_id revokes the whole family (including newAccess).
+		replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayRec := httptest.NewRecorder()
+		srv.ServeHTTP(replayRec, replayReq)
+		if replayRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on old refresh replay, got %d", replayRec.Code)
+		}
+		mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+newAccess)
+		mcpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected new access token to be revoked (401), got %d", mcpRec.Code)
+		}
+	})
+
+	// 11. Confidential client replaying old refresh token without client_id and without secret returns 401 and keeps tokens valid.
+	t.Run("confidential client old refresh replay without secret returns 401 and keeps tokens valid", func(t *testing.T) {
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "ConfClient",
+			"redirect_uris": ["https://conf.example/callback"],
+			"token_endpoint_auth_method": "client_secret_post"
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+		clientSecret := regBody["client_secret"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		authForm := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://conf.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(authForm.Encode()))
+		authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authRec := httptest.NewRecorder()
+		srv.ServeHTTP(authRec, authReq)
+		loc, _ := url.Parse(authRec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"client_secret": {clientSecret},
+			"code_verifier": {verifier},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		srv.ServeHTTP(tokRec, tokReq)
+		var tokBody map[string]any
+		_ = json.Unmarshal(tokRec.Body.Bytes(), &tokBody)
+		oldRT := tokBody["refresh_token"].(string)
+
+		// Rotate legitimately
+		rotForm := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {oldRT},
+			"client_id":     {clientID},
+			"client_secret": {clientSecret},
+		}
+		rotReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(rotForm.Encode()))
+		rotReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rotRec := httptest.NewRecorder()
+		srv.ServeHTTP(rotRec, rotReq)
+		if rotRec.Code != http.StatusOK {
+			t.Fatalf("legit refresh failed: %d", rotRec.Code)
+		}
+		var rotBody map[string]any
+		_ = json.Unmarshal(rotRec.Body.Bytes(), &rotBody)
+		newAccess := rotBody["access_token"].(string)
+
+		// Unauthenticated replay of oldRT without client_id/secret -> 401, tokens stay valid!
+		replayForm := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {oldRT},
+		}
+		replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(replayForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayRec := httptest.NewRecorder()
+		srv.ServeHTTP(replayRec, replayReq)
+		if replayRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauthenticated refresh replay, got %d: %s", replayRec.Code, replayRec.Body.String())
+		}
+
+		mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+newAccess)
+		mcpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusOK {
+			t.Fatalf("expected new access token to remain valid (200), got %d", mcpRec.Code)
+		}
 	})
 }

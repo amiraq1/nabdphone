@@ -1,6 +1,7 @@
 package com.amnabd.nabdphone
 
 import android.content.Context
+import android.os.SystemClock
 import org.json.JSONObject
 import java.io.InputStream
 import java.net.InetAddress
@@ -8,6 +9,7 @@ import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.SocketTimeoutException
+import java.util.Locale
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionHandler
@@ -45,7 +47,11 @@ object LocalServer {
         /** Total time allowed to receive one complete request. */
         val requestDeadlineMs: Long = 10_000,
         /** Longest a connection may live, including producing and writing the response. */
-        val connectionMaxMs: Long = 150_000
+        val connectionMaxMs: Long = 150_000,
+        /** Monotonic clock in nanoseconds; uses SystemClock.elapsedRealtimeNanos() on Android. */
+        val monotonicNanos: () -> Long = { System.nanoTime() },
+        /** Gates Server-Timing emission: loopback-only or debug builds, never Funnel/Tailnet. */
+        val allowServerTiming: () -> Boolean = { true }
     )
 
     sealed interface StartResult {
@@ -75,7 +81,11 @@ object LocalServer {
             isRemoteModeActive = { Prefs.netMode(appCtx).external },
             remoteTunnelHost = { TunnelSupervisor.readyHost() }
         )
-        return startWith(router)
+        val config = Config(
+            monotonicNanos = { SystemClock.elapsedRealtimeNanos() },
+            allowServerTiming = { !Prefs.netMode(appCtx).external || BuildConfig.DEBUG }
+        )
+        return startWith(router, config = config)
     }
 
     /** Context-free entry point (used by tests): binds 127.0.0.1:[port] and starts accepting. */
@@ -142,7 +152,7 @@ object LocalServer {
                 val client = socket.accept()
                 // Accept time is the timing origin: queue wait before a worker picks the
                 // connection up must be visible, not hidden before handle() starts.
-                val acceptedNs = System.nanoTime()
+                val acceptedNs = config.monotonicNanos()
                 val limit = synchronized(this) { watchdog }
                 pool.execute(ClientTask(client, router, config, limit, acceptedNs))
             }
@@ -209,12 +219,12 @@ object LocalServer {
             // worker start, parse = worker start -> request fully read, route = router/tool
             // execution -> response ready. Reported in the standard Server-Timing header,
             // durations only, never request or screen content.
-            val startedNs = System.nanoTime()
+            val startedNs = config.monotonicNanos()
             try {
                 client.tcpNoDelay = true
                 val output = client.getOutputStream()
                 // Buffered so line parsing does not cost one socket read per byte.
-                val input = DeadlineInputStream(client, client.getInputStream(), config.requestDeadlineMs).buffered()
+                val input = DeadlineInputStream(client, client.getInputStream(), config.requestDeadlineMs, config.monotonicNanos).buffered()
                 // Throwable, not Exception: an OutOfMemoryError from one hostile request must close
                 // that connection only and must never take the process (and the bridge) down.
                 val request = try {
@@ -225,7 +235,7 @@ object LocalServer {
                 } catch (e: Throwable) {
                     null
                 } ?: return
-                val parsedNs = System.nanoTime()
+                val parsedNs = config.monotonicNanos()
                 val response = try {
                     router.handle(request)
                 } catch (e: Throwable) {
@@ -234,20 +244,25 @@ object LocalServer {
                         JSONObject().put("error", "internal_error").put("error_description", "internal error")
                     )
                 }
-                val routedNs = System.nanoTime()
-                // Funnel is public: timing goes only to a request whose credentials
-                // the router actually validated (request.authenticated, default false).
-                // A random token on a public route, or an error answered before auth,
-                // carries no Server-Timing.
-                val timed = if (!request.authenticated) response else HttpResponse(
+                val routedNs = config.monotonicNanos()
+                // Funnel is public: timing goes only to loopback authenticated requests (or debug builds),
+                // never on Funnel/Tailnet responses, and never on unauthenticated/rejected requests.
+                val emitTiming = request.authenticated &&
+                    client.inetAddress.isLoopbackAddress &&
+                    config.allowServerTiming()
+                val timed = if (!emitTiming) response else HttpResponse(
                     response.status,
                     LinkedHashMap(response.headers).apply {
                         put(
                             "Server-Timing",
-                            "queue;dur=${(startedNs - acceptedNs) / 1_000_000}, " +
-                                "parse;dur=${(parsedNs - startedNs) / 1_000_000}, " +
-                                "route;dur=${(routedNs - parsedNs) / 1_000_000}, " +
-                                "total;dur=${(routedNs - acceptedNs) / 1_000_000}"
+                            String.format(
+                                Locale.ROOT,
+                                "queue;dur=%.2f, parse;dur=%.2f, route;dur=%.2f, total;dur=%.2f",
+                                (startedNs - acceptedNs) / 1_000_000.0,
+                                (parsedNs - startedNs) / 1_000_000.0,
+                                (routedNs - parsedNs) / 1_000_000.0,
+                                (routedNs - acceptedNs) / 1_000_000.0
+                            )
                         )
                     },
                     response.body
@@ -270,13 +285,14 @@ object LocalServer {
     private class DeadlineInputStream(
         private val socket: Socket,
         private val inner: InputStream,
-        totalMs: Long
+        totalMs: Long,
+        private val monotonicNanos: () -> Long
     ) : InputStream() {
-        private val deadlineNs = System.nanoTime() + totalMs * 1_000_000
+        private val deadlineNs = monotonicNanos() + totalMs * 1_000_000
         private var lastSetMs = -1L
 
         private fun arm() {
-            val leftMs = (deadlineNs - System.nanoTime()) / 1_000_000
+            val leftMs = (deadlineNs - monotonicNanos()) / 1_000_000
             if (leftMs <= 0) throw SocketTimeoutException("request deadline exceeded")
             val want = minOf(leftMs, 10_000L)
             if (lastSetMs < 0 || kotlin.math.abs(want - lastSetMs) > 250 || want < 250) {

@@ -135,6 +135,24 @@ class LocalServerTest {
         assertTrue(timing, timing.contains("total;dur="))
     }
 
+    @Test fun serverTimingAbsentWhenDisallowed() {
+        val port = freePort()
+        val config = LocalServer.Config(allowServerTiming = { false })
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port, config))
+        val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
+        val resp = Socket(loopback, port).use { s ->
+            s.soTimeout = 10_000
+            s.getOutputStream().write(
+                ("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n" +
+                    "Authorization: Bearer good\r\nContent-Length: ${ping.length}\r\n\r\n$ping").toByteArray()
+            )
+            s.getOutputStream().flush()
+            String(s.getInputStream().readBytes(), Charsets.UTF_8)
+        }
+        assertTrue(resp, resp.startsWith("HTTP/1.1 200"))
+        assertFalse(resp, resp.contains("Server-Timing:"))
+    }
+
     @Test fun overloadGets503InsteadOfNewThreads() {
         val port = freePort()
         val config = LocalServer.Config(maxThreads = 2, queueSize = 1, requestDeadlineMs = 5_000)

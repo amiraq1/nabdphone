@@ -51,6 +51,7 @@ internal class ActivityGlowController(
     private var phaseMs = 0.0
     private var lastFrameNs = 0L
     private var tickerRunning = false
+    private var watchdogRunning = false
 
     @Volatile var showing = false
         private set
@@ -65,16 +66,27 @@ internal class ActivityGlowController(
 
     private val watchdog = object : Runnable {
         override fun run() {
+            watchdogRunning = false
             if (destroyed) return
             try { evaluate() } catch (_: Exception) { failAndHide() }
-            if (!destroyed) {
-                try { main.postDelayed(this, WATCHDOG_MS) } catch (_: Exception) { }
+            if (!destroyed && (showing || tracker.isActive(SystemClock.uptimeMillis()))) {
+                scheduleWatchdog()
             }
         }
     }
 
-    init {
-        try { main.postDelayed(watchdog, WATCHDOG_MS) } catch (_: Exception) { }
+    private fun scheduleWatchdog() {
+        if (destroyed || watchdogRunning) return
+        try {
+            if (main.postDelayed(watchdog, WATCHDOG_MS)) {
+                watchdogRunning = true
+            }
+        } catch (_: Exception) { }
+    }
+
+    private fun stopWatchdog() {
+        watchdogRunning = false
+        try { main.removeCallbacks(watchdog) } catch (_: Exception) { }
     }
 
     // ---- Control tool lifecycle ----
@@ -184,7 +196,7 @@ internal class ActivityGlowController(
             )
         )
         if (intensity == GlowIntensity.HIDDEN) {
-            if (view != null) teardown()
+            if (view != null) teardown() else stopWatchdog()
             return
         }
         tracker.nextWakeDelayMs(now)?.let { delay ->
@@ -192,6 +204,7 @@ internal class ActivityGlowController(
         }
         val v = ensureView() ?: run { failAndHide(); return }
         showing = true
+        scheduleWatchdog()
         v.reducedMotion = isReducedNow()
         v.intensity = 1f
         if (v.reducedMotion) {
@@ -232,6 +245,7 @@ internal class ActivityGlowController(
 
     private fun teardown() {
         showing = false
+        stopWatchdog()
         stopFrameLoop()
         val v = view
         view = null

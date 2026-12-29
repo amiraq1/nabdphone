@@ -109,6 +109,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     ): Boolean {
         val revoked = oauth.revokeToken(token, clientId, clientSecret, clientAuthMethod)
         if (revoked) {
+            DaemonOAuthState.invalidateCache()
             OneTaskAllow.get(appCtx).onClientAccessRevoked()
             PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
         }
@@ -152,8 +153,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         }
 
     /** Completes a live pairing session for [clientId] and [sessionId] under pairingLock. */
-    fun completePairingSession(clientId: String, sessionId: String): Boolean =
-        gate.completeSessionFor(clientId, sessionId)
+    fun completePairingSession(clientId: String, sessionId: String): Boolean {
+        val ok = gate.completeSessionFor(clientId, sessionId)
+        if (ok) DaemonOAuthState.invalidateCache()
+        return ok
+    }
 
     // ---- pairing gate ----
 

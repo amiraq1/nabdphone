@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"html"
 	"io"
 	"log"
+	"mime"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -50,13 +52,22 @@ func (l *slidingLimiter) allow() (bool, int) {
 	return true, 0
 }
 
+const (
+	maxSSEConns          = 8
+	maxSSEConnsPerClient = 2
+)
+
 type daemonServer struct {
-	fqdn        string
-	baseURL     string
-	store       *oauthStore
-	bridge      appBridge
-	regLimiter  *slidingLimiter
-	clock       func() time.Time
+	fqdn         string
+	baseURL      string
+	store        *oauthStore
+	bridge       appBridge
+	regLimiter   *slidingLimiter
+	sseMu        sync.Mutex
+	sseTotal     int
+	ssePerClient map[string]int
+	shutdownCh   chan struct{}
+	clock        func() time.Time
 }
 
 func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock func() time.Time) *daemonServer {
@@ -65,12 +76,46 @@ func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock fun
 	}
 	fqdn = strings.ToLower(strings.TrimSuffix(fqdn, "."))
 	return &daemonServer{
-		fqdn:       fqdn,
-		baseURL:    "https://" + fqdn,
-		store:      store,
-		bridge:     bridge,
-		regLimiter: newSlidingLimiter(5, time.Minute, clock),
-		clock:      clock,
+		fqdn:         fqdn,
+		baseURL:      "https://" + fqdn,
+		store:        store,
+		bridge:       bridge,
+		regLimiter:   newSlidingLimiter(5, time.Minute, clock),
+		ssePerClient: make(map[string]int),
+		shutdownCh:   make(chan struct{}),
+		clock:        clock,
+	}
+}
+
+func (s *daemonServer) acquireSSE(clientID string) bool {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if s.sseTotal >= maxSSEConns || s.ssePerClient[clientID] >= maxSSEConnsPerClient {
+		return false
+	}
+	s.sseTotal++
+	s.ssePerClient[clientID]++
+	return true
+}
+
+func (s *daemonServer) releaseSSE(clientID string) {
+	s.sseMu.Lock()
+	defer s.sseMu.Unlock()
+	if s.sseTotal > 0 {
+		s.sseTotal--
+	}
+	if n := s.ssePerClient[clientID]; n <= 1 {
+		delete(s.ssePerClient, clientID)
+	} else {
+		s.ssePerClient[clientID] = n - 1
+	}
+}
+
+func (s *daemonServer) closeStreams() {
+	select {
+	case <-s.shutdownCh:
+	default:
+		close(s.shutdownCh)
 	}
 }
 
@@ -179,8 +224,8 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleRevoke(w, r)
 	case "/mcp":
-		if r.Method != http.MethodPost {
-			methodNotAllowed(w, "POST")
+		if r.Method != http.MethodPost && r.Method != http.MethodGet && r.Method != http.MethodDelete {
+			methodNotAllowed(w, "GET, POST, DELETE")
 			return
 		}
 		s.handleMCP(w, r)
@@ -456,24 +501,62 @@ func (s *daemonServer) handleAuthorizePost(w http.ResponseWriter, r *http.Reques
 	redirectWithCode(w, ap.redirectURI, code, ap.state)
 }
 
+func parseTokenParams(w http.ResponseWriter, r *http.Request) (url.Values, error) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		return nil, err
+	}
+	mediaType := ""
+	if ct := strings.TrimSpace(r.Header.Get("Content-Type")); ct != "" {
+		mt, _, err := mime.ParseMediaType(ct)
+		if err != nil {
+			return nil, err
+		}
+		mediaType = strings.ToLower(mt)
+	}
+	switch mediaType {
+	case "application/json":
+		var raw map[string]any
+		if err := json.Unmarshal(body, &raw); err != nil {
+			return nil, err
+		}
+		vals := url.Values{}
+		for k, v := range raw {
+			str, ok := v.(string)
+			if !ok {
+				return nil, errors.New("non-string token field")
+			}
+			vals.Set(k, str)
+		}
+		return vals, nil
+	case "", "application/x-www-form-urlencoded":
+		return url.ParseQuery(string(body))
+	default:
+		return nil, errors.New("unsupported content type")
+	}
+}
+
 func (s *daemonServer) handleToken(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "malformed form"})
+	form, err := parseTokenParams(w, r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "malformed token request"})
 		return
 	}
-	clientID, clientSecret, authMethod := extractClientAuth(r)
+	clientID, clientSecret, authMethod := extractClientAuthFromValues(r, form)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 
-	switch r.PostForm.Get("grant_type") {
+	switch form.Get("grant_type") {
 	case "authorization_code":
-		code := r.PostForm.Get("code")
+		code := form.Get("code")
 		sessionID := s.store.CodePairingSession(code)
+		_, redirectSent := form["redirect_uri"]
 		res := s.store.ExchangeAuthorizationCode(
 			code,
 			clientID,
-			r.PostForm.Get("redirect_uri"),
-			r.PostForm.Get("code_verifier"),
+			form.Get("redirect_uri"),
+			redirectSent,
+			form.Get("code_verifier"),
 			clientSecret,
 			authMethod,
 		)
@@ -505,7 +588,7 @@ func (s *daemonServer) handleToken(w http.ResponseWriter, r *http.Request) {
 			"scope":         res.Scope,
 		})
 	case "refresh_token":
-		res := s.store.RotateRefreshToken(r.PostForm.Get("refresh_token"), clientID, clientSecret, authMethod)
+		res := s.store.RotateRefreshToken(form.Get("refresh_token"), clientID, clientSecret, authMethod)
 		if res.ErrCode != "" {
 			s.bridge.LogOperation(r.Context(), "oauth_token", clientID, "error:"+res.ErrCode)
 			writeTokenError(w, res)
@@ -538,25 +621,81 @@ func (s *daemonServer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// handleMCP serves GET (SSE stream), POST (JSON-RPC 2.0), and DELETE (session close) on /mcp.
+// Origin is intentionally not restricted on /mcp (an explicit Phase 1 exception to the MCP spec's
+// DNS-rebinding Origin check) so web-based MCP clients can connect directly; access is gated by
+// Bearer token validation instead.
 func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, jsonRPCError(nil, jsonRPCParseError, "Parse error"))
-		return
-	}
 	token := extractBearer(r)
 	clientID, scopeStr, valid, reason := "", "", false, "missing_token"
 	if token != "" {
 		clientID, scopeStr, valid, reason = s.store.ValidateAccessToken(token)
 	}
 	if !valid {
+		var rpcID any
+		if r.Method == http.MethodPost {
+			if bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20)); err == nil {
+				rpcID = extractRPCID(bodyBytes)
+			}
+		}
 		meta := `resource_metadata="` + s.baseURL + `/.well-known/oauth-protected-resource"`
 		www := `Bearer realm="nabdphone", ` + meta
 		if token != "" {
 			www += `, error="invalid_token", error_description="` + reason + `"`
 		}
 		w.Header().Set("WWW-Authenticate", www)
-		writeJSON(w, http.StatusUnauthorized, jsonRPCError(extractRPCID(bodyBytes), jsonRPCUnauthorized, "unauthorized: "+reason))
+		writeJSON(w, http.StatusUnauthorized, jsonRPCError(rpcID, jsonRPCUnauthorized, "unauthorized: "+reason))
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method == http.MethodGet {
+		if !s.acquireSSE(clientID) {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+				"error":             "temporarily_unavailable",
+				"error_description": "too many open SSE streams",
+			})
+			return
+		}
+		defer s.releaseSSE(clientID)
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		rc := http.NewResponseController(w)
+		send := func(msg string) bool {
+			_ = rc.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+			if _, err := io.WriteString(w, msg); err != nil {
+				return false
+			}
+			return rc.Flush() == nil
+		}
+		if !send(": ok\n\n") {
+			return
+		}
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-s.shutdownCh:
+				return
+			case <-ticker.C:
+				if _, _, ok, _ := s.store.ValidateAccessToken(token); !ok {
+					return
+				}
+				if !send(": keepalive\n\n") {
+					return
+				}
+			}
+		}
+	}
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, jsonRPCError(nil, jsonRPCParseError, "Parse error"))
 		return
 	}
 	scopes := parseScopes(scopeStr)
@@ -602,6 +741,10 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 func extractClientAuth(r *http.Request) (string, string, string) {
+	return extractClientAuthFromValues(r, r.PostForm)
+}
+
+func extractClientAuthFromValues(r *http.Request, form url.Values) (string, string, string) {
 	auth := r.Header.Get("Authorization")
 	if len(auth) > 6 && strings.EqualFold(auth[:6], "Basic ") {
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(auth[6:]))
@@ -615,12 +758,12 @@ func extractClientAuth(r *http.Request) (string, string, string) {
 		}
 		return "", "", "client_secret_basic"
 	}
-	sec := r.PostForm.Get("client_secret")
+	sec := form.Get("client_secret")
 	method := "none"
 	if sec != "" {
 		method = "client_secret_post"
 	}
-	return r.PostForm.Get("client_id"), sec, method
+	return form.Get("client_id"), sec, method
 }
 
 func extractBearer(r *http.Request) string {

@@ -505,3 +505,489 @@ func TestSuffixRoutingAndUnknownPaths404(t *testing.T) {
 		t.Fatalf("expected raw http_req log entry, got %v", bridge.logs)
 	}
 }
+
+func TestDroidPodTokenAndMCPCompat(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+
+	issueCode := func(t *testing.T) (*daemonServer, string, string, string) {
+		t.Helper()
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "Muse",
+			"redirect_uris": ["https://muse.example/callback"]
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		if regRec.Code != http.StatusCreated {
+			t.Fatalf("register failed: %d", regRec.Code)
+		}
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		form := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://muse.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+		postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		postRec := httptest.NewRecorder()
+		srv.ServeHTTP(postRec, postReq)
+		if postRec.Code != http.StatusFound {
+			t.Fatalf("authorize failed: %d", postRec.Code)
+		}
+		loc, _ := url.Parse(postRec.Header().Get("Location"))
+		return srv, clientID, loc.Query().Get("code"), verifier
+	}
+
+	// 1. Token without redirect_uri succeeds when PKCE S256 is valid.
+	t.Run("token without redirect_uri", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 1b. Token with mismatched redirect_uri is still rejected.
+	t.Run("token with mismatched redirect_uri rejected", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"redirect_uri":  {"https://evil.example/callback"},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 2. Token with application/json body succeeds.
+	t.Run("token with JSON body", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		payload, _ := json.Marshal(map[string]string{
+			"grant_type":    "authorization_code",
+			"code":          code,
+			"client_id":     clientID,
+			"redirect_uri":  "https://muse.example/callback",
+			"code_verifier": verifier,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for JSON token, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 3. Token without client_id takes client_id from auth code record.
+	t.Run("token without client_id", func(t *testing.T) {
+		srv, _, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 without client_id, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var tok map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &tok)
+		access := tok["access_token"].(string)
+
+		// 4. GET /mcp without auth -> 401; with auth -> 200 text/event-stream; DELETE /mcp -> 200.
+		unauthGet := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		unauthRec := httptest.NewRecorder()
+		srv.ServeHTTP(unauthRec, unauthGet)
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /mcp unauth expected 401, got %d", unauthRec.Code)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // cancel immediately after initial SSE write+flush
+		getReq := httptest.NewRequest(http.MethodGet, "/mcp", nil).WithContext(ctx)
+		getReq.Header.Set("Authorization", "Bearer "+access)
+		getRec := httptest.NewRecorder()
+		srv.ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK || !strings.Contains(getRec.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("GET /mcp expected 200 text/event-stream, got %d (%s)", getRec.Code, getRec.Header().Get("Content-Type"))
+		}
+
+		delReq := httptest.NewRequest(http.MethodDelete, "/mcp", nil)
+		delReq.Header.Set("Authorization", "Bearer "+access)
+		delReq.Header.Set("Origin", "https://muse.example")
+		delRec := httptest.NewRecorder()
+		srv.ServeHTTP(delRec, delReq)
+		if delRec.Code != http.StatusOK {
+			t.Fatalf("DELETE /mcp expected 200, got %d", delRec.Code)
+		}
+	})
+
+	// 5. Empty redirect_uri= sent explicitly is rejected.
+	t.Run("token with empty redirect_uri rejected", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"redirect_uri":  {""},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for empty redirect_uri=, got %d", rec.Code)
+		}
+	})
+
+	// 6. Missing or wrong PKCE verifier is rejected.
+	t.Run("token with wrong PKCE verifier rejected", func(t *testing.T) {
+		srv, clientID, code, _ := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"code_verifier": {"wrong-verifier-0123456789abcdefghijklmnopqrstuvwxyz"},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for wrong PKCE verifier, got %d", rec.Code)
+		}
+	})
+
+	// 7. Confidential client omitting client_id and client_secret is rejected with 401 invalid_client.
+	t.Run("confidential client without client_id and secret rejected", func(t *testing.T) {
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "ConfClient",
+			"redirect_uris": ["https://conf.example/callback"],
+			"token_endpoint_auth_method": "client_secret_post"
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		authForm := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://conf.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(authForm.Encode()))
+		authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authRec := httptest.NewRecorder()
+		srv.ServeHTTP(authRec, authReq)
+		loc, _ := url.Parse(authRec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		srv.ServeHTTP(tokRec, tokReq)
+		if tokRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for confidential client without secret, got %d: %s", tokRec.Code, tokRec.Body.String())
+		}
+	})
+
+	// 8. Replaying a confidential client's consumed code without secret returns 401 and keeps tokens valid.
+	t.Run("confidential client code replay without secret returns 401 and keeps tokens valid", func(t *testing.T) {
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "ConfClient",
+			"redirect_uris": ["https://conf.example/callback"],
+			"token_endpoint_auth_method": "client_secret_post"
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+		clientSecret := regBody["client_secret"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		authForm := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://conf.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(authForm.Encode()))
+		authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authRec := httptest.NewRecorder()
+		srv.ServeHTTP(authRec, authReq)
+		loc, _ := url.Parse(authRec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+
+		// Legitimate exchange with secret
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"client_secret": {clientSecret},
+			"code_verifier": {verifier},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		srv.ServeHTTP(tokRec, tokReq)
+		if tokRec.Code != http.StatusOK {
+			t.Fatalf("legit token failed: %d", tokRec.Code)
+		}
+		var tokBody map[string]any
+		_ = json.Unmarshal(tokRec.Body.Bytes(), &tokBody)
+		access := tokBody["access_token"].(string)
+
+		// Unauthenticated replay of consumed code (no secret) -> 401, tokens stay valid!
+		replayForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(replayForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayRec := httptest.NewRecorder()
+		srv.ServeHTTP(replayRec, replayReq)
+		if replayRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 for unauthenticated replay, got %d: %s", replayRec.Code, replayRec.Body.String())
+		}
+
+		// Existing access token must still work!
+		mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+access)
+		mcpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusOK {
+			t.Fatalf("expected existing token to remain valid (200), got %d", mcpRec.Code)
+		}
+	})
+
+	// 9. parseTokenParams rejects non-string JSON fields and oversized bodies.
+	t.Run("token rejects non-string JSON and oversized body", func(t *testing.T) {
+		srv, _, _, _ := issueCode(t)
+		nonStrReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(`{"grant_type":123}`))
+		nonStrReq.Header.Set("Content-Type", "application/json; charset=utf-8")
+		nonStrRec := httptest.NewRecorder()
+		srv.ServeHTTP(nonStrRec, nonStrReq)
+		if nonStrRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for non-string JSON field, got %d", nonStrRec.Code)
+		}
+
+		bigBody := "grant_type=authorization_code&code=" + strings.Repeat("a", 70<<10)
+		bigReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(bigBody))
+		bigReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		bigRec := httptest.NewRecorder()
+		srv.ServeHTTP(bigRec, bigReq)
+		if bigRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for oversized token body, got %d", bigRec.Code)
+		}
+	})
+
+	// 10. refresh_token without client_id succeeds for public client and returns 401 for confidential client without secret.
+	t.Run("refresh_token without client_id", func(t *testing.T) {
+		srv, _, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("token failed: %d", rec.Code)
+		}
+		var tok map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &tok)
+		rt := tok["refresh_token"].(string)
+
+		// Public client refresh without client_id -> 200
+		refForm := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {rt},
+		}
+		refReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+		refReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		refRec := httptest.NewRecorder()
+		srv.ServeHTTP(refRec, refReq)
+		if refRec.Code != http.StatusOK {
+			t.Fatalf("public refresh without client_id expected 200, got %d: %s", refRec.Code, refRec.Body.String())
+		}
+		var rotated map[string]any
+		_ = json.Unmarshal(refRec.Body.Bytes(), &rotated)
+		newAccess := rotated["access_token"].(string)
+
+		// Replaying old refresh token without client_id revokes the whole family (including newAccess).
+		replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(refForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayRec := httptest.NewRecorder()
+		srv.ServeHTTP(replayRec, replayReq)
+		if replayRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 on old refresh replay, got %d", replayRec.Code)
+		}
+		mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+newAccess)
+		mcpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected new access token to be revoked (401), got %d", mcpRec.Code)
+		}
+	})
+
+	// 11. Confidential client replaying old refresh token without client_id and without secret returns 401 and keeps tokens valid.
+	t.Run("confidential client old refresh replay without secret returns 401 and keeps tokens valid", func(t *testing.T) {
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "ConfClient",
+			"redirect_uris": ["https://conf.example/callback"],
+			"token_endpoint_auth_method": "client_secret_post"
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+		clientSecret := regBody["client_secret"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		authForm := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://conf.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		authReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(authForm.Encode()))
+		authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		authRec := httptest.NewRecorder()
+		srv.ServeHTTP(authRec, authReq)
+		loc, _ := url.Parse(authRec.Header().Get("Location"))
+		code := loc.Query().Get("code")
+
+		tokForm := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"client_secret": {clientSecret},
+			"code_verifier": {verifier},
+		}
+		tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+		tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		tokRec := httptest.NewRecorder()
+		srv.ServeHTTP(tokRec, tokReq)
+		var tokBody map[string]any
+		_ = json.Unmarshal(tokRec.Body.Bytes(), &tokBody)
+		oldRT := tokBody["refresh_token"].(string)
+
+		// Rotate legitimately
+		rotForm := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {oldRT},
+			"client_id":     {clientID},
+			"client_secret": {clientSecret},
+		}
+		rotReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(rotForm.Encode()))
+		rotReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rotRec := httptest.NewRecorder()
+		srv.ServeHTTP(rotRec, rotReq)
+		if rotRec.Code != http.StatusOK {
+			t.Fatalf("legit refresh failed: %d", rotRec.Code)
+		}
+		var rotBody map[string]any
+		_ = json.Unmarshal(rotRec.Body.Bytes(), &rotBody)
+		newAccess := rotBody["access_token"].(string)
+
+		// Unauthenticated replay of oldRT without client_id/secret -> 401, tokens stay valid!
+		replayForm := url.Values{
+			"grant_type":    {"refresh_token"},
+			"refresh_token": {oldRT},
+		}
+		replayReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(replayForm.Encode()))
+		replayReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		replayRec := httptest.NewRecorder()
+		srv.ServeHTTP(replayRec, replayReq)
+		if replayRec.Code != http.StatusUnauthorized {
+			t.Fatalf("expected 401 on unauthenticated refresh replay, got %d: %s", replayRec.Code, replayRec.Body.String())
+		}
+
+		mcpReq := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		mcpReq.Header.Set("Authorization", "Bearer "+newAccess)
+		mcpRec := httptest.NewRecorder()
+		srv.ServeHTTP(mcpRec, mcpReq)
+		if mcpRec.Code != http.StatusOK {
+			t.Fatalf("expected new access token to remain valid (200), got %d", mcpRec.Code)
+		}
+	})
+}

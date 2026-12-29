@@ -77,6 +77,7 @@ type codeRecord struct {
 
 type consumedCode struct {
 	CodeHash    string `json:"code_hash"`
+	ClientID    string `json:"client_id,omitempty"`
 	FamilyID    string `json:"family_id"`
 	ExpiresAtMs int64  `json:"expires_at_ms"`
 }
@@ -554,28 +555,41 @@ func (s *oauthStore) CodePairingSession(code string) string {
 	return rec.PairingSessionID
 }
 
-func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI, codeVerifier, clientSecret, authMethod string) tokenResult {
+func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI string, redirectSent bool, codeVerifier, clientSecret, authMethod string) tokenResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	nowMs := s.clock().UnixMilli()
 	s.pruneExpiredLocked(nowMs)
 
+	codeHash := sha256Hex(code)
+	prev, replayed := s.consumed[codeHash]
+	rec, ok := s.codes[codeHash]
+	if clientID == "" {
+		if ok {
+			clientID = rec.ClientID
+		} else if replayed {
+			clientID = prev.ClientID
+		}
+	}
 	if clientID == "" || !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) {
 		return tokenResult{ErrCode: "invalid_client", ErrDesc: "client authentication failed"}
 	}
-	codeHash := sha256Hex(code)
-	if prev, replayed := s.consumed[codeHash]; replayed {
-		s.revokeFamilyLocked(prev.FamilyID)
-		s.saveLocked()
+	if replayed {
+		if prev.ClientID == "" || prev.ClientID == clientID {
+			s.revokeFamilyLocked(prev.FamilyID)
+			s.saveLocked()
+		}
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "authorization code already used"}
 	}
-	rec, ok := s.codes[codeHash]
 	if !ok || rec.Used || nowMs >= rec.ExpiresAtMs {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "invalid or expired authorization code"}
 	}
-	if rec.ClientID != clientID || rec.RedirectURI != redirectURI {
-		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "client_id or redirect_uri mismatch"}
+	if rec.ClientID != clientID {
+		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "client_id mismatch"}
+	}
+	if redirectSent && rec.RedirectURI != redirectURI {
+		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "redirect_uri mismatch"}
 	}
 	if !verifyPKCES256(codeVerifier, rec.CodeChallenge) {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "PKCE verification failed"}
@@ -585,6 +599,7 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI, code
 	familyID := randomID()
 	s.consumed[codeHash] = consumedCode{
 		CodeHash:    codeHash,
+		ClientID:    clientID,
 		FamilyID:    familyID,
 		ExpiresAtMs: nowMs + authCodeTTL.Milliseconds(),
 	}
@@ -610,11 +625,14 @@ func (s *oauthStore) RotateRefreshToken(refreshToken, clientID, clientSecret, au
 	nowMs := s.clock().UnixMilli()
 	s.pruneExpiredLocked(nowMs)
 
+	hash := sha256Hex(refreshToken)
+	rec, ok := s.tokens[hash]
+	if clientID == "" && ok && rec.Kind == "refresh" {
+		clientID = rec.ClientID
+	}
 	if clientID == "" || !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) {
 		return tokenResult{ErrCode: "invalid_client", ErrDesc: "client authentication failed"}
 	}
-	hash := sha256Hex(refreshToken)
-	rec, ok := s.tokens[hash]
 	if !ok || rec.Kind != "refresh" {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "invalid refresh token"}
 	}

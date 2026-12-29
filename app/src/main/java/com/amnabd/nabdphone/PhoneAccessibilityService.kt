@@ -252,7 +252,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             netMode = Prefs.netMode(this),
             allowControlInFunnel = Prefs.allowControlInFunnel(this),
             screenLocked = locked,
-            allowedPackages = Prefs.controlAllowlist(this)
+            allowedPackages = Prefs.controlAllowlistOrNull(this)
         )
         if (refusal != null) {
             hideOrbForRefusal(refusal.reason)

@@ -21,4 +21,6 @@
     <string name="orb_cd_resume_button">استئناف التشغيل</string>
     <string name="orb_cd_approve_button">موافقة على الطلب</string>
     <string name="orb_cd_deny_button">رفض الطلب</string>
+    <string name="free_control_title">التصرف الحر</string>
+    <string name="free_control_detail">عند التفعيل يستطيع أي عميل مقترن بصلاحية التحكم التحكم بأي تطبيق غير حساس دون إضافته لقائمة المسموحة. التطبيقات الحساسة وهذا التطبيق يبقيان محجوبين.</string>
 </resources>

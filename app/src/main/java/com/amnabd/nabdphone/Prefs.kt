@@ -17,6 +17,8 @@ object Prefs {
     const val KEY_ALLOW_CONTROL_IN_FUNNEL = "allow_control_in_funnel"
     /** Per-session allowed packages for phone:control; empty by default (blocks control inside apps). */
     const val KEY_CONTROL_ALLOWLIST = "control_allowlist_packages"
+    /** Free control mode: skip the control allowlist entirely. Off by default; sensitive apps and this app stay blocked. */
+    const val KEY_FREE_CONTROL = "free_control_on"
     /** Separate allowlist for phone_reply_notification; empty by default (blocks all replies). */
     const val KEY_REPLY_ALLOWLIST = "reply_allowlist_packages"
     /** Ask for approval on every control action, not just the high-risk ones. Kept only for migration and for syncing the legacy key. */
@@ -57,6 +59,12 @@ object Prefs {
     fun allowControlInFunnel(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ALLOW_CONTROL_IN_FUNNEL, false)
     fun controlAllowlist(ctx: Context): Set<String> =
         PackageList.parse(prefs(ctx).getString(KEY_CONTROL_ALLOWLIST, "").orEmpty()).toSet()
+    fun freeControlOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_FREE_CONTROL, false)
+    /** Pure: free mode passes null, which disables ControlPolicy's allowlist check. */
+    fun effectiveControlAllowlist(freeControl: Boolean, allowlist: Set<String>): Set<String>? =
+        if (freeControl) null else allowlist
+    fun controlAllowlistOrNull(ctx: Context): Set<String>? =
+        effectiveControlAllowlist(freeControlOn(ctx), controlAllowlist(ctx))
     fun replyAllowlist(ctx: Context): Set<String> =
         PackageList.parse(prefs(ctx).getString(KEY_REPLY_ALLOWLIST, "").orEmpty()).toSet()
     fun clearSessionAllowlists(ctx: Context) {

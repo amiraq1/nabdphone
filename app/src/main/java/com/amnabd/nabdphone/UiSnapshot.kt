@@ -269,6 +269,8 @@ enum class ScrollDirection { UP, DOWN, LEFT, RIGHT;
 interface ControlDriver {
     /** Current screen of the foreground app, or null when it cannot be read. */
     fun snapshot(): ScreenSnapshot?
+    /** Lightweight foreground/window metadata snapshot without walking the accessibility tree. */
+    fun windowSnapshot(): ScreenSnapshot? = snapshot()
     /** ACTION_CLICK first; the gesture fallback is used by the Android implementation only when the action fails. */
     fun click(node: UiNode): String?
     fun clickAt(xPx: Int, yPx: Int): String?

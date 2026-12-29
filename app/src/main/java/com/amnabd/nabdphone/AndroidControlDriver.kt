@@ -17,6 +17,35 @@ internal class AndroidControlDriver(
     /** Stop epoch at driver creation (one driver per tool call): a stop after this refuses gestures. */
     private val entryEpoch = service.stopEpochTracker.current()
 
+    override fun windowSnapshot(): ScreenSnapshot? {
+        val revBefore = service.currentRevision()
+        val root = service.rootNode() ?: return null
+        return try {
+            val dm = service.resources.displayMetrics
+            val cfg = service.resources.configuration
+            val rtl = cfg.layoutDirection == View.LAYOUT_DIRECTION_RTL
+            val windowId = root.windowId.takeIf { it >= 0 }
+            val orientation = cfg.orientation
+            val rotation = service.currentRotation()
+            val pkg = root.packageName?.toString()
+            val revAfter = service.currentRevision()
+            if (revAfter != revBefore) return null
+            ScreenSnapshot(
+                packageName = pkg,
+                nodes = emptyList(),
+                widthPx = dm.widthPixels,
+                heightPx = dm.heightPixels,
+                rtl = rtl,
+                revision = revAfter,
+                windowId = windowId,
+                orientation = orientation,
+                rotation = rotation
+            )
+        } finally {
+            @Suppress("DEPRECATION") root.recycle()
+        }
+    }
+
     override fun snapshot(): ScreenSnapshot? {
         val revBefore = service.currentRevision()
         val root = service.rootNode() ?: return null

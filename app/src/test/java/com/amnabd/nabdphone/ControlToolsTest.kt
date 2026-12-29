@@ -351,4 +351,34 @@ class ControlToolsTest {
         assertEquals(1, detailCalls)
         assertEquals(0, policyCalls)
     }
+
+    @Test fun nonElementToolsUseLightweightWindowSnapshotWithoutFullTreeScan() {
+        var fullSnapshots = 0
+        var windowSnapshots = 0
+        val d = object : FakeDriver(screen(uiNode(1, rid = "id/a", clickable = true))) {
+            override fun snapshot(): ScreenSnapshot? {
+                fullSnapshots++
+                return super.snapshot()
+            }
+
+            override fun windowSnapshot(): ScreenSnapshot? {
+                windowSnapshots++
+                return super.snapshot()
+            }
+        }
+        val env = ControlEnv(
+            driver = d,
+            policy = { null },
+            extraSensitive = emptyList(),
+            approve = { _, _, _ -> null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            resolveHost = { listOf(java.net.InetAddress.getByAddress(byteArrayOf(93.toByte(), 184.toByte(), 216.toByte(), 34.toByte()))) }
+        )
+        assertFalse(ControlTools.run("phone_global_action", JSONObject("""{"action":"back"}"""), env).isError)
+        assertFalse(ControlTools.run("phone_open_app", JSONObject("""{"package_name":"com.example.other"}"""), env).isError)
+        assertFalse(ControlTools.run("phone_open_url", JSONObject("""{"url":"https://example.com"}"""), env).isError)
+        assertFalse(ControlTools.run("phone_wait", JSONObject("""{"ms":100}"""), env).isError)
+        assertEquals(0, fullSnapshots)
+        assertEquals(8, windowSnapshots)
+    }
 }

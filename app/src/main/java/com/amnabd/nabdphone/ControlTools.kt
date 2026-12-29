@@ -185,6 +185,12 @@ object ControlTools {
         return again to null
     }
 
+    private fun resnapshotWindowUnchanged(decisionSnap: ScreenSnapshot, env: ControlEnv): Pair<ScreenSnapshot?, ToolOutcome?> {
+        val again = env.driver.windowSnapshot() ?: return null to refuse("unknown_foreground")
+        if (!decisionSnap.sameWindowState(again)) return null to refuse("window_changed")
+        return again to null
+    }
+
     private fun hasSnapshotRef(a: JSONObject): Boolean =
         a.has("snapshot_id") || a.has("ref_id")
 
@@ -353,10 +359,10 @@ object ControlTools {
         val action = str(a, "action")?.lowercase()
         // lock_screen, power_dialog and notifications are deliberately not on the list.
         if (action == null || action !in ALLOWED_GLOBAL_ACTIONS) return refuse("action_not_allowed")
-        val snap = env.driver.snapshot()
+        val snap = env.driver.windowSnapshot()
         gate("phone_global_action", env, "-", action)?.let { return refuse(it.reason, it.detail) }
         if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            val (_, errOutcome) = resnapshotWindowUnchanged(snap, env)
             if (errOutcome != null) return errOutcome
         }
         runGuarded(env) { env.driver.globalAction(action) }?.let { return it }
@@ -366,10 +372,10 @@ object ControlTools {
     private fun openApp(a: JSONObject, env: ControlEnv): ToolOutcome {
         val pkg = str(a, "package_name") ?: str(a, "package")
         ControlPolicy.launchRefusal(pkg, env.extraSensitive, env.oneTaskAllow, env.allowedPackages)?.let { return refuse(it) }
-        val snap = env.driver.snapshot()
+        val snap = env.driver.windowSnapshot()
         gate("phone_open_app", env, pkg!!, "open $pkg")?.let { return refuse(it.reason, it.detail) }
         if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            val (_, errOutcome) = resnapshotWindowUnchanged(snap, env)
             if (errOutcome != null) return errOutcome
         }
         runGuarded(env) { env.driver.launchApp(pkg) }?.let { return it }
@@ -381,11 +387,11 @@ object ControlTools {
             is SafeUrlPolicy.Result.Denied -> return refuse(r.reason)
             is SafeUrlPolicy.Result.Allowed -> r.url
         }
-        val snap = env.driver.snapshot()
+        val snap = env.driver.windowSnapshot()
         // Always asks the person, with the full URL on the card.
         gate("phone_open_url", env, "-", "open $url")?.let { return refuse(it.reason, it.detail) }
         if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
+            val (_, errOutcome) = resnapshotWindowUnchanged(snap, env)
             if (errOutcome != null) return errOutcome
         }
         runGuarded(env) { env.driver.openUrl(url) }?.let { return it }
@@ -407,10 +413,10 @@ object ControlTools {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
         withOptionalLock(env) {
-            val snap = env.driver.snapshot()
+            val snap = env.driver.windowSnapshot()
             gate("phone_wait", env, "-", "wait $ms ms")?.let { return@withOptionalLock refuse(it.reason, it.detail) }
             if (snap != null) {
-                val (_, errOutcome) = resnapshotUnchanged(snap, env)
+                val (_, errOutcome) = resnapshotWindowUnchanged(snap, env)
                 if (errOutcome != null) return@withOptionalLock errOutcome
             }
             null

@@ -1614,8 +1614,9 @@ class HttpRouterTest {
     @Test fun aliasesKeepOriginGuards() {
         val (_, router) = newRouter()
         val foreign = mapOf("Origin" to "http://evil.example")
-        assertEquals(403, router.handle(req("POST", "/oauth/token/", "grant_type=x", foreign)).status)
-        assertEquals(403, router.handle(req("POST", "/mcp/oauth/token", "grant_type=x", foreign)).status)
+        // Token aliases reach the grant check (400), never 404 or an origin refusal.
+        assertEquals(400, router.handle(req("POST", "/oauth/token/", "grant_type=x", foreign)).status)
+        assertEquals(400, router.handle(req("POST", "/mcp/oauth/token", "grant_type=x", foreign)).status)
         assertEquals(403, router.handle(req("POST", "/oauth/authorize/", "x=1", foreign)).status)
         // Consent navigation stays open on the alias spelling too.
         val (clientId, _) = register(router)

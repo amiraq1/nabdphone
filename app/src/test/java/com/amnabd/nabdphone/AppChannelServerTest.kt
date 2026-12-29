@@ -190,4 +190,63 @@ class AppChannelServerTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test
+    fun staleRevokedEpochRejectedBeforeToolExecution() {
+        var toolExecuted = false
+        val backend = object : FakeChannelBackend() {
+            override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
+                toolExecuted = true
+                return super.callTool(name, arguments, call)
+            }
+        }
+        val server = AppChannelServer(
+            secret, backend,
+            approveSession = { _, _, _ -> PairingCheck.Invalid to null },
+            completeSession = { _, _ -> false },
+            controlEnabled = { true },
+            allowControlInFunnel = { true },
+            freeControl = { false },
+            revokedEpoch = { 3L },
+            clock = { now }
+        )
+
+        // Stale epoch (1 < 3) must reject BEFORE calling backend.callTool
+        val stale = server.handleRequest(
+            signedReq(
+                "POST",
+                "/channel/tool/call",
+                """{"name":"phone_get_tree","client_id":"c1","scopes":["phone:read"],"revoked_epoch":1}"""
+            )
+        )
+        val staleJson = JSONObject(String(stale.body, Charsets.UTF_8))
+        assertFalse(toolExecuted)
+        assertEquals(401, staleJson.getInt("http_status"))
+        assertTrue(staleJson.getBoolean("is_error"))
+        assertEquals("refused:token_revoked", staleJson.getString("log_result"))
+        assertEquals(3L, staleJson.getLong("revoked_epoch"))
+
+        // Missing epoch (defaults to 0 < 3) also rejects pre-execution
+        val missing = server.handleRequest(
+            signedReq(
+                "POST",
+                "/channel/tool/call",
+                """{"name":"phone_get_tree","client_id":"c1","scopes":["phone:read"]}"""
+            )
+        )
+        assertFalse(toolExecuted)
+        assertEquals(401, JSONObject(String(missing.body, Charsets.UTF_8)).getInt("http_status"))
+
+        // Matching epoch (3 == 3) proceeds to backend.callTool
+        val valid = server.handleRequest(
+            signedReq(
+                "POST",
+                "/channel/tool/call",
+                """{"name":"phone_get_tree","client_id":"c1","scopes":["phone:read"],"revoked_epoch":3}"""
+            )
+        )
+        val validJson = JSONObject(String(valid.body, Charsets.UTF_8))
+        assertTrue(toolExecuted)
+        assertFalse(validJson.getBoolean("is_error"))
+    }
 }

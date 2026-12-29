@@ -81,6 +81,7 @@ func run(ctx context.Context, cfg config, em *emitter, store *oauthStore) string
 	defer ln.Close()
 
 	bridge := newChannelClient(cfg.AppChannel, cfg.ChannelSecret, store.SyncRevokedEpoch)
+	bridge.epochFn = store.RevokedEpoch
 	if appSt, err := bridge.GetState(ctx); err == nil {
 		store.SyncRevokedEpoch(appSt.RevokedEpoch)
 	}

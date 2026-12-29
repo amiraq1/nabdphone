@@ -283,6 +283,9 @@ func handleMCPObject(ctx context.Context, raw json.RawMessage, clientID string, 
 				"isError": true,
 			})
 		}
+		if res.HTTPStatus == http.StatusUnauthorized || res.LogResult == "refused:token_revoked" {
+			return http.StatusUnauthorized, jsonRPCError(req.ID, jsonRPCUnauthorized, "unauthorized: token_revoked")
+		}
 		var block map[string]any
 		if !res.IsError && res.ImageJpegBase64 != "" {
 			block = map[string]any{

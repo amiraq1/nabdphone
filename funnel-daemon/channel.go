@@ -17,9 +17,10 @@ import (
 )
 
 const (
-	channelHeaderTs  = "X-Nabd-Channel-Ts"
-	channelHeaderSig = "X-Nabd-Channel-Sig"
-	channelMaxSkewMs = 60_000
+	channelHeaderTs           = "X-Nabd-Channel-Ts"
+	channelHeaderSig          = "X-Nabd-Channel-Sig"
+	channelHeaderRevokedEpoch = "X-Nabd-Revoked-Epoch"
+	channelMaxSkewMs          = 60_000
 )
 
 type appState struct {
@@ -69,6 +70,7 @@ type channelClient struct {
 	http     *http.Client
 	clock    func() time.Time
 	onRevoke func(epoch int64)
+	epochFn  func() int64
 }
 
 func newChannelClient(addr, secret string, onRevoke func(epoch int64)) *channelClient {
@@ -79,6 +81,13 @@ func newChannelClient(addr, secret string, onRevoke func(epoch int64)) *channelC
 		clock:    time.Now,
 		onRevoke: onRevoke,
 	}
+}
+
+func (c *channelClient) currentEpoch() int64 {
+	if c.epochFn != nil {
+		return c.epochFn()
+	}
+	return 0
 }
 
 func channelBodyHash(body []byte) string {
@@ -133,6 +142,7 @@ func (c *channelClient) doJSON(ctx context.Context, method, path string, reqPayl
 	}
 	req.Header.Set(channelHeaderTs, ts)
 	req.Header.Set(channelHeaderSig, sig)
+	req.Header.Set(channelHeaderRevokedEpoch, strconv.FormatInt(c.currentEpoch(), 10))
 
 	resp, err := c.http.Do(req)
 	if err != nil {
@@ -186,9 +196,10 @@ func (c *channelClient) GetState(ctx context.Context) (appState, error) {
 }
 
 func (c *channelClient) ApprovePairing(ctx context.Context, pairingCode, clientID string) (pairingApprovalResult, error) {
-	req := map[string]string{
-		"pairing_code": pairingCode,
-		"client_id":    clientID,
+	req := map[string]any{
+		"pairing_code":  pairingCode,
+		"client_id":     clientID,
+		"revoked_epoch": c.currentEpoch(),
 	}
 	var res pairingApprovalResult
 	err := c.doJSON(ctx, http.MethodPost, "/channel/pairing/approve", req, &res)
@@ -199,9 +210,10 @@ func (c *channelClient) ApprovePairing(ctx context.Context, pairingCode, clientI
 }
 
 func (c *channelClient) CompletePairing(ctx context.Context, clientID, sessionID string) (pairingCompleteResult, error) {
-	req := map[string]string{
-		"client_id":  clientID,
-		"session_id": sessionID,
+	req := map[string]any{
+		"client_id":     clientID,
+		"session_id":    sessionID,
+		"revoked_epoch": c.currentEpoch(),
 	}
 	var res pairingCompleteResult
 	err := c.doJSON(ctx, http.MethodPost, "/channel/pairing/complete", req, &res)
@@ -213,9 +225,10 @@ func (c *channelClient) CompletePairing(ctx context.Context, clientID, sessionID
 
 func (c *channelClient) CallTool(ctx context.Context, name string, args json.RawMessage, clientID string, scopes []string) (toolCallResult, error) {
 	req := map[string]any{
-		"name":      name,
-		"client_id": clientID,
-		"scopes":    scopes,
+		"name":          name,
+		"client_id":     clientID,
+		"scopes":        scopes,
+		"revoked_epoch": c.currentEpoch(),
 	}
 	if len(args) > 0 {
 		req["arguments"] = json.RawMessage(args)
@@ -229,10 +242,11 @@ func (c *channelClient) CallTool(ctx context.Context, name string, args json.Raw
 }
 
 func (c *channelClient) LogOperation(ctx context.Context, tool, clientID, result string) {
-	req := map[string]string{
-		"tool":      tool,
-		"client_id": clientID,
-		"result":    result,
+	req := map[string]any{
+		"tool":          tool,
+		"client_id":     clientID,
+		"result":        result,
+		"revoked_epoch": c.currentEpoch(),
 	}
 	_ = c.doJSON(ctx, http.MethodPost, "/channel/log", req, nil)
 }

@@ -513,11 +513,11 @@ class PhoneAccessibilityService : AccessibilityService() {
                                                     .toInt().coerceAtLeast(1),
                                                 true
                                             ) else src
-                                            val out = ByteArrayOutputStream()
+                                            val out = DirectByteArrayOutputStream(64 * 1024)
                                             if (scaled?.compress(Bitmap.CompressFormat.JPEG, 80, out) != true) {
                                                 null
                                             } else {
-                                                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                                Base64.encodeToString(out.rawBuffer(), 0, out.size(), Base64.NO_WRAP)
                                             }
                                         }
                                     } finally {
@@ -530,9 +530,10 @@ class PhoneAccessibilityService : AccessibilityService() {
                                 cleanupFrame = { closeBuffer.run() },
                                 finalCheck = {
                                     // Main thread, after processing, before returning any image.
-                                    if (denied(currentForegroundPackage()) != null ||
+                                    val finalPkg = currentForegroundPackage()
+                                    if (denied(finalPkg) != null ||
                                         windowsRefusal() != null ||
-                                        pkg != currentForegroundPackage() ||
+                                        pkg != finalPkg ||
                                         revision != windowRevision.get()
                                     ) refusal("window_changed") else null
                                 },
@@ -568,4 +569,8 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     private fun refusal(reason: String, detail: String? = null): String =
         ToolsDispatcher.refusalText(reason, detail)
+
+    private class DirectByteArrayOutputStream(initialSize: Int) : ByteArrayOutputStream(initialSize) {
+        fun rawBuffer(): ByteArray = buf
+    }
 }

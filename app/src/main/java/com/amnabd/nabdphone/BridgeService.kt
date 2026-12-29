@@ -65,7 +65,7 @@ class BridgeService : Service() {
         if (key == Prefs.KEY_PAUSE || key == Prefs.KEY_NET_MODE || key == Prefs.KEY_TS_HOSTNAME) {
             thread(name = "nabd-reconcile") { reconcileTunnel() }
             main.post { refreshNotification() }
-        } else if (key == Prefs.KEY_CONTROL_ENABLED) {
+        } else if (key == Prefs.KEY_CONTROL_ENABLED || key == Prefs.KEY_FREE_CONTROL) {
             main.post { refreshNotification() }
         }
     }
@@ -213,7 +213,8 @@ class BridgeService : Service() {
 
     private fun statusText(): String {
         val tunnel = TunnelSupervisor.state
-        return when (BridgeStatus.of(Prefs.pauseOn(this), Prefs.netMode(this), tunnel)) {
+        val paused = Prefs.pauseOn(this)
+        val base = when (BridgeStatus.of(paused, Prefs.netMode(this), tunnel)) {
             BridgeStatus.LOCAL -> getString(R.string.notif_text)
             BridgeStatus.TAILNET -> getString(R.string.notif_text_tailnet, TunnelSupervisor.readyHost().orEmpty())
             BridgeStatus.FUNNEL -> getString(R.string.notif_text_funnel, TunnelSupervisor.readyHost().orEmpty())
@@ -222,6 +223,13 @@ class BridgeService : Service() {
             BridgeStatus.TUNNEL_FAILED -> getString(R.string.notif_text_tunnel_failed)
             BridgeStatus.PAUSED -> getString(R.string.notif_text_paused)
         }
+        return BridgeStatus.formatNotificationText(
+            baseText = base,
+            controlEnabled = Prefs.controlEnabled(this),
+            freeControlOn = Prefs.freeControlOn(this),
+            paused = paused,
+            freeControlLabel = getString(R.string.notif_free_control_active)
+        )
     }
 
     private fun createChannel() {
@@ -247,10 +255,12 @@ class BridgeService : Service() {
             .addAction(stopControlAction)
             .setOngoing(true)
             .build()
+        val text = statusText()
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(android.R.drawable.presence_online)
             .setContentTitle(getString(R.string.notif_title))
-            .setContentText(statusText())
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(publicNotif)
             .addAction(stopControlAction)

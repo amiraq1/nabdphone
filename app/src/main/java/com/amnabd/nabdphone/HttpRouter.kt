@@ -582,7 +582,9 @@ class HttpRouter(
             mapOf(
                 "X-Frame-Options" to "DENY",
                 "Cache-Control" to "no-store",
-                "Referrer-Policy" to "no-referrer",
+                // same-origin (not no-referrer): no-referrer makes Chromium send Origin: null on form POST,
+                // which guard() rejects, while same-origin still strips Referer on cross-origin redirects.
+                "Referrer-Policy" to "same-origin",
                 "Content-Security-Policy" to
                     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'" + (formActionOrigin?.let { " $it" } ?: "") + "; frame-ancestors 'none'"
             ) + headers

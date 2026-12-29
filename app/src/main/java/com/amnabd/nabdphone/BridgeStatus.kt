@@ -13,5 +13,13 @@ enum class BridgeStatus {
             tunnel is TunnelState.Failed -> TUNNEL_FAILED
             else -> TUNNEL_STARTING
         }
+
+        fun formatNotificationText(
+            baseText: String,
+            controlEnabled: Boolean,
+            freeControlOn: Boolean,
+            paused: Boolean,
+            freeControlLabel: String
+        ): String = if (controlEnabled && freeControlOn && !paused) "$baseText · $freeControlLabel" else baseText
     }
 }

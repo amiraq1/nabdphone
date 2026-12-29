@@ -632,8 +632,7 @@ class MainActivity : AppCompatActivity() {
         controlEnabledSwitch.setOnCheckedChangeListener { sw, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener
             if (!checked) {
-                TimedControlGate.clear()
-                Prefs.prefs(this).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).apply()
+                TimedControlGate.stopControl(this, "ui_toggle")
                 refreshControlTimerUi()
             } else {
                 val options = arrayOf(
@@ -704,9 +703,14 @@ class MainActivity : AppCompatActivity() {
         }
         val freeControlSwitch = findViewById<MaterialSwitch>(R.id.freeControlSwitch)
         freeControlSwitch.isChecked = Prefs.freeControlOn(this)
-        freeControlSwitch.setOnCheckedChangeListener { _, checked ->
+        freeControlSwitch.setOnCheckedChangeListener { sw, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener
-            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_FREE_CONTROL, checked).apply()
+            if (checked && !Prefs.controlEnabled(this)) {
+                syncSwitch(sw, false)
+                Prefs.clearFreeControl(this)
+                return@setOnCheckedChangeListener
+            }
+            Prefs.setFreeControl(this, checked)
         }
         controlIndicatorSwitch.isChecked = Prefs.controlIndicatorOn(this)
         controlIndicatorSwitch.setOnCheckedChangeListener { _, checked ->
@@ -1429,6 +1433,16 @@ class MainActivity : AppCompatActivity() {
         if (controlEnabledSwitch.isChecked != enabled) {
             syncSwitch(controlEnabledSwitch, enabled)
         }
+        val freeSwitch = findViewById<MaterialSwitch>(R.id.freeControlSwitch)
+        val freeDetail = findViewById<TextView>(R.id.freeControlDetail)
+        val freeOn = enabled && Prefs.freeControlOn(this)
+        if (freeSwitch != null) {
+            freeSwitch.isEnabled = enabled
+            if (freeSwitch.isChecked != freeOn) {
+                syncSwitch(freeSwitch, freeOn)
+            }
+        }
+        freeDetail?.setText(if (enabled) R.string.free_control_detail else R.string.free_control_requires_control)
         val rem = TimedControlGate.timer.remainingMs()
         if (enabled && rem != null) {
             val totalSec = ((rem + 999L) / 1000L).coerceAtLeast(0L)

@@ -249,4 +249,38 @@ class AppChannelServerTest {
         assertTrue(toolExecuted)
         assertFalse(validJson.getBoolean("is_error"))
     }
+
+    @Test
+    fun persistentKeepAliveHandlesMultipleSignedRequestsOverOneSocket() {
+        val backend = FakeChannelBackend()
+        val server = AppChannelServer(
+            secret, backend,
+            approveSession = { _, _, _ -> PairingCheck.Invalid to null },
+            completeSession = { _, _ -> false },
+            controlEnabled = { true },
+            allowControlInFunnel = { true },
+            freeControl = { false },
+            revokedEpoch = { 0L },
+            clock = { System.currentTimeMillis() }
+        )
+        val port = server.start()
+        try {
+            val url = java.net.URL("http://127.0.0.1:$port/channel/state")
+            // Two sequential requests using HttpURLConnection keep-alive
+            repeat(2) {
+                val ts = System.currentTimeMillis().toString()
+                val sig = AppChannelServer.signRequest(secret, "GET", "/channel/state", ts, ByteArray(0))
+                val conn = url.openConnection() as java.net.HttpURLConnection
+                conn.requestMethod = "GET"
+                conn.setRequestProperty(AppChannelServer.HEADER_TS, ts)
+                conn.setRequestProperty(AppChannelServer.HEADER_SIG, sig)
+                assertEquals(200, conn.responseCode)
+                assertEquals("keep-alive", conn.getHeaderField("Connection"))
+                val body = conn.inputStream.bufferedReader().readText()
+                assertTrue(JSONObject(body).getBoolean("pairing_window_open"))
+            }
+        } finally {
+            server.stop()
+        }
+    }
 }

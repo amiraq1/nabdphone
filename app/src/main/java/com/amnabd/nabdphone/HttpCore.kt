@@ -56,7 +56,7 @@ class HttpResponse(
         bodyText.toByteArray(Charsets.UTF_8)
     )
 
-    fun toBytes(): ByteArray {
+    fun toBytes(keepAlive: Boolean = false): ByteArray {
         val head = StringBuilder()
         head.append("HTTP/1.1 ").append(status).append(' ').append(reason(status)).append("\r\n")
         for ((name, value) in headers) {
@@ -65,7 +65,7 @@ class HttpResponse(
             head.append(name).append(": ").append(value).append("\r\n")
         }
         head.append("Content-Length: ").append(body.size).append("\r\n")
-        head.append("Connection: close\r\n\r\n")
+        head.append(if (keepAlive) "Connection: keep-alive\r\n\r\n" else "Connection: close\r\n\r\n")
         return head.toString().toByteArray(Charsets.UTF_8) + body
     }
 

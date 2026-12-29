@@ -90,11 +90,19 @@ class AppChannelServer(
                 c.soTimeout = 30_000
                 c.tcpNoDelay = true
                 val input = c.getInputStream().buffered()
-                val req = HttpParser.readRequest(input) ?: return
-                val resp = handleRequest(req)
                 val out = c.getOutputStream()
-                out.write(resp.toBytes())
-                out.flush()
+                var served = 0
+                while (served < MAX_KEEP_ALIVE_REQUESTS) {
+                    val req = HttpParser.readRequest(input) ?: break
+                    val clientWantsClose = req.header("Connection")?.equals("close", ignoreCase = true) == true
+                    val badFraming = req.malformed || req.bodyTooLarge
+                    val resp = handleRequest(req)
+                    val keepAlive = !clientWantsClose && !badFraming && resp.status < 400 && served + 1 < MAX_KEEP_ALIVE_REQUESTS
+                    out.write(resp.toBytes(keepAlive = keepAlive))
+                    out.flush()
+                    served++
+                    if (!keepAlive) break
+                }
             }
         } catch (_: Exception) {
         }
@@ -278,6 +286,7 @@ class AppChannelServer(
         const val HEADER_SIG = "X-Nabd-Channel-Sig"
         const val HEADER_REVOKED_EPOCH = "X-Nabd-Revoked-Epoch"
         private const val MAX_SKEW_MS = 60_000L
+        private const val MAX_KEEP_ALIVE_REQUESTS = 64
 
         private val HEX_CHARS = "0123456789abcdef".toCharArray()
 

@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -80,5 +82,44 @@ func BenchmarkDaemonChannelSigning(b *testing.B) {
 		if !verifyChannelSignature(sig, sig) {
 			b.Fatal("verify failed")
 		}
+	}
+}
+
+func BenchmarkChannelLoopbackTCP(b *testing.B) {
+	now := time.Unix(1700000000, 0)
+	secret := "0123456789abcdef0123456789abcdef"
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		respBody := []byte(`{"http_status":200,"is_error":false,"text":"{\"ok\":true}","log_result":"ok","revoked_epoch":0}`)
+		respTs := strconv.FormatInt(now.UnixMilli(), 10)
+		w.Header().Set(channelHeaderTs, respTs)
+		w.Header().Set(channelHeaderSig, signChannelResponse([]byte(secret), 200, respTs, respBody))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respBody)
+	}))
+	defer ts.Close()
+	addr := strings.TrimPrefix(ts.URL, "http://")
+
+	for _, disableKeepAlive := range []bool{true, false} {
+		name := "keepalive=true"
+		if disableKeepAlive {
+			name = "keepalive=false"
+		}
+		b.Run(name, func(b *testing.B) {
+			client := newChannelClient(addr, secret, nil)
+			client.clock = func() time.Time { return now }
+			client.http = &http.Client{
+				Timeout: 5 * time.Second,
+				Transport: &http.Transport{
+					DisableKeepAlives: disableKeepAlive,
+				},
+			}
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := client.CallTool(context.Background(), "phone_status", nil, "c1", []string{scopeRead}); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }

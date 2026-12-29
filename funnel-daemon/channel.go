@@ -75,9 +75,16 @@ type channelClient struct {
 
 func newChannelClient(addr, secret string, onRevoke func(epoch int64)) *channelClient {
 	return &channelClient{
-		baseURL:  "http://" + addr,
-		secret:   []byte(secret),
-		http:     &http.Client{Timeout: 35 * time.Second},
+		baseURL: "http://" + addr,
+		secret:  []byte(secret),
+		http: &http.Client{
+			Timeout: 35 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        2,
+				MaxIdleConnsPerHost: 2,
+				IdleConnTimeout:     25 * time.Second,
+			},
+		},
 		clock:    time.Now,
 		onRevoke: onRevoke,
 	}

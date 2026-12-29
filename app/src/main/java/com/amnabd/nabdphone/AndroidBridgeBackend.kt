@@ -119,8 +119,11 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
     override fun revokeAll() {
         synchronized(pairingLock) {
             oauth.revokeAll()
+            Prefs.bumpDaemonRevokedEpoch(appCtx)
+            DaemonOAuthState.clear(appCtx)
             gate.cancelSession(invalidatePending = false, burn = true)
         }
+        TunnelSupervisor.revokeAll()
         // Pending approvals and any temporary one-task allow die with the access they were asked for.
         OneTaskAllow.get(appCtx).onClientAccessRevoked()
         TimedControlGate.forceDisable(appCtx)
@@ -128,9 +131,29 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         PhoneAccessibilityService.instance?.hidePulseOrbForRevoke()
     }
 
-    override fun listClients(): List<ClientRecord> = oauth.listClients()
+    override fun listClients(): List<ClientRecord> {
+        val local = oauth.listClients()
+        val daemon = DaemonOAuthState.readClients(appCtx)
+        if (daemon.isEmpty()) return local
+        val byId = LinkedHashMap<String, ClientRecord>()
+        for (c in local) byId[c.clientId] = c
+        for (c in daemon) byId[c.clientId] = c
+        return byId.values.sortedBy { it.createdAtMs }
+    }
 
-    override fun clientCount(): Int = oauth.clientCount()
+    override fun clientCount(): Int = listClients().size
+
+    /** Verifies pairing code and returns (PairingCheck, liveSessionId?) under pairingLock. */
+    fun approvePairingSession(code: String, clientId: String, nowMs: Long): Pair<PairingCheck, String?> =
+        synchronized(pairingLock) {
+            val check = checkPairingCode(code, clientId, nowMs)
+            val sessionId = if (check is PairingCheck.Ok) gate.currentState()?.sessionId else null
+            Pair(check, sessionId)
+        }
+
+    /** Completes a live pairing session for [clientId] and [sessionId] under pairingLock. */
+    fun completePairingSession(clientId: String, sessionId: String): Boolean =
+        gate.completeSessionFor(clientId, sessionId)
 
     // ---- pairing gate ----
 

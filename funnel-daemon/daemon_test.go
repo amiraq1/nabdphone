@@ -1,0 +1,348 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+type fakeBridge struct {
+	state       appState
+	pairingCode string
+	claimedBy   string
+	sessionID   string
+	completed   bool
+	toolHandler func(name string, args json.RawMessage, clientID string, scopes []string) toolCallResult
+	logs        []string
+}
+
+func (f *fakeBridge) GetState(context.Context) (appState, error) {
+	return f.state, nil
+}
+
+func (f *fakeBridge) ApprovePairing(_ context.Context, code, clientID string) (pairingApprovalResult, error) {
+	if !f.state.PairingWindowOpen {
+		return pairingApprovalResult{OK: false, Status: "expired"}, nil
+	}
+	if code != f.pairingCode {
+		return pairingApprovalResult{OK: false, Status: "invalid"}, nil
+	}
+	if f.claimedBy != "" && f.claimedBy != clientID {
+		return pairingApprovalResult{OK: false, Status: "conflict"}, nil
+	}
+	f.claimedBy = clientID
+	if f.sessionID == "" {
+		f.sessionID = "sess-1"
+	}
+	return pairingApprovalResult{OK: true, SessionID: f.sessionID}, nil
+}
+
+func (f *fakeBridge) CompletePairing(_ context.Context, clientID, sessionID string) (pairingCompleteResult, error) {
+	if f.sessionID != sessionID || f.claimedBy != clientID {
+		return pairingCompleteResult{OK: false, Reason: "stale_session"}, nil
+	}
+	f.completed = true
+	f.state.PairingWindowOpen = false
+	return pairingCompleteResult{OK: true}, nil
+}
+
+func (f *fakeBridge) CallTool(_ context.Context, name string, args json.RawMessage, clientID string, scopes []string) (toolCallResult, error) {
+	if f.toolHandler != nil {
+		return f.toolHandler(name, args, clientID, scopes), nil
+	}
+	return toolCallResult{HTTPStatus: 200, IsError: false, Text: `{"ok":true}`, LogResult: "ok"}, nil
+}
+
+func (f *fakeBridge) LogOperation(_ context.Context, tool, clientID, result string) {
+	f.logs = append(f.logs, tool+":"+clientID+":"+result)
+}
+
+func s256Challenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func TestDiscoveryAllFormats(t *testing.T) {
+	store := newOAuthStore("", nil)
+	srv := newDaemonServer("phone.tail1234.ts.net", store, &fakeBridge{}, nil)
+
+	paths := []string{
+		"/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-protected-resource/",
+		"/.well-known/oauth-protected-resource/mcp",
+		"/mcp/.well-known/oauth-protected-resource",
+		"/.well-known/oauth-authorization-server",
+		"/.well-known/oauth-authorization-server/mcp",
+		"/mcp/.well-known/oauth-authorization-server",
+		"/.well-known/openid-configuration",
+		"/.well-known/openid-configuration/mcp",
+		"/mcp/.well-known/openid-configuration",
+	}
+	for _, p := range paths {
+		req := httptest.NewRequest(http.MethodGet, p, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: got status %d, body %s", p, rec.Code, rec.Body.String())
+		}
+		var body map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s: invalid json: %v", p, err)
+		}
+		if strings.Contains(p, "protected-resource") {
+			if body["resource"] != "https://phone.tail1234.ts.net/mcp" {
+				t.Errorf("%s: resource = %v", p, body["resource"])
+			}
+		} else {
+			if body["issuer"] != "https://phone.tail1234.ts.net" {
+				t.Errorf("%s: issuer = %v", p, body["issuer"])
+			}
+			if body["token_endpoint"] != "https://phone.tail1234.ts.net/oauth/token" {
+				t.Errorf("%s: token_endpoint = %v", p, body["token_endpoint"])
+			}
+		}
+	}
+}
+
+func TestFullPairingFlowAndTokenPathVariants(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+	stateFile := filepath.Join(t.TempDir(), "oauth.json")
+	store := newOAuthStore(stateFile, clock)
+	bridge := &fakeBridge{
+		state:       appState{PairingWindowOpen: true},
+		pairingCode: "123456",
+	}
+	srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+	// 1. Register public client (default auth method = none)
+	regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+		"client_name": "Muse",
+		"redirect_uris": ["https://muse.example/callback"],
+		"scope": "phone:read phone:control"
+	}`))
+	regReq.Header.Set("Content-Type", "application/json")
+	regReq.Header.Set("Origin", "https://muse.example")
+	regRec := httptest.NewRecorder()
+	srv.ServeHTTP(regRec, regReq)
+	if regRec.Code != http.StatusCreated {
+		t.Fatalf("register status %d: %s", regRec.Code, regRec.Body.String())
+	}
+	var regBody map[string]any
+	_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+	clientID := regBody["client_id"].(string)
+	if regBody["token_endpoint_auth_method"] != "none" {
+		t.Fatalf("expected public client, got %v", regBody["token_endpoint_auth_method"])
+	}
+
+	verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	challenge := s256Challenge(verifier)
+
+	// 2. GET /oauth/authorize from foreign Origin + Sec-Fetch-Site: cross-site => 200
+	q := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://muse.example/callback"},
+		"response_type":         {"code"},
+		"scope":                 {"phone:read phone:control"},
+		"state":                 {"xyz"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+	}
+	authGet := httptest.NewRequest(http.MethodGet, "/oauth/authorize?"+q.Encode(), nil)
+	authGet.Header.Set("Origin", "https://muse.example")
+	authGet.Header.Set("Sec-Fetch-Site", "cross-site")
+	authGetRec := httptest.NewRecorder()
+	srv.ServeHTTP(authGetRec, authGet)
+	if authGetRec.Code != http.StatusOK {
+		t.Fatalf("GET authorize status %d: %s", authGetRec.Code, authGetRec.Body.String())
+	}
+
+	// 3. POST /oauth/authorize from foreign Origin or cross-site => 403
+	form := url.Values{
+		"client_id":             {clientID},
+		"redirect_uri":          {"https://muse.example/callback"},
+		"response_type":         {"code"},
+		"scope":                 {"phone:read phone:control"},
+		"state":                 {"xyz"},
+		"code_challenge":        {challenge},
+		"code_challenge_method": {"S256"},
+		"pairing_code":          {"123456"},
+		"grant_control":         {"1"},
+		"action":                {"approve"},
+	}
+	foreignPost := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+	foreignPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	foreignPost.Header.Set("Origin", "https://evil.example")
+	foreignRec := httptest.NewRecorder()
+	srv.ServeHTTP(foreignRec, foreignPost)
+	if foreignRec.Code != http.StatusForbidden {
+		t.Fatalf("foreign POST authorize expected 403, got %d", foreignRec.Code)
+	}
+
+	crossSitePost := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+	crossSitePost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	crossSitePost.Header.Set("Sec-Fetch-Site", "cross-site")
+	crossRec := httptest.NewRecorder()
+	srv.ServeHTTP(crossRec, crossSitePost)
+	if crossRec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site POST authorize expected 403, got %d", crossRec.Code)
+	}
+
+	// 4. Same-origin POST /oauth/authorize => 302 with code
+	okPost := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+	okPost.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	okPost.Header.Set("Origin", "https://phone.tail1234.ts.net")
+	okPost.Header.Set("Sec-Fetch-Site", "same-origin")
+	okRec := httptest.NewRecorder()
+	srv.ServeHTTP(okRec, okPost)
+	if okRec.Code != http.StatusFound {
+		t.Fatalf("same-origin POST authorize expected 302, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+	loc, _ := url.Parse(okRec.Header().Get("Location"))
+	code := loc.Query().Get("code")
+	if code == "" || loc.Query().Get("state") != "xyz" {
+		t.Fatalf("unexpected redirect location: %s", loc)
+	}
+
+	// 5. Token exchange via /mcp/oauth/token/ path variant (must not 404)
+	tokForm := url.Values{
+		"grant_type":    {"authorization_code"},
+		"code":          {code},
+		"client_id":     {clientID},
+		"redirect_uri":  {"https://muse.example/callback"},
+		"code_verifier": {verifier},
+	}
+	tokReq := httptest.NewRequest(http.MethodPost, "/mcp/oauth/token/", strings.NewReader(tokForm.Encode()))
+	tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	tokRec := httptest.NewRecorder()
+	srv.ServeHTTP(tokRec, tokReq)
+	if tokRec.Code != http.StatusOK {
+		t.Fatalf("token status %d: %s", tokRec.Code, tokRec.Body.String())
+	}
+	var tokBody map[string]any
+	_ = json.Unmarshal(tokRec.Body.Bytes(), &tokBody)
+	access := tokBody["access_token"].(string)
+	refresh := tokBody["refresh_token"].(string)
+	if int(tokBody["expires_in"].(float64)) != 600 {
+		t.Errorf("expected 600s TTL, got %v", tokBody["expires_in"])
+	}
+	if !bridge.completed || bridge.state.PairingWindowOpen {
+		t.Errorf("expected pairing window completed and closed")
+	}
+
+	// Verify /oauth/token and /oauth/token/ and /mcp/oauth/token don't 404
+	for _, tp := range []string{"/oauth/token", "/oauth/token/", "/mcp/oauth/token", "/mcp/oauth/token/"} {
+		r := httptest.NewRequest(http.MethodPost, tp, strings.NewReader("grant_type=refresh_token&client_id="+clientID+"&refresh_token=bogus"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, r)
+		if rec.Code == http.StatusNotFound {
+			t.Errorf("%s returned 404", tp)
+		}
+	}
+
+	// 6. MCP tool call via channel + sensitive/paused refusal
+	mcpCall := func(tool string) (int, string) {
+		payload := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"` + tool + `","arguments":{}}}`
+		r := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(payload))
+		r.Header.Set("Authorization", "Bearer "+access)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, r)
+		return rec.Code, rec.Body.String()
+	}
+
+	status, body := mcpCall("phone_status")
+	if status != http.StatusOK || !strings.Contains(body, `"isError":false`) {
+		t.Fatalf("phone_status failed (%d): %s", status, body)
+	}
+
+	// Simulate sensitive app and paused refusal from Android channel
+	bridge.toolHandler = func(name string, _ json.RawMessage, _ string, _ []string) toolCallResult {
+		return toolCallResult{
+			HTTPStatus: 200,
+			IsError:    true,
+			Text:       `{"refused":true,"code":"sensitive_app_blocked","reason":"sensitive_app_blocked"}`,
+			LogResult:  "refused:sensitive_app_blocked",
+		}
+	}
+	status, body = mcpCall("phone_get_tree")
+	if status != http.StatusOK || !strings.Contains(body, "sensitive_app_blocked") {
+		t.Fatalf("expected sensitive_app_blocked refusal (%d): %s", status, body)
+	}
+
+	bridge.toolHandler = func(name string, _ json.RawMessage, _ string, _ []string) toolCallResult {
+		return toolCallResult{
+			HTTPStatus: 200,
+			IsError:    true,
+			Text:       `{"refused":true,"code":"paused","reason":"paused"}`,
+			LogResult:  "refused:paused",
+		}
+	}
+	status, body = mcpCall("phone_get_tree")
+	if status != http.StatusOK || !strings.Contains(body, "paused") {
+		t.Fatalf("expected paused refusal (%d): %s", status, body)
+	}
+
+	// 7. Revoke token => subsequent MCP call returns 401
+	revReq := httptest.NewRequest(http.MethodPost, "/oauth/revoke", strings.NewReader("token="+url.QueryEscape(refresh)+"&client_id="+clientID))
+	revReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	revRec := httptest.NewRecorder()
+	srv.ServeHTTP(revRec, revReq)
+	if revRec.Code != http.StatusOK {
+		t.Fatalf("revoke status %d", revRec.Code)
+	}
+	status, _ = mcpCall("phone_status")
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected 401 after revoke, got %d", status)
+	}
+
+	// 8. State persisted to file (hashes only, no plaintext secrets/tokens)
+	reloaded := newOAuthStore(stateFile, clock)
+	if _, ok := reloaded.GetClient(clientID); !ok {
+		t.Errorf("expected persisted client in %s", stateFile)
+	}
+}
+
+func TestChannelHMACSigningAndVerification(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		reqTs := r.Header.Get(channelHeaderTs)
+		reqSig := r.Header.Get(channelHeaderSig)
+		expSig := signChannelRequest([]byte(testSecret), r.Method, r.URL.Path, reqTs, body)
+		if !verifyChannelSignature(expSig, reqSig) {
+			http.Error(w, "bad sig", http.StatusForbidden)
+			return
+		}
+		respBody := []byte(`{"pairing_window_open":true,"paused":false,"revoked_epoch":1}`)
+		respTs := strconv.FormatInt(now.UnixMilli(), 10)
+		w.Header().Set(channelHeaderTs, respTs)
+		w.Header().Set(channelHeaderSig, signChannelResponse([]byte(testSecret), 200, respTs, respBody))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respBody)
+	}))
+	defer ts.Close()
+
+	addr := strings.TrimPrefix(ts.URL, "http://")
+	var gotEpoch int64
+	client := newChannelClient(addr, testSecret, func(epoch int64) { gotEpoch = epoch })
+	client.clock = func() time.Time { return now }
+
+	st, err := client.GetState(context.Background())
+	if err != nil {
+		t.Fatalf("GetState failed: %v", err)
+	}
+	if !st.PairingWindowOpen || gotEpoch != 1 {
+		t.Errorf("unexpected state=%+v epoch=%d", st, gotEpoch)
+	}
+}

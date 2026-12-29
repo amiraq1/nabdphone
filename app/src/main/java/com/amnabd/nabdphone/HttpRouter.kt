@@ -18,10 +18,6 @@ import java.util.Base64
 class HttpRouter(
     private val backend: BridgeBackend,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    /** Per-run secret shared with the tunnel process; null when no tunnel is configured. */
-    private val proxySecret: () -> String? = { null },
-    /** Verified `*.ts.net` name of this device while the tunnel is ready, else null. */
-    private val trustedHost: () -> String? = { null },
     registerLimitPerMinute: Int = 5
 ) {
     private val registerLimiter = SlidingWindowLimiter(registerLimitPerMinute, 60_000L)
@@ -49,44 +45,9 @@ class HttpRouter(
         const val UNVERIFIED_CLIENT_WARNING = "عميل غير موثّق — الاسم مُعلن من العميل نفسه"
     }
 
-    /**
-     * Forwarding headers are trusted only from the tunnel process: it must present the per-run
-     * secret (constant-time compare), a verified X-Forwarded-Host and X-Forwarded-Proto: https.
-     * Any proxy-style header without the secret is refused, so a local app cannot spoof an
-     * "https://<fqdn>" issuer or origin.
-     */
-    private fun resolveContext(req: HttpRequest): Any {
-        val proxied = req.headers.keys.any {
-            it.equals("X-Nabd-Proxy-Auth", true) || it.equals("Forwarded", true) ||
-                it.equals("X-Real-IP", true) || it.startsWith("X-Forwarded-", true)
-        }
-        if (!proxied) return Ctx(BASE_URL, false, allowedOrigins)
-        val secret = proxySecret()
-        val presented = req.header("X-Nabd-Proxy-Auth")
-        if (secret.isNullOrEmpty() || presented == null || !constantTimeEquals(secret, presented)) {
-            return forbidden("untrusted proxy headers")
-        }
-        val host = trustedHost()?.lowercase() ?: return forbidden("tunnel not ready")
-        if (req.header("X-Forwarded-Host")?.trim()?.lowercase() != host) return forbidden("forwarded host mismatch")
-        if (req.header("X-Forwarded-Proto")?.trim()?.lowercase() != "https") return forbidden("forwarded proto must be https")
-        val base = "https://$host"
-        return Ctx(base, true, listOf(base))
-    }
-
-    private fun constantTimeEquals(a: String, b: String): Boolean {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        return java.security.MessageDigest.isEqual(
-            md.digest(a.toByteArray(Charsets.UTF_8)),
-            md.digest(b.toByteArray(Charsets.UTF_8))
-        )
-    }
-
     fun handle(req: HttpRequest): HttpResponse {
-        val ctx = when (val resolved = resolveContext(req)) {
-            is HttpResponse -> return resolved
-            else -> resolved as Ctx
-        }
-        if (!ctx.external && !isAllowedHost(req.header("Host"))) {
+        val ctx = Ctx(BASE_URL, false, allowedOrigins)
+        if (!isAllowedHost(req.header("Host"))) {
             return HttpResponse.json(
                 400,
                 JSONObject().put("error", "invalid_host").put("error_description", "unexpected Host header")

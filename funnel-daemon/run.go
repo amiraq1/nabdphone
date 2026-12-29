@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net"
 	"net/http"
-	"net/url"
 	"strings"
 	"time"
 
@@ -13,10 +12,10 @@ import (
 	"tailscale.com/tsnet"
 )
 
-// run starts tsnet, waits until the node is up, then serves the proxy until ctx ends.
+// run starts tsnet, waits until the node is up, then serves OAuth + discovery + MCP directly until ctx ends.
 // It reports progress through em and returns an error code ("" for a clean stop).
-// Error details are passed through safeDetail to redact auth keys and proxy secrets before emission.
-func run(ctx context.Context, cfg config, em *emitter) string {
+// Error details are passed through safeDetail to redact auth keys and channel secrets before emission.
+func run(ctx context.Context, cfg config, em *emitter, store *oauthStore) string {
 	em.starting()
 
 	srv := &tsnet.Server{
@@ -29,12 +28,12 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 	defer srv.Close()
 
 	if err := srv.Start(); err != nil {
-		em.failure(classify(err, cfg.AuthKey != ""), safeDetail(err, cfg.AuthKey, cfg.Secret))
+		em.failure(classify(err, cfg.AuthKey != ""), safeDetail(err, cfg.AuthKey, cfg.ChannelSecret))
 		return codeInternal
 	}
 	lc, err := srv.LocalClient()
 	if err != nil {
-		em.failure(codeInternal, safeDetail(err, cfg.AuthKey, cfg.Secret))
+		em.failure(codeInternal, safeDetail(err, cfg.AuthKey, cfg.ChannelSecret))
 		return codeInternal
 	}
 
@@ -65,7 +64,7 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 		if ctx.Err() != nil {
 			return "" // asked to stop while logging in
 		}
-		em.failure(classify(err, cfg.AuthKey != ""), safeDetail(err, cfg.AuthKey, cfg.Secret))
+		em.failure(classify(err, cfg.AuthKey != ""), safeDetail(err, cfg.AuthKey, cfg.ChannelSecret))
 		return codeNetwork
 	}
 	stopWatch()
@@ -81,13 +80,13 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 	}
 	defer ln.Close()
 
-	upstream, err := url.Parse("http://" + cfg.Upstream)
-	if err != nil {
-		em.failure(codeBadConfig, safeDetail(err, cfg.AuthKey, cfg.Secret))
-		return codeBadConfig
+	bridge := newChannelClient(cfg.AppChannel, cfg.ChannelSecret, store.SyncRevokedEpoch)
+	if appSt, err := bridge.GetState(ctx); err == nil {
+		store.SyncRevokedEpoch(appSt.RevokedEpoch)
 	}
+
 	httpSrv := &http.Server{
-		Handler:           newProxy(upstream, cfg.Secret, fqdn),
+		Handler:           newDaemonServer(fqdn, store, bridge, time.Now),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       30 * time.Second,
@@ -108,7 +107,7 @@ func run(ctx context.Context, cfg config, em *emitter) string {
 		if errors.Is(err, http.ErrServerClosed) {
 			return ""
 		}
-		em.failure(codeNetwork, safeDetail(err, cfg.AuthKey, cfg.Secret))
+		em.failure(codeNetwork, safeDetail(err, cfg.AuthKey, cfg.ChannelSecret))
 		return codeNetwork
 	}
 }
@@ -134,7 +133,7 @@ func listenWithRetry(ctx context.Context, cfg config, srv *tsnet.Server, em *emi
 			return nil, false
 		}
 		code := classifyListen(err)
-		detail := safeDetail(err, cfg.AuthKey, cfg.Secret)
+		detail := safeDetail(err, cfg.AuthKey, cfg.ChannelSecret)
 		emit, delay := policy.onFailure(code, detail)
 		if emit {
 			em.failure(code, detail)

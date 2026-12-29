@@ -1,21 +1,26 @@
-// Command nabdfunnel is the Tailscale transport for NabdPhone. It is a small HTTPS reverse proxy
-// built on tsnet: it listens on the tailnet (NABD_TS_MODE=tailnet) or through Tailscale Funnel
-// (NABD_TS_MODE=funnel) and forwards to the loopback MCP server, adding a per-run secret header.
+// Command nabdfunnel is the Tailscale OAuth + MCP server for NabdPhone. It terminates TLS on
+// tsnet (NABD_TS_MODE=tailnet or NABD_TS_MODE=funnel), serves OAuth 2.1 + discovery + MCP
+// directly, and talks to the Android app over an authenticated, HMAC-sealed loopback channel.
 //
 // Protocol with the Android supervisor:
 //   - configuration comes from environment variables (see config.go);
 //   - state is reported as JSON lines on stdout (see events.go): starting, auth_required, ready,
 //     stopped, error;
-//   - the process stops cleanly on SIGINT/SIGTERM or when stdin is closed.
+//   - stdin carries JSON commands (e.g. {"cmd":"revoke_all"}) and EOF is the clean stop signal.
 package main
 
 import (
+	"bufio"
 	"context"
-	"io"
+	"encoding/json"
 	"os"
 	"os/signal"
 	"syscall"
 )
+
+type stdinCmd struct {
+	Cmd string `json:"cmd"`
+}
 
 func main() {
 	em := newEmitter(os.Stdout)
@@ -28,15 +33,23 @@ func main() {
 	configureDNS(os.Getenv)
 	configurePlatform()
 
+	store := newOAuthStore(cfg.OAuthStateFile, nil)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	// Closing stdin is the supervisor's polite stop request.
+
+	// Closing stdin is the supervisor's polite stop request; JSON lines trigger immediate commands.
 	go func() {
-		_, _ = io.Copy(io.Discard, os.Stdin)
+		scanner := bufio.NewScanner(os.Stdin)
+		for scanner.Scan() {
+			var cmd stdinCmd
+			if json.Unmarshal(scanner.Bytes(), &cmd) == nil && cmd.Cmd == "revoke_all" {
+				store.RevokeAll()
+			}
+		}
 		cancel()
 	}()
 
-	if code := run(ctx, cfg, em); code != "" {
+	if code := run(ctx, cfg, em, store); code != "" {
 		os.Exit(1) // an error event was already sent; no "stopped" so it is not mistaken for a clean stop
 	}
 	em.stopped()

@@ -327,3 +327,23 @@ Date: 2026-12-13. Branch `phase2/local-mcp`, reconciled onto `main` (`d128037`, 
 
 - 20 JVM tests, 0 failures; lint 0 errors / 5 warnings; debug APK built. Sensitive-app guard defaults ON, pause OFF; password text redacted; read policy fails closed; no INTERNET permission at that time.
 - Not performed then (and still not): device/emulator runs, accessibility/screenshot integration tests, visual/accessibility testing, adversarial review.
+
+---
+# Verification - Ultra-Low-Latency Command Engine (`perf/command-latency`)
+
+Status: `PENDING_DEVICE_RUN` (Go unit tests and microbenchmarks ran locally on `android/arm64`; Android Gradle JVM tests, lint, APKs, and `go test -race ./...` are configured in `.github/workflows/build.yml` for Linux CI `ubuntu-latest`; on-device hardware checks below are pending physical device run).
+
+## Pending On-Device Hardware Checks (`PENDING_DEVICE_RUN`)
+
+1. **Benchmark Harness (`scripts/bench/bench.py`) on Release R8 APK**:
+   - Run `NABD_TOKEN=... python3 scripts/bench/bench.py --url http://127.0.0.1:8765/mcp --iters 20` across all 16 tools + per-step `phone_run_command` (first, warm p50/p95/p99, concurrent-stateless, post-idle).
+   - Verify `Server-Timing` (`queue`, `parse`, `route`, `total`) is emitted ONLY on loopback/debug requests and NEVER on Funnel/Tailnet responses.
+2. **RTL Horizontal `phone_scroll` Direction Verification**:
+   - In an RTL layout (`layout_direction: rtl`), verify `phone_scroll(direction="right")` maps to `SCROLL_FORWARD` and `phone_scroll(direction="left")` maps to `SCROLL_BACKWARD` on a real RecyclerView/ViewPager.
+3. **Concurrency & Stop-Epoch On-Device Checks**:
+   - Concurrent `phone_get_tree` + `phone_click` across local & Funnel workers serialize cleanly without `stale_ref` corruption; explicit Stop (Notification / Quick Settings Tile) aborts queued and in-flight commands immediately with `control_stopped` without blocking on `ControlExecutionLock`.
+   - `phone_wait` does not block concurrent `phone_get_tree` or control commands while sleeping.
+4. **Cross-Process `revoked_epoch` Enforcement**:
+   - Revoke All in-app immediately rejects subsequent Funnel tool calls pre-execution with 401/`token_revoked`, and daemon restart/reload never resets `revoked_epoch` to `0`.
+5. **Activity Glow & Screenshot Pipeline**:
+   - Verify `ActivityGlowController` watchdog stops completely when idle/hidden (no 500ms Main-thread wakeups) and `phone_screenshot` returns valid `image/jpeg` within `< 400 ms` p95 on API 30+.

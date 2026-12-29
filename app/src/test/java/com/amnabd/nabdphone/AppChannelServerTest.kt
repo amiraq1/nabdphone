@@ -58,8 +58,7 @@ class AppChannelServerTest {
         val sig = AppChannelServer.signRequest(secret, method, path, ts.toString(), bytes)
         return HttpRequest(
             method = method,
-            path = path,
-            query = emptyMap(),
+            target = path,
             headers = mapOf(
                 AppChannelServer.HEADER_TS to ts.toString(),
                 AppChannelServer.HEADER_SIG to sig
@@ -81,7 +80,7 @@ class AppChannelServerTest {
             revokedEpoch = { 0L },
             clock = { now }
         )
-        val unsigned = HttpRequest("GET", "/channel/state", emptyMap(), emptyMap(), ByteArray(0))
+        val unsigned = HttpRequest("GET", "/channel/state", emptyMap(), ByteArray(0))
         assertEquals(403, server.handleRequest(unsigned).status)
 
         val stale = signedReq("GET", "/channel/state", ts = now - 120_000L)

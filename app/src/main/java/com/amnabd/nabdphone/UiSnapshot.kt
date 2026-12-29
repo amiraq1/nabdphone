@@ -1,7 +1,5 @@
 package com.amnabd.nabdphone
 
-import java.util.Locale
-
 /** Flat, pure view of one on-screen node. Text of sensitive nodes is never copied here. */
 data class UiNode(
     val ref: Int,
@@ -57,12 +55,33 @@ data class ScreenSnapshot(
 
 /** Identity of a node inside one tree walk: the preorder index plus a short hash that detects a changed screen. */
 object NodeRef {
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+    private fun fnvFeed(hStart: Int, s: String?): Int {
+        var h = hStart
+        if (s != null) {
+            for (i in 0 until s.length) {
+                h = (h xor s[i].code) * 16777619
+            }
+        }
+        return h
+    }
+
     fun hash(className: String?, viewId: String?, bounds: String): String {
         var h = -0x7ee3623b // FNV-1a 32-bit
-        for (c in "${className.orEmpty()}|${viewId.orEmpty()}|$bounds") {
-            h = (h xor c.code) * 16777619
-        }
-        return String.format(Locale.ROOT, "%08x", h).take(6)
+        h = fnvFeed(h, className)
+        h = (h xor '|'.code) * 16777619
+        h = fnvFeed(h, viewId)
+        h = (h xor '|'.code) * 16777619
+        h = fnvFeed(h, bounds)
+        val out = CharArray(6)
+        out[0] = HEX_CHARS[(h ushr 28) and 0x0F]
+        out[1] = HEX_CHARS[(h ushr 24) and 0x0F]
+        out[2] = HEX_CHARS[(h ushr 20) and 0x0F]
+        out[3] = HEX_CHARS[(h ushr 16) and 0x0F]
+        out[4] = HEX_CHARS[(h ushr 12) and 0x0F]
+        out[5] = HEX_CHARS[(h ushr 8) and 0x0F]
+        return String(out)
     }
 
     fun id(ref: Int, className: String?, viewId: String?, bounds: String): String = "$ref-${hash(className, viewId, bounds)}"
@@ -85,28 +104,64 @@ object SnapshotBuilder {
         return ScreenSnapshot(packageName, out, widthPx, heightPx, rtl)
     }
 
-    private fun parseBounds(b: String): IntArray {
-        val p = b.split(',')
-        return IntArray(4) { p.getOrNull(it)?.trim()?.toIntOrNull() ?: 0 }
+    internal fun parseBounds(b: String): IntArray {
+        val out = IntArray(4)
+        var idx = 0
+        var i = 0
+        val len = b.length
+        while (i < len && idx < 4) {
+            while (i < len && b[i] == ' ') i++
+            var sign = 1
+            if (i < len && b[i] == '-') {
+                sign = -1
+                i++
+            } else if (i < len && b[i] == '+') {
+                i++
+            }
+            var valAcc = 0
+            var hasDigit = false
+            while (i < len && b[i] in '0'..'9') {
+                valAcc = valAcc * 10 + (b[i] - '0')
+                hasDigit = true
+                i++
+            }
+            while (i < len && b[i] == ' ') i++
+            if (i < len && b[i] == ',') {
+                out[idx++] = if (hasDigit) sign * valAcc else 0
+                i++
+            } else if (i == len) {
+                out[idx++] = if (hasDigit) sign * valAcc else 0
+            } else {
+                // Unexpected character in segment: match toIntOrNull() -> 0 and advance to next comma.
+                out[idx++] = 0
+                while (i < len && b[i] != ',') i++
+                if (i < len && b[i] == ',') i++
+            }
+        }
+        return out
     }
 
     private fun walk(
         src: NodeSource, parent: Int, depth: Int, count: IntArray,
         neighborText: String?, inheritedSensitive: Boolean, out: MutableList<UiNode>
-    ) {
+    ): String? {
         check(depth <= ScreenTreeBuilder.MAX_DEPTH && count[0] < ScreenTreeBuilder.MAX_NODES)
         val ref = count[0]++
         val password = src.password
+        val viewId = src.viewId
+        val contentDesc = src.contentDescription
+        val text = src.text
+        val className = src.className
+        val b = src.bounds
         val sensitiveCtx = !password && (inheritedSensitive || SensitiveTextRedactor.isSensitiveContext(
-            src.viewId, src.contentDescription, src.hint, src.labelText, neighborText
+            viewId, contentDesc, src.hint, src.labelText, neighborText
         ))
         val sensitive = password || sensitiveCtx
-        val b = src.bounds
         val bb = parseBounds(b)
         out.add(
             UiNode(
-                ref, parent, NodeRef.hash(src.className, src.viewId, b), src.className, src.viewId,
-                if (sensitive) null else src.text, if (sensitive) null else src.contentDescription,
+                ref, parent, NodeRef.hash(className, viewId, b), className, viewId,
+                if (sensitive) null else text, if (sensitive) null else contentDesc,
                 src.clickable, src.editable, password, sensitive, src.scrollable, src.enabled, src.visibleToUser,
                 bb[0], bb[1], bb[2], bb[3]
             )
@@ -115,13 +170,12 @@ object SnapshotBuilder {
         for (i in 0 until src.childCount) {
             val child = src.child(i) ?: continue
             try {
-                val raw = child.text ?: child.contentDescription
-                walk(child, ref, depth + 1, count, previous, sensitiveCtx, out)
-                previous = raw
+                previous = walk(child, ref, depth + 1, count, previous, sensitiveCtx, out)
             } finally {
                 child.release()
             }
         }
+        return text ?: contentDesc
     }
 
     /**

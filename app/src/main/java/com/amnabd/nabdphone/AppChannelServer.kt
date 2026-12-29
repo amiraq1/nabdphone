@@ -279,10 +279,20 @@ class AppChannelServer(
         const val HEADER_REVOKED_EPOCH = "X-Nabd-Revoked-Epoch"
         private const val MAX_SKEW_MS = 60_000L
 
-        fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            return digest.joinToString("") { "%02x".format(it) }
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
+        internal fun toHexLower(bytes: ByteArray): String {
+            val out = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                out[i * 2] = HEX_CHARS[v ushr 4]
+                out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+            }
+            return String(out)
         }
+
+        fun sha256Hex(bytes: ByteArray): String =
+            toHexLower(MessageDigest.getInstance("SHA-256").digest(bytes))
 
         fun signRequest(secret: String, method: String, path: String, ts: String, body: ByteArray): String =
             hmacHex(secret, "${method.uppercase()}\n$path\n$ts\n${sha256Hex(body)}")
@@ -293,7 +303,7 @@ class AppChannelServer(
         private fun hmacHex(secret: String, data: String): String {
             val mac = Mac.getInstance("HmacSHA256")
             mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))
-            return mac.doFinal(data.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            return toHexLower(mac.doFinal(data.toByteArray(Charsets.UTF_8)))
         }
 
         private fun constantTimeEqualsHex(a: String, b: String): Boolean {

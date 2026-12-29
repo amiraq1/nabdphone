@@ -303,7 +303,6 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     /** Driver for the control tools; shows the live indicator (or pulse orb) while an action runs. */
     fun controlDriver(toolLabel: String): ControlDriver {
-        try { glow().onToolActivity(control = true) } catch (_: Exception) { }
         val indicatorOn = Prefs.controlIndicatorOn(this)
         if (Prefs.pulseOrbOn(this)) {
             val sink: PulseOrbSink = try { orb() } catch (_: Exception) { PulseOrbSink.NONE }

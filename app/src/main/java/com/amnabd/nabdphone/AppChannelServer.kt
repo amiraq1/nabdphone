@@ -134,9 +134,28 @@ class AppChannelServer(
             .put("revoked_epoch", revokedEpoch())
     )
 
+    private fun isStaleRevokedEpoch(req: HttpRequest, json: JSONObject?): Long? {
+        val currentEpoch = revokedEpoch()
+        if (currentEpoch <= 0L) return null
+        val presentedEpoch = when {
+            json != null && json.has("revoked_epoch") -> json.optLong("revoked_epoch", 0L)
+            else -> req.header(HEADER_REVOKED_EPOCH)?.trim()?.toLongOrNull() ?: 0L
+        }
+        return if (presentedEpoch < currentEpoch) currentEpoch else null
+    }
+
     private fun handleApprove(req: HttpRequest, now: Long): HttpResponse {
         val json = try { JSONObject(req.bodyText()) } catch (_: Exception) {
             return signedJson(400, JSONObject().put("error", "invalid_json"))
+        }
+        isStaleRevokedEpoch(req, json)?.let { currentEpoch ->
+            return signedJson(
+                200,
+                JSONObject()
+                    .put("ok", false)
+                    .put("status", "revoked")
+                    .put("revoked_epoch", currentEpoch)
+            )
         }
         val code = json.optString("pairing_code", "")
         val clientId = json.optString("client_id", "")
@@ -157,6 +176,15 @@ class AppChannelServer(
     private fun handleComplete(req: HttpRequest): HttpResponse {
         val json = try { JSONObject(req.bodyText()) } catch (_: Exception) {
             return signedJson(400, JSONObject().put("error", "invalid_json"))
+        }
+        isStaleRevokedEpoch(req, json)?.let { currentEpoch ->
+            return signedJson(
+                200,
+                JSONObject()
+                    .put("ok", false)
+                    .put("reason", "token_revoked")
+                    .put("revoked_epoch", currentEpoch)
+            )
         }
         val clientId = json.optString("client_id", "")
         val sessionId = json.optString("session_id", "")
@@ -179,6 +207,18 @@ class AppChannelServer(
         }
         if (name !in ToolsDispatcher.ALL_TOOLS) {
             return signedJson(400, JSONObject().put("error", "unknown_tool"))
+        }
+        isStaleRevokedEpoch(req, json)?.let { currentEpoch ->
+            backend.logOperation(name, clientId, "refused:token_revoked")
+            return signedJson(
+                200,
+                JSONObject()
+                    .put("http_status", 401)
+                    .put("is_error", true)
+                    .put("text", ToolsDispatcher.refusalText("token_revoked"))
+                    .put("log_result", "refused:token_revoked")
+                    .put("revoked_epoch", currentEpoch)
+            )
         }
         ToolsDispatcher.scopeRefusal(name, scopes)?.let { reason ->
             backend.logOperation(name, clientId, "refused:$reason")
@@ -236,6 +276,7 @@ class AppChannelServer(
     companion object {
         const val HEADER_TS = "X-Nabd-Channel-Ts"
         const val HEADER_SIG = "X-Nabd-Channel-Sig"
+        const val HEADER_REVOKED_EPOCH = "X-Nabd-Revoked-Epoch"
         private const val MAX_SKEW_MS = 60_000L
 
         fun sha256Hex(bytes: ByteArray): String {

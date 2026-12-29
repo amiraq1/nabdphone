@@ -12,11 +12,13 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
 type fakeBridge struct {
+	mu          sync.Mutex
 	state       appState
 	pairingCode string
 	claimedBy   string
@@ -64,7 +66,17 @@ func (f *fakeBridge) CallTool(_ context.Context, name string, args json.RawMessa
 }
 
 func (f *fakeBridge) LogOperation(_ context.Context, tool, clientID, result string) {
+	f.mu.Lock()
 	f.logs = append(f.logs, tool+":"+clientID+":"+result)
+	f.mu.Unlock()
+}
+
+func (f *fakeBridge) snapshotLogs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make([]string, len(f.logs))
+	copy(out, f.logs)
+	return out
 }
 
 func s256Challenge(verifier string) string {
@@ -556,15 +568,17 @@ func TestSuffixRoutingAndUnknownPaths404(t *testing.T) {
 	}
 
 	// Verify raw request logging recorded method + raw path without headers/body.
+	srv.flushLogs()
 	foundLog := false
-	for _, l := range bridge.logs {
+	logs := bridge.snapshotLogs()
+	for _, l := range logs {
 		if l == "http_req:POST:/api/muse/mcp/oauth/token/" {
 			foundLog = true
 			break
 		}
 	}
 	if !foundLog {
-		t.Fatalf("expected raw http_req log entry, got %v", bridge.logs)
+		t.Fatalf("expected raw http_req log entry, got %v", logs)
 	}
 }
 
@@ -1182,8 +1196,10 @@ func TestShortOAuthAliasesAndDiscoveryLog(t *testing.T) {
 	}
 
 	// Verify discovery response log was recorded before /token log
+	srv.flushLogs()
 	discIdx, tokIdx := -1, -1
-	for i, l := range bridge.logs {
+	logs := bridge.snapshotLogs()
+	for i, l := range logs {
 		if strings.HasPrefix(l, "discovery:GET:/.well-known/oauth-authorization-server->200:") && discIdx == -1 {
 			discIdx = i
 		}
@@ -1192,6 +1208,47 @@ func TestShortOAuthAliasesAndDiscoveryLog(t *testing.T) {
 		}
 	}
 	if discIdx == -1 || tokIdx == -1 || discIdx >= tokIdx {
-		t.Fatalf("expected discovery log before /token log, got %v", bridge.logs)
+		t.Fatalf("expected discovery log before /token log, got %v", logs)
 	}
+}
+
+func TestLogQueueNonBlockingDropsWhenFullAndSkipsUnknownSpam(t *testing.T) {
+	store := newOAuthStore("", nil)
+	block := make(chan struct{})
+	b := &blockingLogBridge{block: block}
+	srv := newDaemonServer("phone.tail1234.ts.net", store, b, nil)
+	defer srv.closeStreams()
+
+	// Unknown-path spam must not be forwarded to the app channel.
+	for i := 0; i < 10; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/evil-scan-"+strconv.Itoa(i), nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("expected 404, got %d", rec.Code)
+		}
+	}
+	if got := srv.logDropped.Load(); got != 0 {
+		t.Fatalf("expected 0 dropped for unknown paths, got %d", got)
+	}
+
+	// Enqueue more than logQueueSize while worker is blocked: must never block and must count drops.
+	for i := 0; i < logQueueSize+20; i++ {
+		srv.enqueueLog("http_req", "GET", "/.well-known/oauth-protected-resource")
+	}
+	close(block)
+	srv.flushLogs()
+	if srv.logDropped.Load() == 0 {
+		t.Fatalf("expected dropped log count > 0 when queue full")
+	}
+}
+
+type blockingLogBridge struct {
+	fakeBridge
+	block chan struct{}
+}
+
+func (b *blockingLogBridge) LogOperation(ctx context.Context, tool, clientID, result string) {
+	<-b.block
+	b.fakeBridge.LogOperation(ctx, tool, clientID, result)
 }

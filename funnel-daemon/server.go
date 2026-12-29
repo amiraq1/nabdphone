@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -55,7 +56,15 @@ func (l *slidingLimiter) allow() (bool, int) {
 const (
 	maxSSEConns          = 8
 	maxSSEConnsPerClient = 2
+	logQueueSize         = 64
 )
+
+type logEntry struct {
+	tool     string
+	clientID string
+	result   string
+	barrier  chan struct{}
+}
 
 type daemonServer struct {
 	fqdn         string
@@ -68,6 +77,9 @@ type daemonServer struct {
 	ssePerClient map[string]int
 	shutdownCh   chan struct{}
 	clock        func() time.Time
+	logCh        chan logEntry
+	logOnce      sync.Once
+	logDropped   atomic.Int64
 }
 
 func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock func() time.Time) *daemonServer {
@@ -84,6 +96,67 @@ func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock fun
 		ssePerClient: make(map[string]int),
 		shutdownCh:   make(chan struct{}),
 		clock:        clock,
+		logCh:        make(chan logEntry, logQueueSize),
+	}
+}
+
+func (s *daemonServer) startLogWorker() {
+	s.logOnce.Do(func() {
+		go func() {
+			for {
+				select {
+				case entry := <-s.logCh:
+					if entry.barrier != nil {
+						close(entry.barrier)
+						continue
+					}
+					if s.bridge != nil {
+						ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+						s.bridge.LogOperation(ctx, entry.tool, entry.clientID, entry.result)
+						cancel()
+					}
+				case <-s.shutdownCh:
+					for {
+						select {
+						case entry := <-s.logCh:
+							if entry.barrier != nil {
+								close(entry.barrier)
+							}
+						default:
+							return
+						}
+					}
+				}
+			}
+		}()
+	})
+}
+
+func (s *daemonServer) enqueueLog(tool, clientID, result string) {
+	if s.bridge == nil {
+		return
+	}
+	s.startLogWorker()
+	select {
+	case s.logCh <- logEntry{tool: tool, clientID: clientID, result: result}:
+	default:
+		s.logDropped.Add(1)
+	}
+}
+
+func (s *daemonServer) flushLogs() {
+	if s.bridge == nil {
+		return
+	}
+	s.startLogWorker()
+	done := make(chan struct{})
+	select {
+	case s.logCh <- logEntry{barrier: done}:
+		select {
+		case <-done:
+		case <-s.shutdownCh:
+		}
+	case <-s.shutdownCh:
 	}
 }
 
@@ -167,26 +240,25 @@ func sanitizeRawPath(raw string) string {
 
 func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	rawPath := sanitizeRawPath(r.URL.Path)
-	log.Printf("daemon_http method=%s path=%s", r.Method, rawPath)
-	if s.bridge != nil {
-		s.bridge.LogOperation(r.Context(), "http_req", r.Method, rawPath)
-	}
 	path := normalizePath(r.URL.Path)
 
 	switch path {
 	case "/.well-known/oauth-protected-resource":
+		s.enqueueLog("http_req", r.Method, rawPath)
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, "GET")
 			return
 		}
 		s.handleProtectedResource(w, r)
 	case "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration":
+		s.enqueueLog("http_req", r.Method, rawPath)
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w, "GET")
 			return
 		}
 		s.handleAuthServerDiscovery(w, r)
 	case "/oauth/register":
+		s.enqueueLog("http_req", r.Method, rawPath)
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
 			return
@@ -196,6 +268,7 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleRegister(w, r)
 	case "/oauth/authorize":
+		s.enqueueLog("http_req", r.Method, rawPath)
 		if r.Method != http.MethodGet && r.Method != http.MethodPost {
 			methodNotAllowed(w, "GET, POST")
 			return
@@ -212,12 +285,14 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			s.handleAuthorizePost(w, r)
 		}
 	case "/oauth/token":
+		s.enqueueLog("http_req", r.Method, rawPath)
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
 			return
 		}
 		s.handleToken(w, r)
 	case "/oauth/revoke":
+		s.enqueueLog("http_req", r.Method, rawPath)
 		if r.Method != http.MethodPost {
 			methodNotAllowed(w, "POST")
 			return
@@ -230,6 +305,7 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleMCP(w, r)
 	default:
+		// Never forward unauthenticated unknown-path Funnel spam to the app channel.
 		writeJSON(w, http.StatusNotFound, map[string]string{
 			"error":             "not_found",
 			"error_description": "unknown path",

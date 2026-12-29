@@ -87,10 +87,14 @@ class CommandExecutor(
         val deadline = clock() + timeoutMs
         while (true) {
             stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return it }
+            // Lost-wakeup prevention: capture wakeSeq BEFORE snapshot/identify.
+            val wakeSeqBefore = driver.wakeSeq()
             val snap = driver.snapshot()
             if (snap != null && snap.packageName == map.packageName && identify(map, snap) == expected) return null
-            if (clock() >= deadline) return "expected_screen_not_reached"
-            driver.sleep(pollIntervalMs)
+            val remaining = deadline - clock()
+            if (remaining <= 0) return "expected_screen_not_reached"
+            val waitMs = minOf(pollIntervalMs, remaining)
+            driver.awaitWake(wakeSeqBefore, waitMs, stopEpochTracker, entryEpoch)
             stopEpochTracker?.refusalIfChanged(entryEpoch)?.let { return it }
         }
     }

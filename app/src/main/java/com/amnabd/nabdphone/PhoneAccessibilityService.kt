@@ -42,6 +42,7 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     /** Bumped on every explicit control stop so in-flight requests refuse after a stop. */
     internal val stopEpochTracker = ControlStopEpoch()
+    internal val screenWakeSignal = ScreenWakeSignal(android.os.SystemClock::elapsedRealtimeNanos)
     private val settingsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
         windowRevision.onPreferenceChanged(key)
         onPreferenceChanged(key)
@@ -127,9 +128,13 @@ class PhoneAccessibilityService : AccessibilityService() {
             val models = windowModels()
             val effect = windowTracker.onAccessibilityEvent(type, event.packageName?.toString(), fgPkg, models)
             if (effect.bumpRevision) windowRevision.bump()
+            screenWakeSignal.notifyWake()
             orbController?.showIfSafe(orbForegroundPackage())
             val allow = OneTaskAllow.get(this)
             if (allow.current() != null) allow.onForegroundChanged(fgPkg)
+        } else if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) {
+            // Separate content-wake counter: never bump windowRevision on content changes.
+            screenWakeSignal.notifyWake()
         }
     }
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -355,6 +360,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     /** Records a control stop atomically against gesture dispatch and cancels waiters. */
     internal fun stopControlGestures() {
         gestureGate.stop()
+        screenWakeSignal.notifyWake()
         glowController?.hideImmediately()
     }
 

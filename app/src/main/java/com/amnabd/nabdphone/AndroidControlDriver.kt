@@ -17,6 +17,15 @@ internal class AndroidControlDriver(
     /** Stop epoch at driver creation (one driver per tool call): a stop after this refuses gestures. */
     private val entryEpoch = service.stopEpochTracker.current()
 
+    override fun wakeSeq(): Long = service.screenWakeSignal.currentSeq()
+
+    override fun awaitWake(
+        afterSeq: Long,
+        timeoutMs: Long,
+        stopEpochTracker: ControlStopEpoch?,
+        entryEpoch: Long?
+    ): Boolean = service.screenWakeSignal.awaitWake(afterSeq, timeoutMs, stopEpochTracker, entryEpoch)
+
     override fun windowSnapshot(): ScreenSnapshot? {
         val revBefore = service.currentRevision()
         val root = service.rootNode() ?: return null

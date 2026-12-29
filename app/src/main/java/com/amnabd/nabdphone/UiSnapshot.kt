@@ -281,6 +281,18 @@ interface ControlDriver {
     fun openUrl(url: String): String?
     fun installedVersionCode(packageName: String): Long?
     fun sleep(ms: Long)
+    /** Monotonic sequence counter bumped on window/content events for event-driven waiting. */
+    fun wakeSeq(): Long = 0L
+    /** Waits up to [timeoutMs] for [wakeSeq] > [afterSeq] or [stopEpochTracker] change. */
+    fun awaitWake(
+        afterSeq: Long,
+        timeoutMs: Long,
+        stopEpochTracker: ControlStopEpoch? = null,
+        entryEpoch: Long? = null
+    ): Boolean {
+        sleep(timeoutMs)
+        return false
+    }
     /** Best-effort cancellation of an in-flight gesture (e.g. when the user touches the screen). */
     fun cancelGesture() {}
 }

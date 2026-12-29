@@ -1,19 +1,15 @@
 package com.amnabd.nabdphone
 
-import com.amnabd.nabdphone.commands.Anchor
 import com.amnabd.nabdphone.commands.CommandExecutor
-import com.amnabd.nabdphone.commands.CommandMap
-import com.amnabd.nabdphone.commands.CommandOperation
-import com.amnabd.nabdphone.commands.CommandType
-import com.amnabd.nabdphone.commands.ScreenDef
-import com.amnabd.nabdphone.commands.Step
-import com.amnabd.nabdphone.commands.StepKind
+import com.amnabd.nabdphone.commands.CommandMapParser
+import com.amnabd.nabdphone.commands.CommandMapParserTest
+import com.amnabd.nabdphone.commands.ParseResult
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ScreenWakeSignalTest {
 
@@ -36,7 +32,7 @@ class ScreenWakeSignalTest {
         val tracker = ControlStopEpoch()
         val entry = tracker.current()
         val seqBefore = signal.currentSeq()
-        val wokenRef = java.util.concurrent.atomic.AtomicBoolean(false)
+        val wokenRef = AtomicBoolean(false)
         val started = CountDownLatch(1)
         val done = CountDownLatch(1)
 
@@ -64,42 +60,9 @@ class ScreenWakeSignalTest {
         val signal = ScreenWakeSignal()
         val tracker = ControlStopEpoch()
         val pkg = "com.example.app"
-        val map = CommandMap(
-            packageName = pkg,
-            minVersionCode = null,
-            maxVersionCode = null,
-            screens = mapOf(
-                "home" to ScreenDef("home", listOf(Anchor("id/home", emptyList()))),
-                "done" to ScreenDef("done", listOf(Anchor("id/done", emptyList())))
-            ),
-            operations = mapOf(
-                "go" to CommandOperation(
-                    id = "go",
-                    descriptionAr = "انتقال",
-                    type = CommandType.NAV,
-                    requiresApproval = false,
-                    params = emptyList(),
-                    steps = listOf(
-                        Step(StepKind.CLICK, screen = "home", target = "id/go", expectedScreen = "done", timeoutMs = 2000)
-                    )
-                )
-            )
-        )
-        val homeScreen = ScreenSnapshot(
-            pkg,
-            listOf(
-                UiNode(0, -1, "h0", "Frame", "id/home", null, null, false, false, false, false, false, true, true, 0, 0, 100, 100),
-                UiNode(1, 0, "h1", "Button", "id/go", "Go", null, true, false, false, false, false, true, true, 0, 0, 100, 100)
-            ),
-            1080, 1920, false
-        )
-        val doneScreen = ScreenSnapshot(
-            pkg,
-            listOf(
-                UiNode(0, -1, "d0", "Frame", "id/done", null, null, false, false, false, false, false, true, true, 0, 0, 100, 100)
-            ),
-            1080, 1920, false
-        )
+        val map = (CommandMapParser.parse(CommandMapParserTest.mapJson()) as ParseResult.Ok).map
+        val homeScreen = snapshot(pkg, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+        val doneScreen = snapshot(pkg, uiNode(0), uiNode(1, rid = "com.example.app:id/next_title", text = "Next"))
 
         var clicked = false
         val driver = object : FakeDriver(homeScreen) {
@@ -125,7 +88,7 @@ class ScreenWakeSignalTest {
             stopEpochTracker = tracker
         )
         val t0 = System.nanoTime()
-        val res = exec.run(map, "go", emptyMap())
+        val res = exec.run(map, "go_next", emptyMap())
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
         assertTrue(res.status, res.ok)
         assertEquals("completed", res.status)

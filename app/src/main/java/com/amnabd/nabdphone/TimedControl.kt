@@ -113,6 +113,7 @@ object TimedControlGate {
         timer.resetOnProcessStart {
             Prefs.prefs(appCtx).edit().putBoolean(Prefs.KEY_CONTROL_ENABLED, false).commit()
             Prefs.clearSessionAllowlists(appCtx)
+            Prefs.clearFreeControl(appCtx)
         }
     }
 
@@ -142,6 +143,7 @@ object TimedControlGate {
         if (wasActive) {
             disableControl(appCtx, reason)
         } else {
+            Prefs.clearFreeControl(appCtx)
             PhoneAccessibilityService.instance?.stopControlGestures()
         }
         PhoneAccessibilityService.instance?.cancelActiveGesture()
@@ -175,6 +177,7 @@ object TimedControlGate {
         Prefs.prefs(ctx).edit()
             .putBoolean(Prefs.KEY_CONTROL_ENABLED, false)
             .commit()
+        Prefs.clearFreeControl(ctx)
         PhoneAccessibilityService.instance?.stopControlGestures()
         StopControlTileService.requestTileUpdate(ctx)
         if (reason != null) {

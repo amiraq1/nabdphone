@@ -23,4 +23,6 @@
     <string name="orb_cd_deny_button">رفض الطلب</string>
     <string name="free_control_title">التصرف الحر</string>
     <string name="free_control_detail">عند التفعيل يستطيع أي عميل مقترن بصلاحية التحكم التحكم بأي تطبيق غير حساس دون إضافته لقائمة المسموحة. التطبيقات الحساسة وهذا التطبيق يبقيان محجوبين.</string>
+    <string name="free_control_requires_control">فعّل التحكم أولاً</string>
+    <string name="notif_free_control_active">وضع التصرف الحر مفعّل</string>
 </resources>

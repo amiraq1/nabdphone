@@ -61,7 +61,15 @@ object Prefs {
     fun allowControlInFunnel(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ALLOW_CONTROL_IN_FUNNEL, false)
     fun controlAllowlist(ctx: Context): Set<String> =
         PackageList.parse(prefs(ctx).getString(KEY_CONTROL_ALLOWLIST, "").orEmpty()).toSet()
-    fun freeControlOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_FREE_CONTROL, false)
+    /** Pure: free control is only active while control itself is enabled. */
+    fun isFreeControlActive(controlEnabled: Boolean, freeControlPref: Boolean): Boolean =
+        controlEnabled && freeControlPref
+    fun freeControlOn(ctx: Context): Boolean =
+        isFreeControlActive(controlEnabled(ctx), prefs(ctx).getBoolean(KEY_FREE_CONTROL, false))
+    fun setFreeControl(ctx: Context, enabled: Boolean) {
+        val value = enabled && controlEnabled(ctx)
+        prefs(ctx).edit().putBoolean(KEY_FREE_CONTROL, value).apply()
+    }
     /** Pure: free mode passes null, which disables ControlPolicy's allowlist check. */
     fun effectiveControlAllowlist(freeControl: Boolean, allowlist: Set<String>): Set<String>? =
         if (freeControl) null else allowlist
@@ -71,6 +79,9 @@ object Prefs {
         PackageList.parse(prefs(ctx).getString(KEY_REPLY_ALLOWLIST, "").orEmpty()).toSet()
     fun clearSessionAllowlists(ctx: Context) {
         prefs(ctx).edit().remove(KEY_CONTROL_ALLOWLIST).remove(KEY_REPLY_ALLOWLIST).commit()
+    }
+    fun clearFreeControl(ctx: Context) {
+        prefs(ctx).edit().putBoolean(KEY_FREE_CONTROL, false).commit()
     }
     /** Approval strictness. Defaults to SAFE_AUTO: today's fresh-install behaviour (approveEachControl default false). */
     fun approvalStrictness(ctx: Context): ApprovalStrictness {

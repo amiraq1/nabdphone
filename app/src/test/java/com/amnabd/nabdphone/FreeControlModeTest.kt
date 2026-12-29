@@ -73,4 +73,56 @@ class FreeControlModeTest {
             ControlPolicy.refusal(false, true, setOf(Scope.READ), app, emptyList(), okWindows, allowedPackages = null)
         )
     }
+
+    @Test fun notificationTextShowsFreeControlIndicatorOnlyWhenActiveAndNotPaused() {
+        val base = "يعمل محليًا على 127.0.0.1:8765"
+        val label = "وضع التصرف الحر مفعّل"
+        assertEquals(
+            "$base · $label",
+            BridgeStatus.formatNotificationText(base, controlEnabled = true, freeControlOn = true, paused = false, freeControlLabel = label)
+        )
+        assertEquals(
+            base,
+            BridgeStatus.formatNotificationText(base, controlEnabled = false, freeControlOn = true, paused = false, freeControlLabel = label)
+        )
+        assertEquals(
+            base,
+            BridgeStatus.formatNotificationText(base, controlEnabled = true, freeControlOn = false, paused = false, freeControlLabel = label)
+        )
+        assertEquals(
+            base,
+            BridgeStatus.formatNotificationText(base, controlEnabled = true, freeControlOn = true, paused = true, freeControlLabel = label)
+        )
+    }
+
+    @Test fun freeControlRequiresControlEnabled() {
+        assertFalse(Prefs.isFreeControlActive(controlEnabled = false, freeControlPref = true))
+        assertFalse(Prefs.isFreeControlActive(controlEnabled = false, freeControlPref = false))
+        assertFalse(Prefs.isFreeControlActive(controlEnabled = true, freeControlPref = false))
+        assertTrue(Prefs.isFreeControlActive(controlEnabled = true, freeControlPref = true))
+    }
+
+    @Test fun timedSessionEndResetsFreeControlWithoutTouchingActiveSession() {
+        var now = 1_000L
+        val timer = TimedControl { now }
+
+        // Start a timed session first, then enable free control during the active session.
+        timer.start(TimedControl.DURATION_15_MIN_MS)
+        var freeControlOn = true
+
+        // Mid-session check must NOT clear free control.
+        now += 60_000L
+        assertFalse(timer.expireIfDue { freeControlOn = false })
+        assertTrue(freeControlOn)
+
+        // Expiry resets free control.
+        now += TimedControl.DURATION_15_MIN_MS
+        assertTrue(timer.expireIfDue { freeControlOn = false })
+        assertFalse(freeControlOn)
+
+        // Revoking control resets free control as well.
+        freeControlOn = true
+        timer.revokeControl { freeControlOn = false }
+        assertFalse(freeControlOn)
+    }
 }

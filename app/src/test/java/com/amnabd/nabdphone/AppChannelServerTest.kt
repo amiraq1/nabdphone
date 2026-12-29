@@ -120,12 +120,12 @@ class AppChannelServerTest {
         val expectedRespSig = AppChannelServer.signResponse(secret, 200, respTs, stResp.body)
         assertEquals(expectedRespSig, stResp.headers.getValue(AppChannelServer.HEADER_SIG))
 
-        val appResp = server.handleRequest(signedReq("POST", "/channel/pairing/approve", """{"pairing_code":"424242","client_id":"c1"}"""))
+        val appResp = server.handleRequest(signedReq("POST", "/channel/pairing/approve", """{"pairing_code":"424242","client_id":"c1","revoked_epoch":3}"""))
         val appJson = JSONObject(String(appResp.body, Charsets.UTF_8))
         assertTrue(appJson.getBoolean("ok"))
         assertEquals("sess-1", appJson.getString("session_id"))
 
-        val compResp = server.handleRequest(signedReq("POST", "/channel/pairing/complete", """{"client_id":"c1","session_id":"sess-1"}"""))
+        val compResp = server.handleRequest(signedReq("POST", "/channel/pairing/complete", """{"client_id":"c1","session_id":"sess-1","revoked_epoch":3}"""))
         assertTrue(JSONObject(String(compResp.body, Charsets.UTF_8)).getBoolean("ok"))
         assertTrue(completed)
     }

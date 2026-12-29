@@ -136,9 +136,21 @@ class LocalServerTest {
     }
 
     @Test fun serverTimingAbsentWhenDisallowed() {
+        val authRouter = HttpRouter(
+            Proxy.newProxyInstance(javaClass.classLoader, arrayOf(BridgeBackend::class.java)) { _, m, args ->
+                when (m.name) {
+                    "validateAccessToken" ->
+                        if (args[0] == "good") AccessOutcome.Valid("client", "phone:read", Long.MAX_VALUE)
+                        else AccessOutcome.Invalid("bad_token")
+                    "isPaused" -> false
+                    "logOperation" -> Unit
+                    else -> throw UnsupportedOperationException(m.name)
+                }
+            } as BridgeBackend
+        )
         val port = freePort()
         val config = LocalServer.Config(allowServerTiming = { false })
-        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(router, port, config))
+        assertEquals(LocalServer.StartResult.Started, LocalServer.startWith(authRouter, port, config))
         val ping = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""
         val resp = Socket(loopback, port).use { s ->
             s.soTimeout = 10_000

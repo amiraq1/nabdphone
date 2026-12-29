@@ -16,7 +16,7 @@ object LogPresenter {
         STATUS, GET_TREE, SCREENSHOT, LIST_APPS, LIST_COMMANDS, GET_NOTIFICATIONS,
         CLICK, TYPE, SCROLL, GLOBAL_ACTION, OPEN_APP, OPEN_URL, WAIT, RUN_COMMAND, REPLY_NOTIFICATION,
         PREVIEW_COMMAND,
-        OAUTH_REGISTER, OAUTH_AUTHORIZE, OAUTH_TOKEN,
+        OAUTH_REGISTER, OAUTH_AUTHORIZE, OAUTH_TOKEN, HTTP_REQ,
         UNKNOWN
     }
 
@@ -72,6 +72,7 @@ object LogPresenter {
         "oauth_register" -> Tool.OAUTH_REGISTER
         "oauth_authorize" -> Tool.OAUTH_AUTHORIZE
         "oauth_token" -> Tool.OAUTH_TOKEN
+        "http_req" -> Tool.HTTP_REQ
         else -> Tool.UNKNOWN
     }
 
@@ -86,8 +87,17 @@ object LogPresenter {
 
     /** Any non-success entry is an error for filtering; success is split by tool family. */
     fun categoryOf(tool: String, result: String): Category {
+        if (tool == "http_req") return Category.READ
         if (resultKind(result) != ResultKind.OK) return Category.ERROR
         return if (tool in CONTROL_TOOLS) Category.CONTROL else Category.READ
+    }
+
+    /** Formats an `http_req` log entry as "<METHOD> <rawPath>" for display, or null for other tools. */
+    fun formatHttpRequestLine(entry: Entry): String? {
+        if (entry.toolKind != Tool.HTTP_REQ) return null
+        val method = entry.client.ifBlank { "HTTP" }
+        val path = entry.result.ifBlank { "/" }
+        return "\u200E$method $path\u200E"
     }
 
     fun filter(entries: List<Entry>, filter: Filter): List<Entry> = when (filter) {

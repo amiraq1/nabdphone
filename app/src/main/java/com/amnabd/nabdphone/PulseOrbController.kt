@@ -767,6 +767,7 @@ internal class PulseOrbController(
             LogPresenter.Tool.OAUTH_REGISTER -> service.getString(R.string.log_tool_oauth_register)
             LogPresenter.Tool.OAUTH_AUTHORIZE -> service.getString(R.string.log_tool_oauth_authorize)
             LogPresenter.Tool.OAUTH_TOKEN -> service.getString(R.string.log_tool_oauth_token)
+            LogPresenter.Tool.HTTP_REQ -> "طلب HTTP"
             LogPresenter.Tool.UNKNOWN -> service.getString(R.string.log_tool_unknown)
         }
     }

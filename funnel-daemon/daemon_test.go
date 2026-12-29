@@ -1133,3 +1133,40 @@ func TestShortOAuthAliasesAndDiscoveryLog(t *testing.T) {
 		t.Fatalf("expected discovery log before /token log, got %v", bridge.logs)
 	}
 }
+
+func TestPrefixedPathsEnforceOriginAndRateLimitGuards(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+	store := newOAuthStore("", clock)
+	bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+	srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+	// 1. POST /x/oauth/authorize with foreign Origin -> 403 (never bypasses CSRF guard).
+	authReq := httptest.NewRequest(http.MethodPost, "/x/oauth/authorize", strings.NewReader("client_id=x&action=approve"))
+	authReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	authReq.Header.Set("Origin", "https://evil.example")
+	authRec := httptest.NewRecorder()
+	srv.ServeHTTP(authRec, authReq)
+	if authRec.Code != http.StatusForbidden {
+		t.Fatalf("POST /x/oauth/authorize foreign Origin expected 403, got %d", authRec.Code)
+	}
+
+	// 2. POST /x/oauth/register enforces the same 5/min sliding rate limit -> 6th returns 429.
+	regBody := `{"client_name":"Muse","redirect_uris":["https://muse.example/callback"]}`
+	for i := 0; i < 5; i++ {
+		r := httptest.NewRequest(http.MethodPost, "/x/oauth/register", strings.NewReader(regBody))
+		r.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, r)
+		if rec.Code != http.StatusCreated {
+			t.Fatalf("register #%d expected 201, got %d", i+1, rec.Code)
+		}
+	}
+	r6 := httptest.NewRequest(http.MethodPost, "/x/oauth/register", strings.NewReader(regBody))
+	r6.Header.Set("Content-Type", "application/json")
+	rec6 := httptest.NewRecorder()
+	srv.ServeHTTP(rec6, r6)
+	if rec6.Code != http.StatusTooManyRequests {
+		t.Fatalf("6th POST /x/oauth/register expected 429, got %d", rec6.Code)
+	}
+}

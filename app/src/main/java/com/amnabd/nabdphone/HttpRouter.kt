@@ -18,7 +18,9 @@ import java.util.Base64
 class HttpRouter(
     private val backend: BridgeBackend,
     private val clock: () -> Long = { System.currentTimeMillis() },
-    registerLimitPerMinute: Int = 5
+    registerLimitPerMinute: Int = 5,
+    private val isRemoteModeActive: () -> Boolean = { false },
+    private val remoteTunnelHost: () -> String? = { null }
 ) {
     private val registerLimiter = SlidingWindowLimiter(registerLimitPerMinute, 60_000L)
 
@@ -170,6 +172,36 @@ class HttpRouter(
                 413,
                 JSONObject().put("error", "invalid_request").put("error_description", "request body too large")
             )
+        }
+        // When an external tunnel mode (Tailnet/Funnel) is active, the daemon owns remote OAuth state.
+        // Refuse local 127.0.0.1 OAuth calls with a clear pointer instead of silently creating an
+        // orphaned client that the daemon would later reject as unknown_client.
+        if (path in setOf("/oauth/register", "/oauth/authorize", "/oauth/token", "/oauth/revoke") && isRemoteModeActive()) {
+            val fqdn = remoteTunnelHost()?.lowercase()
+            if (fqdn != null) {
+                val targetUrl = "https://$fqdn$path"
+                return if (path == "/oauth/authorize" && req.method == "GET") {
+                    htmlError(409, "النفق مفعّل؛ استخدم رابط النفق بدلاً من 127.0.0.1: $targetUrl")
+                } else {
+                    HttpResponse.json(
+                        409,
+                        JSONObject()
+                            .put("error", "use_tunnel_url")
+                            .put("error_description", "remote tunnel is active; use $targetUrl instead of 127.0.0.1")
+                            .put("tunnel_url", "https://$fqdn")
+                    )
+                }
+            }
+            return if (path == "/oauth/authorize" && req.method == "GET") {
+                htmlError(503, "النفق قيد التشغيل؛ انتظر جاهزية رابط https://*.ts.net أو بدّل إلى الوضع المحلي فقط.")
+            } else {
+                HttpResponse.json(
+                    503,
+                    JSONObject()
+                        .put("error", "tunnel_starting")
+                        .put("error_description", "remote tunnel is starting; use the https://*.ts.net URL once ready, or switch to Local Only mode")
+                )
+            }
         }
         // Registration and the consent page exist only while the user has opened the pairing window.
         if ((path == "/oauth/register" || path == "/oauth/authorize") && !backend.isPairingWindowOpen(clock())) {

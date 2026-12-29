@@ -977,6 +977,20 @@ class HttpRouterTest {
         assertTrue(badHeader, badHeader.contains("resource_metadata="))
     }
 
+    @Test fun localOAuthPointsToTunnelUrlWhenRemoteModeActive() {
+        val backend = FakeBackend()
+        val router = HttpRouter(
+            backend, { now }, registerLimitPerMinute = 1000,
+            isRemoteModeActive = { true },
+            remoteTunnelHost = { "phone.tail1234.ts.net" }
+        )
+        val resp = router.handle(req("POST", "/oauth/register", regBody))
+        assertEquals(409, resp.status)
+        val body = json(resp)
+        assertEquals("use_tunnel_url", body.getString("error"))
+        assertTrue(body.getString("error_description").contains("https://phone.tail1234.ts.net/oauth/register"))
+    }
+
     @Test fun consentPageAcceptsTheCodeInAnyDigitScriptAndWithPastedMarks() {
         for (typed in listOf("424242", "٤٢٤٢٤٢", "۴۲۴۲۴۲", " ٤٢٤ ٢٤٢ ", "\u200F٤٢٤٢٤٢\u200F", "424242\n")) {
             val (_, router) = newRouter()

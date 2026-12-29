@@ -346,3 +346,93 @@ func TestChannelHMACSigningAndVerification(t *testing.T) {
 		t.Errorf("unexpected state=%+v epoch=%d", st, gotEpoch)
 	}
 }
+
+func TestPostAuthorizeOriginPolicyAndFirstTryToken(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+
+	cases := []struct {
+		name         string
+		origin       string
+		secFetchSite string
+		wantStatus   int
+	}{
+		{name: "null origin", origin: "null", wantStatus: http.StatusFound},
+		{name: "funnel origin", origin: "https://phone.tail1234.ts.net", wantStatus: http.StatusFound},
+		{name: "loopback origin", origin: "http://127.0.0.1:8765", wantStatus: http.StatusFound},
+		{name: "absent origin", origin: "", wantStatus: http.StatusFound},
+		{name: "foreign origin", origin: "https://evil.example", wantStatus: http.StatusForbidden},
+		{name: "cross-site sec-fetch", origin: "https://phone.tail1234.ts.net", secFetchSite: "cross-site", wantStatus: http.StatusForbidden},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newOAuthStore("", clock)
+			bridge := &fakeBridge{
+				state:       appState{PairingWindowOpen: true},
+				pairingCode: "654321",
+			}
+			srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+			regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+				"client_name": "Muse",
+				"redirect_uris": ["https://muse.example/callback"],
+				"scope": "phone:read phone:control"
+			}`))
+			regReq.Header.Set("Content-Type", "application/json")
+			regRec := httptest.NewRecorder()
+			srv.ServeHTTP(regRec, regReq)
+			if regRec.Code != http.StatusCreated {
+				t.Fatalf("register failed: %d", regRec.Code)
+			}
+			var regBody map[string]any
+			_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+			clientID := regBody["client_id"].(string)
+
+			verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+			challenge := s256Challenge(verifier)
+			form := url.Values{
+				"client_id":             {clientID},
+				"redirect_uri":          {"https://muse.example/callback"},
+				"response_type":         {"code"},
+				"scope":                 {"phone:read phone:control"},
+				"state":                 {"s1"},
+				"code_challenge":        {challenge},
+				"code_challenge_method": {"S256"},
+				"pairing_code":          {"654321"},
+				"action":                {"approve"},
+			}
+			postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+			postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			if tc.origin != "" {
+				postReq.Header.Set("Origin", tc.origin)
+			}
+			if tc.secFetchSite != "" {
+				postReq.Header.Set("Sec-Fetch-Site", tc.secFetchSite)
+			}
+			postRec := httptest.NewRecorder()
+			srv.ServeHTTP(postRec, postReq)
+			if postRec.Code != tc.wantStatus {
+				t.Fatalf("got status %d, want %d (body=%s)", postRec.Code, tc.wantStatus, postRec.Body.String())
+			}
+			if tc.wantStatus == http.StatusFound {
+				loc, _ := url.Parse(postRec.Header().Get("Location"))
+				code := loc.Query().Get("code")
+				tokForm := url.Values{
+					"grant_type":    {"authorization_code"},
+					"code":          {code},
+					"client_id":     {clientID},
+					"redirect_uri":  {"https://muse.example/callback"},
+					"code_verifier": {verifier},
+				}
+				tokReq := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(tokForm.Encode()))
+				tokReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+				tokRec := httptest.NewRecorder()
+				srv.ServeHTTP(tokRec, tokReq)
+				if tokRec.Code != http.StatusOK {
+					t.Fatalf("first-try token failed (%d): %s", tokRec.Code, tokRec.Body.String())
+				}
+			}
+		})
+	}
+}

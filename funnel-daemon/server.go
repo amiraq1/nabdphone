@@ -161,9 +161,23 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+func (s *daemonServer) isAllowedAuthorizeOrigin(origin string) bool {
+	if origin == "" || strings.EqualFold(origin, "null") {
+		return true
+	}
+	if strings.EqualFold(origin, s.baseURL) {
+		return true
+	}
+	switch strings.ToLower(origin) {
+	case "http://127.0.0.1:8765", "http://localhost:8765", "http://[::1]:8765":
+		return true
+	}
+	return false
+}
+
 func (s *daemonServer) checkAuthorizePostCSRF(w http.ResponseWriter, r *http.Request) bool {
 	if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-		if !strings.EqualFold(origin, s.baseURL) {
+		if !s.isAllowedAuthorizeOrigin(origin) {
 			writeJSON(w, http.StatusForbidden, map[string]string{
 				"error":             "access_denied",
 				"error_description": "origin not allowed",

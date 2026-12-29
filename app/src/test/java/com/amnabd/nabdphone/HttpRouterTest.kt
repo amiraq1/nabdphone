@@ -1552,4 +1552,71 @@ class HttpRouterTest {
         )
         assertEquals(200, bare.status)
     }
+
+    @Test fun trailingSlashAliasesReachCanonicalHandlers() {
+        val (_, router) = newRouter()
+        val discovery = router.handle(req("GET", "/.well-known/oauth-authorization-server/"))
+        assertEquals(200, discovery.status)
+        // Advertised endpoints stay canonical, never the alias spelling.
+        assertEquals("http://127.0.0.1:8765/oauth/token", json(discovery).getString("token_endpoint"))
+        assertEquals(200, router.handle(req("GET", "/.well-known/oauth-protected-resource/")).status)
+        // Token handler, not 404: empty grant is its own 400.
+        val token = router.handle(req("POST", "/oauth/token/", ""))
+        assertEquals(400, token.status)
+        assertTrue(text(token).contains("grant_type is required"))
+        // MCP handler, not 404: unauthenticated is its 401.
+        val mcp = router.handle(
+            req("POST", "/mcp/", "{}", mapOf("Content-Type" to "application/json"))
+        )
+        assertEquals(401, mcp.status)
+        // Register handler with its JSON content type enforced on the alias too.
+        val regBody = JSONObject()
+            .put("client_name", "AliasClient")
+            .put("redirect_uris", org.json.JSONArray().put(redirect))
+            .put("scope", "phone:read")
+            .toString()
+        val reg = router.handle(
+            req("POST", "/oauth/register/", regBody, mapOf("Content-Type" to "application/json"))
+        )
+        assertEquals(201, reg.status)
+    }
+
+    @Test fun discoveryWithResourcePathAppendedIsServed() {
+        val (_, router) = newRouter()
+        val prm = router.handle(req("GET", "/.well-known/oauth-protected-resource/mcp"))
+        assertEquals(200, prm.status)
+        assertEquals("http://127.0.0.1:8765/mcp", json(prm).getString("resource"))
+        val asm = router.handle(req("GET", "/.well-known/oauth-authorization-server/mcp"))
+        assertEquals(200, asm.status)
+        assertEquals("http://127.0.0.1:8765/oauth/token", json(asm).getString("token_endpoint"))
+    }
+
+    @Test fun resourcePrefixedOAuthPathsReachCanonicalHandlers() {
+        val (_, router) = newRouter()
+        val token = router.handle(req("POST", "/mcp/oauth/token", ""))
+        assertEquals(400, token.status)
+        assertTrue(text(token).contains("grant_type is required"))
+        assertEquals(200, router.handle(req("GET", "/mcp/.well-known/oauth-protected-resource")).status)
+    }
+
+    @Test fun unknownPathsStill404AfterNormalization() {
+        val (_, router) = newRouter()
+        for (path in listOf("/oauth/nope", "/foo/", "/mcp/oauth/nope", "/oauth/token/extra", "/")) {
+            assertEquals(path, 404, router.handle(req("GET", path)).status)
+        }
+    }
+
+    @Test fun aliasesKeepOriginGuards() {
+        val (_, router) = newRouter()
+        val foreign = mapOf("Origin" to "http://evil.example")
+        assertEquals(403, router.handle(req("POST", "/oauth/token/", "grant_type=x", foreign)).status)
+        assertEquals(403, router.handle(req("POST", "/mcp/oauth/token", "grant_type=x", foreign)).status)
+        assertEquals(403, router.handle(req("POST", "/oauth/authorize/", "x=1", foreign)).status)
+        // Consent navigation stays open on the alias spelling too.
+        val (clientId, _) = register(router)
+        val page = router.handle(
+            req("GET", authorizeQuery(clientId).replace("/oauth/authorize?", "/oauth/authorize/?"), headers = foreign)
+        )
+        assertEquals(200, page.status)
+    }
 }

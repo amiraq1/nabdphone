@@ -430,6 +430,23 @@
                     android:textSize="17sp"
                     android:textStyle="bold" />
 
+                <com.google.android.material.materialswitch.MaterialSwitch
+                    android:id="@+id/freeControlSwitch"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:minHeight="48dp"
+                    android:text="@string/free_control_title"
+                    android:textColor="@color/ink"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/free_control_detail"
+                    android:textColor="@color/muted"
+                    android:textSize="14sp" />
+
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

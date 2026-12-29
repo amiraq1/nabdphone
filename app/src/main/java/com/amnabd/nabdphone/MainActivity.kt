@@ -702,6 +702,12 @@ class MainActivity : AppCompatActivity() {
             if (syncingSwitches) return@setOnCheckedChangeListener
             Prefs.prefs(this).edit().putBoolean(Prefs.KEY_PULSE_ORB, checked).apply()
         }
+        val freeControlSwitch = findViewById<MaterialSwitch>(R.id.freeControlSwitch)
+        freeControlSwitch.isChecked = Prefs.freeControlOn(this)
+        freeControlSwitch.setOnCheckedChangeListener { _, checked ->
+            if (syncingSwitches) return@setOnCheckedChangeListener
+            Prefs.prefs(this).edit().putBoolean(Prefs.KEY_FREE_CONTROL, checked).apply()
+        }
         controlIndicatorSwitch.isChecked = Prefs.controlIndicatorOn(this)
         controlIndicatorSwitch.setOnCheckedChangeListener { _, checked ->
             if (syncingSwitches) return@setOnCheckedChangeListener

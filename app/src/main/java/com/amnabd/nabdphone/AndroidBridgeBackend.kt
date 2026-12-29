@@ -269,7 +269,7 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         policyDetail = { service.controlRefusalWithDetail(call.scopes) },
         oneTaskAllow = OneTaskAllow.get(appCtx),
         stopEpochTracker = service.stopEpochTracker,
-        allowedPackages = Prefs.controlAllowlist(appCtx),
+        allowedPackages = Prefs.controlAllowlistOrNull(appCtx),
         snapshotStore = InteractiveSnapshotStore.global
     )
 

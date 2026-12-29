@@ -56,71 +56,96 @@ object ScreenTreeBuilder {
     fun build(
         src: NodeSource, depth: Int = 0, count: IntArray = intArrayOf(0),
         neighborText: String? = null, inheritedSensitive: Boolean = false
-    ): ScreenNode? {
+    ): ScreenNode? = buildWithRaw(src, depth, count, neighborText, inheritedSensitive).first
+
+    private fun buildWithRaw(
+        src: NodeSource, depth: Int, count: IntArray,
+        neighborText: String?, inheritedSensitive: Boolean
+    ): Pair<ScreenNode?, String?> {
         check(depth <= MAX_DEPTH && count[0] < MAX_NODES)
         val ref = count[0]++
         val password = src.password
+        val viewId = src.viewId
+        val contentDesc = src.contentDescription
+        val text = src.text
         // A sensitive container (e.g. "otp_container" holding one box per digit) covers its descendants.
         val redacted = !password && (inheritedSensitive || SensitiveTextRedactor.isSensitiveContext(
-            src.viewId, src.contentDescription, src.hint, src.labelText, neighborText
+            viewId, contentDesc, src.hint, src.labelText, neighborText
         ))
-        val children = ArrayList<ScreenNode>()
+        val childCount = src.childCount
+        val children = if (childCount > 0) ArrayList<ScreenNode>(childCount) else emptyList()
         var previous: String? = null
-        for (i in 0 until src.childCount) {
+        for (i in 0 until childCount) {
             val child = src.child(i) ?: continue
             try {
-                val rawText = child.text ?: child.contentDescription
-                build(child, depth + 1, count, previous, redacted)?.let { children.add(it) }
-                previous = rawText
+                val (built, childRaw) = buildWithRaw(child, depth + 1, count, previous, redacted)
+                if (built != null) (children as ArrayList<ScreenNode>).add(built)
+                previous = childRaw
             } finally {
                 child.release()
             }
         }
-        if (!src.visibleToUser && children.isEmpty()) return null
-        val withhold = password || redacted || !src.visibleToUser
+        val visible = src.visibleToUser
+        val rawSelf = text ?: contentDesc
+        if (!visible && children.isEmpty()) return null to rawSelf
+        val withhold = password || redacted || !visible
+        val className = src.className
+        val bounds = src.bounds
         return ScreenNode(
-            src.className,
-            if (withhold) null else src.text,
-            if (withhold) null else src.contentDescription,
-            src.bounds, src.clickable, src.editable, src.focused, password, children, redacted,
-            NodeRef.id(ref, src.className, src.viewId, src.bounds)
-        )
+            className,
+            if (withhold) null else text,
+            if (withhold) null else contentDesc,
+            bounds, src.clickable, src.editable, src.focused, password, children, redacted,
+            NodeRef.id(ref, className, viewId, bounds)
+        ) to rawSelf
     }
 }
 
 object ScreenTreeSerializer {
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+
     fun toJson(node: ScreenNode?): String {
         if (node == null) return "null"
-        val sb = StringBuilder()
-        sb.append("{")
-        sb.append("\"class\":").append(jsonString(node.className))
-        val textOut = if (node.password || node.redacted) null else node.text
-        sb.append(",\"text\":").append(jsonString(textOut))
-        val descOut = if (node.password || node.redacted) null else node.contentDescription
-        sb.append(",\"contentDescription\":").append(jsonString(descOut))
-        sb.append(",\"bounds\":").append(jsonString(node.bounds))
+        val sb = StringBuilder(4096)
+        appendNodeJson(sb, node)
+        return sb.toString()
+    }
+
+    private fun appendNodeJson(sb: StringBuilder, node: ScreenNode) {
+        sb.append("{\"class\":")
+        appendJsonString(sb, node.className)
+        val withhold = node.password || node.redacted
+        sb.append(",\"text\":")
+        appendJsonString(sb, if (withhold) null else node.text)
+        sb.append(",\"contentDescription\":")
+        appendJsonString(sb, if (withhold) null else node.contentDescription)
+        sb.append(",\"bounds\":")
+        appendJsonString(sb, node.bounds)
         sb.append(",\"clickable\":").append(node.clickable)
         sb.append(",\"editable\":").append(node.editable)
         sb.append(",\"focused\":").append(node.focused)
         sb.append(",\"password\":").append(node.password)
-        node.nodeId?.let { sb.append(",\"node_id\":").append(jsonString(it)) }
+        node.nodeId?.let {
+            sb.append(",\"node_id\":")
+            appendJsonString(sb, it)
+        }
         if (node.redacted) sb.append(",\"redacted\":true")
         sb.append(",\"children\":[")
-        node.children.forEachIndexed { i, c ->
-            if (i > 0) sb.append(",")
-            sb.append(toJson(c))
+        for (i in 0 until node.children.size) {
+            if (i > 0) sb.append(',')
+            appendNodeJson(sb, node.children[i])
         }
         sb.append("]}")
-        return sb.toString()
     }
 
-    private fun jsonString(v: String?): String =
-        if (v == null) "null" else "\"" + escapeJson(v) + "\""
-
-    private fun escapeJson(s: String): String {
-        val sb = StringBuilder()
-        for (c in s) {
-            when (c) {
+    private fun appendJsonString(sb: StringBuilder, v: String?) {
+        if (v == null) {
+            sb.append("null")
+            return
+        }
+        sb.append('"')
+        for (i in 0 until v.length) {
+            when (val c = v[i]) {
                 '\\' -> sb.append("\\\\")
                 '"' -> sb.append("\\\"")
                 '\n' -> sb.append("\\n")
@@ -129,10 +154,17 @@ object ScreenTreeSerializer {
                 '\b' -> sb.append("\\b")
                 '\u000C' -> sb.append("\\f")
                 else -> {
-                    if (c.code < 0x20) sb.append(String.format("\\u%04x", c.code)) else sb.append(c)
+                    if (c.code < 0x20) {
+                        val code = c.code
+                        sb.append("\\u00")
+                        sb.append(HEX_CHARS[(code ushr 4) and 0x0F])
+                        sb.append(HEX_CHARS[code and 0x0F])
+                    } else {
+                        sb.append(c)
+                    }
                 }
             }
         }
-        return sb.toString()
+        sb.append('"')
     }
 }

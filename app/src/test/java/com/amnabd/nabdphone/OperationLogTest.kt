@@ -79,4 +79,19 @@ class OperationLogTest {
     @Test fun theLogLivesInItsOwnPreferencesFile() {
         assertNotEquals(Prefs.NAME, OperationLog.FILE)
     }
+
+    @Test fun ringBufferEnforcesEntryCapAndByteBudgetWithoutReparsing() {
+        val ring = OperationLogRing()
+        val arabic = "ع".repeat(64)
+        for (i in 1..400) {
+            ring.append(arabic, "c", "ok-$i", i.toLong())
+        }
+        val arr = ring.snapshotJson()
+        assertTrue(arr.length() <= OperationLogFormat.MAX_ENTRIES)
+        assertTrue(bytes(arr) <= OperationLogFormat.MAX_BYTES)
+        assertEquals(400L, arr.getJSONObject(arr.length() - 1).getLong("ts"))
+
+        val reloaded = OperationLogRing(ring.serialize())
+        assertEquals(arr.length(), reloaded.snapshotJson().length())
+    }
 }

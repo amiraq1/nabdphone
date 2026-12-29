@@ -148,6 +148,7 @@ class BridgeService : Service() {
         TunnelSupervisor.removeListener(tunnelListener)
         TunnelSupervisor.stop()
         LocalServer.stop()
+        OperationLog.flushSync(this)
         super.onDestroy()
     }
 

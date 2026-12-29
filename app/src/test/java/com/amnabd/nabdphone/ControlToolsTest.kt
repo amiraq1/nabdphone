@@ -333,4 +333,22 @@ class ControlToolsTest {
         assertEquals(0, asked)
         assertEquals(listOf("click:1"), d.actions)
     }
+
+    @Test fun checkPolicyDoesNotDoubleInvokeWhenPolicyDetailProvided() {
+        val d = FakeDriver(screen(uiNode(1, rid = "id/send", text = "Send", clickable = true)))
+        var detailCalls = 0
+        var policyCalls = 0
+        val env = ControlEnv(
+            driver = d,
+            policy = { policyCalls++; null },
+            extraSensitive = emptyList(),
+            approve = { _, _, _ -> null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            policyDetail = { detailCalls++; null }
+        )
+        val o = ControlTools.run("phone_click", JSONObject("""{"resource_id":"id/send"}"""), env)
+        assertFalse(o.text, o.isError)
+        assertEquals(1, detailCalls)
+        assertEquals(0, policyCalls)
+    }
 }

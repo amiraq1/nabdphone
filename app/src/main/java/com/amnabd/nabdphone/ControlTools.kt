@@ -66,10 +66,16 @@ object ControlTools {
         return ToolOutcome(true, ToolsDispatcher.refusalText(reason, detail, actionDispatched), log)
     }
 
-    private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? =
-        env.policyDetail?.invoke()
-            ?: env.policy()?.let { WindowPolicy.Refusal(it) }
+    private fun checkPolicy(env: ControlEnv): WindowPolicy.Refusal? {
+        val detail = env.policyDetail
+        val policyRefusal = if (detail != null) {
+            detail.invoke()
+        } else {
+            env.policy()?.let { WindowPolicy.Refusal(it) }
+        }
+        return policyRefusal
             ?: env.stopEpochTracker?.refusalIfChanged(env.entryStopEpoch)?.let { WindowPolicy.Refusal(it) }
+    }
 
     /**
      * Checks the stop epoch before and after [block], so an explicit stop during an action or
@@ -412,9 +418,6 @@ object ControlTools {
         var remaining = ms.toLong()
         val chunkMs = 250L
         while (remaining > 0) {
-            withOptionalLock(env) {
-                checkPolicy(env)?.let { refuse(it.reason, it.detail) }
-            }?.let { return it }
             val chunk = minOf(remaining, chunkMs)
             env.driver.sleep(chunk)
             remaining -= chunk

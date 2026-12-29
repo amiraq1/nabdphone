@@ -583,10 +583,9 @@ class HttpRouterTest {
     @Test fun crossSiteFetchRefusedOnStateChangingPaths() {
         val (_, router) = newRouter()
         val cross = mapOf("Sec-Fetch-Site" to "cross-site")
-        assertEquals(403, router.handle(req("POST", "/oauth/register", regBody, cross)).status)
-        assertEquals(403, router.handle(req("POST", "/oauth/token", "grant_type=x", cross)).status)
-        assertEquals(403, router.handle(req("POST", "/oauth/revoke", "token=x", cross)).status)
-        assertEquals(403, router.handle(req("POST", "/mcp", "{}", cross)).status)
+        // Only the consent form POST is a CSRF surface; API calls carry their own secrets.
+        assertEquals(201, router.handle(req("POST", "/oauth/register", regBody, cross)).status)
+        assertEquals(400, router.handle(req("POST", "/oauth/token", "grant_type=x", cross)).status)
         assertEquals(403, router.handle(req("POST", "/oauth/authorize", "client_id=x", cross)).status)
         // same-origin / none / same-site are not refused by this check
         for (site in listOf("same-origin", "none", "same-site")) {

@@ -593,6 +593,19 @@ class HttpRouterTest {
         assertEquals(200, r2.handle(req("GET", authorizeQuery(clientId), headers = cross)).status)
     }
 
+    @Test fun consentPageNavigationWithForeignOriginIsOpenButPostStaysStrict() {
+        // Regression: the Origin check refused GET /oauth/authorize when the user was sent to
+        // the consent page from an MCP client's own origin, so pairing could not even start.
+        val (_, router) = newRouter()
+        val (clientId, _) = register(router)
+        val foreign = mapOf("Origin" to "https://agent.example")
+        assertEquals(200, router.handle(req("GET", authorizeQuery(clientId), headers = foreign)).status)
+        // The state-changing consent POST from a foreign origin is still refused.
+        assertEquals(403, router.handle(req("POST", "/oauth/authorize", "client_id=$clientId", foreign)).status)
+        // And a foreign Origin on any other GET is still refused.
+        assertEquals(403, router.handle(req("GET", "/.well-known/oauth-protected-resource", headers = foreign)).status)
+    }
+
     @Test fun contentTypeIsEnforcedAndNeverCorsPermissive() {
         val (_, router) = newRouter()
         val rpc = """{"jsonrpc":"2.0","id":1,"method":"ping"}"""

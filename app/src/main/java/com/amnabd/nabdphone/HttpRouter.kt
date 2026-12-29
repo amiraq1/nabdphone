@@ -127,16 +127,22 @@ class HttpRouter(
 
     /**
      * Defense in depth against web pages (CSRF / DNS rebinding) without any custom header:
-     * - Origin, when sent, must be exactly this server's loopback origin. Browsers send it on
-     *   cross-origin POSTs; native MCP clients send none, so they are unaffected.
+     * - Origin, when sent, must be exactly this server's own origin. Browsers send it on
+     *   cross-origin POSTs; native MCP clients send none, so they are unaffected. The one
+     *   exception is GET /oauth/authorize: the user is legitimately sent to the consent page
+     *   by an MCP client, so the navigation can carry a foreign Origin. It only renders the
+     *   page; the state-changing POST stays strict.
      * - Sec-Fetch-Site: cross-site is refused on state-changing endpoints. (GET /oauth/authorize
-     *   stays open because the user is legitimately sent there by an MCP client.)
+     *   stays open for the same reason.)
      * - POST bodies must declare the matching media type, so a cross-site form or
      *   fetch(..., {body}) with text/plain cannot reach the JSON/form parsers.
      */
     private fun guard(req: HttpRequest, ctx: Ctx): HttpResponse? {
         val origin = req.header("Origin")
-        if (origin != null && ctx.origins.none { it.equals(origin.trim(), ignoreCase = true) }) {
+        val consentPageNavigation = req.path == "/oauth/authorize" && req.method == "GET"
+        if (!consentPageNavigation && origin != null &&
+            ctx.origins.none { it.equals(origin.trim(), ignoreCase = true) }
+        ) {
             return forbidden("origin not allowed")
         }
         val mutating = req.path in strictPaths || (req.path == "/oauth/authorize" && req.method == "POST")

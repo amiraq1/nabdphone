@@ -27,4 +27,15 @@ object ProxySecret {
     fun clear() {
         current = null
     }
+
+    /**
+     * Clears only if [expected] is still the current secret. A tunnel run that exits late must
+     * not wipe the secret a newer run already generated and handed to its helper — that left
+     * the helper presenting a secret the app no longer held, so every proxied request was
+     * refused as "untrusted proxy headers".
+     */
+    @Synchronized
+    fun clearIfMatches(expected: String) {
+        if (current == expected) current = null
+    }
 }

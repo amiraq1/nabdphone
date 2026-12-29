@@ -143,6 +143,9 @@ object TunnelSupervisor {
         }
         val snapshot = AndroidNetwork.forEnvironment(ctx)
         Log.i(TAG, "launch mode=${mode.key} hostname=$hostname authKey=${if (keyState.key != null) "set" else "interactive"} net=${if (snapshot.isNotEmpty()) "snapshot" else "none"}")
+        // Captured so this run only ever clears its own secret: a newer run may already have
+        // generated (and handed out) a replacement by the time this one exits.
+        val secret = ProxySecret.generate()
         val pb = ProcessBuilder(binary.absolutePath)
         pb.environment().apply {
             clear() // nothing inherited: the helper gets only what it needs
@@ -150,7 +153,7 @@ object TunnelSupervisor {
             put("NABD_TS_HOSTNAME", hostname)
             put("NABD_TS_STATE_DIR", stateDir.absolutePath)
             put("NABD_UPSTREAM", "127.0.0.1:${LocalServer.PORT}")
-            put("NABD_PROXY_SECRET", ProxySecret.generate())
+            put("NABD_PROXY_SECRET", secret)
             put("HOME", ctx.filesDir.absolutePath)
             put("TMPDIR", ctx.cacheDir.absolutePath)
             put("NABD_DNS_SERVERS", DnsServers.forEnvironment(ctx))
@@ -160,6 +163,7 @@ object TunnelSupervisor {
         val p = try {
             pb.start()
         } catch (e: Exception) {
+            ProxySecret.clearIfMatches(secret)
             machine.reset(TunnelState.Failed("binary_missing", true))
             return
         }
@@ -174,6 +178,7 @@ object TunnelSupervisor {
         synchronized(this) {
             if (generation != gen) {
                 p.destroyForcibly()
+                ProxySecret.clearIfMatches(secret)
                 return
             }
             process = p
@@ -191,7 +196,7 @@ object TunnelSupervisor {
                 machine.reset(TunnelState.Failed("internal", false))
             }
         } finally {
-            ProxySecret.clear()
+            ProxySecret.clearIfMatches(secret)
             if (current(gen) && state is TunnelState.Ready) {
                 publish(machine.onProcessExit())
             }

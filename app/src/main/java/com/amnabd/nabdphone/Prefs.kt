@@ -11,6 +11,8 @@ object Prefs {
     const val KEY_START_ON_BOOT = "start_on_boot"
     const val KEY_CONTROL_INDICATOR = "control_indicator_on"
     const val KEY_PULSE_ORB = "pulse_orb_on"
+    /** Luminous frame around the screen edges while a tool executes. Default on; can be switched off entirely. */
+    const val KEY_ACTIVITY_GLOW = "activity_glow_on"
     /** Master switch for every phone:control tool. Off until the person turns it on. */
     const val KEY_CONTROL_ENABLED = "control_enabled"
     /** Whether phone:control is allowed while NetMode.FUNNEL is active. Default false (disabled in Funnel). */
@@ -141,4 +143,5 @@ object Prefs {
         prefs(ctx).edit().putLong(KEY_DAEMON_REVOKED_EPOCH, next).commit()
         return next
     }
+    fun activityGlowOn(ctx: Context): Boolean = prefs(ctx).getBoolean(KEY_ACTIVITY_GLOW, true)
 }

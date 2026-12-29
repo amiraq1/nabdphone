@@ -49,6 +49,9 @@ class PhoneAccessibilityService : AccessibilityService() {
     @Volatile
     private var orbController: PulseOrbController? = null
 
+    @Volatile
+    private var glowController: ActivityGlowController? = null
+
     /**
      * Heavy screenshot processing (copy/scale/JPEG/Base64) runs on this pipeline's single
      * background thread; policy/window checks stay on the main thread. Created on connect,
@@ -72,6 +75,14 @@ class PhoneAccessibilityService : AccessibilityService() {
             orbController ?: PulseOrbController(this) { orbForegroundPackage() }.also { orbController = it }
         }
     }
+    private fun glow(): ActivityGlowController {
+        glowController?.let { return it }
+        return synchronized(this) {
+            glowController ?: ActivityGlowController(
+                this, { orbForegroundPackage() }, { isDeviceLocked() }
+            ).also { glowController = it }
+        }
+    }
     override fun onServiceConnected() {
         super.onServiceConnected()
         if (screenshotPipeline == null) screenshotPipeline = newScreenshotPipeline()
@@ -90,6 +101,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         screenshotPipeline = null
         orbController?.destroy()
         orbController = null
+        glowController?.destroy()
+        glowController = null
         if (instance === this) instance = null
         OneTaskAllow.get(this).revoke("accessibility_stopped")
         windowRevision.bump()
@@ -101,6 +114,8 @@ class PhoneAccessibilityService : AccessibilityService() {
         screenshotPipeline = null
         orbController?.destroy()
         orbController = null
+        glowController?.destroy()
+        glowController = null
         if (instance === this) instance = null
         return super.onUnbind(intent)
     }
@@ -126,6 +141,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     override fun onInterrupt() {
         windowRevision.bump()
         orbController?.hideImmediately(OrbHideReason.DETACH)
+        glowController?.hideImmediately()
     }
 
     private fun onPreferenceChanged(key: String?) {
@@ -135,6 +151,21 @@ class PhoneAccessibilityService : AccessibilityService() {
             controlEnabled = Prefs.controlEnabled(this),
             onStop = { stopControlGestures() }
         )
+        when (key) {
+            Prefs.KEY_ACTIVITY_GLOW ->
+                if (!Prefs.activityGlowOn(this)) glowController?.hideImmediately()
+                else glowController?.refresh()
+            Prefs.KEY_CONTROL_ENABLED ->
+                if (!Prefs.controlEnabled(this)) glowController?.hideImmediately()
+                else glowController?.refresh()
+            Prefs.KEY_PAUSE ->
+                if (Prefs.pauseOn(this)) glowController?.hideImmediately()
+                else glowController?.refresh()
+            null ->
+                if (!Prefs.activityGlowOn(this) || Prefs.pauseOn(this)) glowController?.hideImmediately()
+                else glowController?.refresh()
+            else -> {}
+        }
         val orb = orbController ?: return
         when (key) {
             Prefs.KEY_GUARD ->
@@ -187,6 +218,9 @@ class PhoneAccessibilityService : AccessibilityService() {
             else -> OrbHideReason.POLICY_REFUSAL
         }
         orb.hideImmediately(mapped)
+        if (reason == "paused" || reason == "screen_locked" || reason == "control_disabled" || reason == "control_stopped") {
+            glowController?.hideImmediately()
+        }
     }
 
     private fun currentForegroundPackage(): String? {
@@ -228,7 +262,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         val effective = ControlPolicy.windowsForPolicy(models, extras, OneTaskAllow.get(this))
         return WindowPolicy.refusalWithDetail(
             effective, Prefs.guardOn(this), extras,
-            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this))
+            allowOwnIndicator = GlowGate.allowOwnOverlay(
+                Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this), Prefs.activityGlowOn(this)
+            )
         )
     }
 
@@ -246,7 +282,9 @@ class PhoneAccessibilityService : AccessibilityService() {
         val refusal = ControlPolicy.refusalWithDetail(
             Prefs.pauseOn(this), Prefs.controlEnabled(this), scopes, currentForegroundPackage(),
             Prefs.extraSensitive(this), windowModels(),
-            allowOwnIndicator = OrbGate.allowOwnOverlay(Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this)),
+            allowOwnIndicator = GlowGate.allowOwnOverlay(
+                Prefs.controlIndicatorOn(this), Prefs.pulseOrbOn(this), Prefs.activityGlowOn(this)
+            ),
             approvalPending = false,
             allow = OneTaskAllow.get(this),
             netMode = Prefs.netMode(this),
@@ -276,6 +314,7 @@ class PhoneAccessibilityService : AccessibilityService() {
 
     internal fun hidePulseOrbForRevoke() {
         orbController?.hideImmediately(OrbHideReason.REVOKE)
+        glowController?.hideImmediately()
     }
 
     /** UI-only hook: a read tool is running, so the orb can show its READING state. Never throws. */
@@ -284,6 +323,20 @@ class PhoneAccessibilityService : AccessibilityService() {
             orbController?.onRead(tool)
         } catch (_: Exception) {
             // Animation is best effort and never affects the read itself.
+        }
+    }
+
+    internal fun beginControlGlow() {
+        try {
+            glow().beginControl()
+        } catch (_: Exception) {
+        }
+    }
+
+    internal fun endControlGlow() {
+        try {
+            glowController?.endControl()
+        } catch (_: Exception) {
         }
     }
 
@@ -302,6 +355,7 @@ class PhoneAccessibilityService : AccessibilityService() {
     /** Records a control stop atomically against gesture dispatch and cancels waiters. */
     internal fun stopControlGestures() {
         gestureGate.stop()
+        glowController?.hideImmediately()
     }
 
     /**
@@ -390,7 +444,7 @@ class PhoneAccessibilityService : AccessibilityService() {
             timeoutMs = CAPTURE_TIMEOUT_MS,
             frameTimeoutMs = CAPTURE_FRAME_TIMEOUT_MS,
             onResult = onResult,
-            resumeOrb = { orb?.resumeAfterScreenshot() },
+            resumeOrb = { orb?.resumeAfterScreenshot(); glowController?.resumeAfterScreenshot() },
             timeoutResult = refusal("capture_timeout"),
             stoppedResult = refusal("accessibility_unavailable")
         )
@@ -403,11 +457,14 @@ class PhoneAccessibilityService : AccessibilityService() {
             denied(pkg)?.let { request.fail(refusal(it)); return@post }
             windowsRefusal()?.let { request.fail(refusal(it.reason, it.detail)); return@post }
             val revision = windowRevision.get()
-            // The orb must never appear in a captured frame: hide it synchronously under a
-            // reference-counted hold, so it returns only after every active capture ends.
-            request.acquireOrb { orb?.suppressForScreenshot() }
-            try {
-                takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
+            // The orb and glow frame must never appear in a captured frame: hide synchronously
+            // under a reference-counted hold and wait for the next frame draw before capture.
+            val hadOverlay = (orb?.showing == true) || (glowController?.showing == true)
+            request.acquireOrb { orb?.suppressForScreenshot(); glowController?.suppressForScreenshot() }
+            val startCapture = {
+                try {
+                    if (!request.isAbandoned()) {
+                        takeScreenshot(Display.DEFAULT_DISPLAY, mainExecutor, object : TakeScreenshotCallback {
                     override fun onSuccess(screenshot: ScreenshotResult) {
                         // Main thread (mainExecutor): re-check policy/window before processing.
                         val closeBuffer = OnceAction { screenshot.hardwareBuffer.close() }
@@ -483,9 +540,20 @@ class PhoneAccessibilityService : AccessibilityService() {
                     override fun onFailure(errorCode: Int) {
                         request.fail(refusal("capture_failed"))
                     }
-                })
-            } catch (_: Exception) {
-                request.fail(refusal("capture_failed"))
+                        })
+                    }
+                } catch (_: Exception) {
+                    request.fail(refusal("capture_failed"))
+                }
+            }
+            if (hadOverlay) {
+                android.view.Choreographer.getInstance().postFrameCallback {
+                    android.view.Choreographer.getInstance().postFrameCallback {
+                        mainHandler.postDelayed({ startCapture() }, 50L)
+                    }
+                }
+            } else {
+                startCapture()
             }
         }
     }

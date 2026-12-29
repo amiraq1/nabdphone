@@ -436,3 +436,72 @@ func TestPostAuthorizeOriginPolicyAndFirstTryToken(t *testing.T) {
 		})
 	}
 }
+
+func TestSuffixRoutingAndUnknownPaths404(t *testing.T) {
+	store := newOAuthStore("", nil)
+	bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+	srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, nil)
+
+	// Any prefix ending in /oauth/token (with or without trailing slash) reaches token handler (never 404).
+	for _, p := range []string{
+		"/oauth/token",
+		"/oauth/token/",
+		"/mcp/oauth/token",
+		"/mcp/oauth/token/",
+		"/v1/oauth/token",
+		"/api/muse/mcp/oauth/token/",
+	} {
+		req := httptest.NewRequest(http.MethodPost, p, strings.NewReader("grant_type=refresh_token&client_id=x&refresh_token=y"))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code == http.StatusNotFound || strings.Contains(rec.Body.String(), "unknown path") {
+			t.Fatalf("%s returned 404/unknown path: %d %s", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Prefixed /oauth/register, /oauth/authorize, /oauth/revoke, /mcp all reach their handlers (not 404).
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+		ctype  string
+	}{
+		{http.MethodPost, "/v1/oauth/register/", `{"client_name":"Test","redirect_uris":["https://a.example/cb"]}`, "application/json"},
+		{http.MethodGet, "/v1/oauth/authorize", "", ""},
+		{http.MethodPost, "/v1/oauth/revoke/", "token=abc", "application/x-www-form-urlencoded"},
+		{http.MethodPost, "/v1/mcp/", `{"jsonrpc":"2.0","id":1,"method":"ping"}`, "application/json"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+		if tc.ctype != "" {
+			req.Header.Set("Content-Type", tc.ctype)
+		}
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code == http.StatusNotFound || strings.Contains(rec.Body.String(), "unknown path") {
+			t.Fatalf("%s %s returned 404/unknown path: %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Unknown paths must still return 404 unknown path.
+	for _, p := range []string{"/unknown", "/oauth/unknown", "/v1/oauth/token/extra", "/mcp/extra"} {
+		req := httptest.NewRequest(http.MethodPost, p, nil)
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound || !strings.Contains(rec.Body.String(), "unknown path") {
+			t.Fatalf("%s expected 404 unknown path, got %d %s", p, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Verify raw request logging recorded method + raw path without headers/body.
+	foundLog := false
+	for _, l := range bridge.logs {
+		if l == "http_req:POST:/api/muse/mcp/oauth/token/" {
+			foundLog = true
+			break
+		}
+	}
+	if !foundLog {
+		t.Fatalf("expected raw http_req log entry, got %v", bridge.logs)
+	}
+}

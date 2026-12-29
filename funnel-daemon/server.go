@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"html"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -74,27 +75,57 @@ func newDaemonServer(fqdn string, store *oauthStore, bridge appBridge, clock fun
 }
 
 // normalizePath handles trailing slashes, resource-appended discovery paths,
-// openid-configuration, and /mcp-prefixed OAuth/discovery paths.
+// openid-configuration, and any prefix ending in /oauth/{register,authorize,token,revoke} or /mcp.
+// Unknown paths remain untouched so they still return 404.
 func normalizePath(raw string) string {
 	p := strings.TrimRight(raw, "/")
 	if p == "" {
 		p = "/"
 	}
-	switch p {
-	case "/.well-known/oauth-protected-resource/mcp":
+	switch {
+	case p == "/.well-known/oauth-protected-resource" ||
+		strings.HasSuffix(p, "/.well-known/oauth-protected-resource") ||
+		strings.HasSuffix(p, "/.well-known/oauth-protected-resource/mcp"):
 		return "/.well-known/oauth-protected-resource"
-	case "/.well-known/oauth-authorization-server/mcp":
+	case p == "/.well-known/oauth-authorization-server" ||
+		strings.HasSuffix(p, "/.well-known/oauth-authorization-server") ||
+		strings.HasSuffix(p, "/.well-known/oauth-authorization-server/mcp"):
 		return "/.well-known/oauth-authorization-server"
-	case "/.well-known/openid-configuration/mcp":
+	case p == "/.well-known/openid-configuration" ||
+		strings.HasSuffix(p, "/.well-known/openid-configuration") ||
+		strings.HasSuffix(p, "/.well-known/openid-configuration/mcp"):
 		return "/.well-known/openid-configuration"
-	}
-	if strings.HasPrefix(p, "/mcp/oauth/") || strings.HasPrefix(p, "/mcp/.well-known/") {
-		p = strings.TrimPrefix(p, "/mcp")
+	case strings.HasSuffix(p, "/oauth/token"):
+		return "/oauth/token"
+	case strings.HasSuffix(p, "/oauth/register"):
+		return "/oauth/register"
+	case strings.HasSuffix(p, "/oauth/authorize"):
+		return "/oauth/authorize"
+	case strings.HasSuffix(p, "/oauth/revoke"):
+		return "/oauth/revoke"
+	case p == "/mcp" || strings.HasSuffix(p, "/mcp"):
+		return "/mcp"
 	}
 	return p
 }
 
+func sanitizeRawPath(raw string) string {
+	clean := cleanClientName(raw)
+	if len(clean) > 128 {
+		clean = clean[:128]
+	}
+	if clean == "" {
+		return "/"
+	}
+	return clean
+}
+
 func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	rawPath := sanitizeRawPath(r.URL.Path)
+	log.Printf("daemon_http method=%s path=%s", r.Method, rawPath)
+	if s.bridge != nil {
+		s.bridge.LogOperation(r.Context(), "http_req", r.Method, rawPath)
+	}
 	path := normalizePath(r.URL.Path)
 
 	switch path {

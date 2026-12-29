@@ -92,9 +92,10 @@ class HttpRouter(
                 JSONObject().put("error", "invalid_host").put("error_description", "unexpected Host header")
             )
         }
-        guard(req, ctx)?.let { return it }
+        val path = normalizePath(req.path)
+        guard(req, ctx, path)?.let { return it }
         return try {
-            dispatch(req, ctx)
+            dispatch(req, ctx, path)
         } catch (e: Exception) {
             HttpResponse.json(
                 500,
@@ -137,20 +138,42 @@ class HttpRouter(
      * - POST bodies must declare the matching media type, so a cross-site form or
      *   fetch(..., {body}) with text/plain cannot reach the JSON/form parsers.
      */
-    private fun guard(req: HttpRequest, ctx: Ctx): HttpResponse? {
+    /**
+     * Tolerate the path spellings real MCP/OAuth clients build, without opening new routes:
+     * a trailing slash on any known endpoint, RFC 9728/8414 discovery with the resource path
+     * appended (/.well-known/oauth-protected-resource/mcp), and OAuth paths prefixed with the
+     * resource path (/mcp/oauth/token). Normalization runs before the guards, so an alias
+     * gets exactly the origin/content-type checks of its canonical path. Anything else is
+     * returned unchanged and still 404s in dispatch.
+     */
+    internal fun normalizePath(raw: String): String {
+        var path = raw.trimEnd('/')
+        if (path.isEmpty()) path = "/"
+        path = when (path) {
+            "/.well-known/oauth-protected-resource/mcp" -> "/.well-known/oauth-protected-resource"
+            "/.well-known/oauth-authorization-server/mcp" -> "/.well-known/oauth-authorization-server"
+            else -> path
+        }
+        if (path.startsWith("/mcp/oauth/") || path.startsWith("/mcp/.well-known/")) {
+            path = path.removePrefix("/mcp")
+        }
+        return path
+    }
+
+    private fun guard(req: HttpRequest, ctx: Ctx, path: String): HttpResponse? {
         val origin = req.header("Origin")
-        val consentPageNavigation = req.path == "/oauth/authorize" && req.method == "GET"
+        val consentPageNavigation = path == "/oauth/authorize" && req.method == "GET"
         if (!consentPageNavigation && origin != null &&
             ctx.origins.none { it.equals(origin.trim(), ignoreCase = true) }
         ) {
             return forbidden("origin not allowed")
         }
-        val mutating = req.path in strictPaths || (req.path == "/oauth/authorize" && req.method == "POST")
+        val mutating = path in strictPaths || (path == "/oauth/authorize" && req.method == "POST")
         if (mutating && req.header("Sec-Fetch-Site")?.trim()?.equals("cross-site", ignoreCase = true) == true) {
             return forbidden("cross-site request refused")
         }
         if (req.method == "POST") {
-            val allowed = when (req.path) {
+            val allowed = when (path) {
                 in jsonPaths -> "application/json"
                 in formPaths -> "application/x-www-form-urlencoded"
                 else -> null
@@ -174,7 +197,7 @@ class HttpRouter(
         JSONObject().put("error", "access_denied").put("error_description", description)
     )
 
-    private fun dispatch(req: HttpRequest, ctx: Ctx): HttpResponse {
+    private fun dispatch(req: HttpRequest, ctx: Ctx, path: String): HttpResponse {
         if (req.malformed) {
             return HttpResponse.json(
                 400,
@@ -188,15 +211,15 @@ class HttpRouter(
             )
         }
         // Registration and the consent page exist only while the user has opened the pairing window.
-        if ((req.path == "/oauth/register" || req.path == "/oauth/authorize") && !backend.isPairingWindowOpen(clock())) {
-            logPairingClosed(req.path)
+        if ((path == "/oauth/register" || path == "/oauth/authorize") && !backend.isPairingWindowOpen(clock())) {
+            logPairingClosed(path)
             return HttpResponse.json(
                 403,
                 JSONObject().put("error", "pairing_closed")
                     .put("error_description", "pairing window is closed; open it in the NabdPhone app")
             )
         }
-        return when (req.path) {
+        return when (path) {
             "/.well-known/oauth-authorization-server" ->
                 if (req.method == "GET") discovery(ctx) else methodNotAllowed("GET")
 

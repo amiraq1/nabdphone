@@ -95,7 +95,7 @@ class ControlExecutionLockTest {
         val lockWasFreeDuringSleep = AtomicBoolean(false)
 
         val driver = object : FakeDriver(
-            ScreenSnapshot("com.example.app", 1, false, 1080, 1920, emptyList())
+            snapshot("com.example.app")
         ) {
             override fun sleep(ms: Long) {
                 // Must NOT hold ControlExecutionLock while sleeping

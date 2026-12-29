@@ -14,7 +14,7 @@ class AppChannelServerTest {
     private val secret = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
     private val now = 1_700_000_000_000L
 
-    private class FakeChannelBackend : BridgeBackend {
+    private open class FakeChannelBackend : BridgeBackend {
         var pairingOpen = true
         var paused = false
         var sensitiveRefusal = false
@@ -39,7 +39,7 @@ class AppChannelServerTest {
         override fun isPaused() = paused
         override fun callTool(name: String, arguments: JSONObject?): ToolOutcome =
             callTool(name, arguments, CallContext("c1", setOf(Scope.READ)))
-        override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
+        open override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
             if (paused && name != "phone_status") {
                 return ToolOutcome(true, ToolsDispatcher.refusalText("paused"), "refused:paused")
             }
@@ -195,7 +195,7 @@ class AppChannelServerTest {
     fun staleRevokedEpochRejectedBeforeToolExecution() {
         var toolExecuted = false
         val backend = object : FakeChannelBackend() {
-            override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
+            open override fun callTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {
                 toolExecuted = true
                 return super.callTool(name, arguments, call)
             }

@@ -505,3 +505,153 @@ func TestSuffixRoutingAndUnknownPaths404(t *testing.T) {
 		t.Fatalf("expected raw http_req log entry, got %v", bridge.logs)
 	}
 }
+
+func TestDroidPodTokenAndMCPCompat(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	clock := func() time.Time { return now }
+
+	issueCode := func(t *testing.T) (*daemonServer, string, string, string) {
+		t.Helper()
+		store := newOAuthStore("", clock)
+		bridge := &fakeBridge{state: appState{PairingWindowOpen: true}, pairingCode: "123456"}
+		srv := newDaemonServer("phone.tail1234.ts.net", store, bridge, clock)
+
+		regReq := httptest.NewRequest(http.MethodPost, "/oauth/register", strings.NewReader(`{
+			"client_name": "Muse",
+			"redirect_uris": ["https://muse.example/callback"]
+		}`))
+		regReq.Header.Set("Content-Type", "application/json")
+		regRec := httptest.NewRecorder()
+		srv.ServeHTTP(regRec, regReq)
+		if regRec.Code != http.StatusCreated {
+			t.Fatalf("register failed: %d", regRec.Code)
+		}
+		var regBody map[string]any
+		_ = json.Unmarshal(regRec.Body.Bytes(), &regBody)
+		clientID := regBody["client_id"].(string)
+
+		verifier := "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+		challenge := s256Challenge(verifier)
+		form := url.Values{
+			"client_id":             {clientID},
+			"redirect_uri":          {"https://muse.example/callback"},
+			"response_type":         {"code"},
+			"scope":                 {"phone:read"},
+			"code_challenge":        {challenge},
+			"code_challenge_method": {"S256"},
+			"pairing_code":          {"123456"},
+			"action":                {"approve"},
+		}
+		postReq := httptest.NewRequest(http.MethodPost, "/oauth/authorize", strings.NewReader(form.Encode()))
+		postReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		postRec := httptest.NewRecorder()
+		srv.ServeHTTP(postRec, postReq)
+		if postRec.Code != http.StatusFound {
+			t.Fatalf("authorize failed: %d", postRec.Code)
+		}
+		loc, _ := url.Parse(postRec.Header().Get("Location"))
+		return srv, clientID, loc.Query().Get("code"), verifier
+	}
+
+	// 1. Token without redirect_uri succeeds when PKCE S256 is valid.
+	t.Run("token without redirect_uri", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 1b. Token with mismatched redirect_uri is still rejected.
+	t.Run("token with mismatched redirect_uri rejected", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"client_id":     {clientID},
+			"redirect_uri":  {"https://evil.example/callback"},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 2. Token with application/json body succeeds.
+	t.Run("token with JSON body", func(t *testing.T) {
+		srv, clientID, code, verifier := issueCode(t)
+		payload, _ := json.Marshal(map[string]string{
+			"grant_type":    "authorization_code",
+			"code":          code,
+			"client_id":     clientID,
+			"redirect_uri":  "https://muse.example/callback",
+			"code_verifier": verifier,
+		})
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(string(payload)))
+		req.Header.Set("Content-Type", "application/json")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 for JSON token, got %d: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	// 3. Token without client_id takes client_id from auth code record.
+	t.Run("token without client_id", func(t *testing.T) {
+		srv, _, code, verifier := issueCode(t)
+		form := url.Values{
+			"grant_type":    {"authorization_code"},
+			"code":          {code},
+			"code_verifier": {verifier},
+		}
+		req := httptest.NewRequest(http.MethodPost, "/oauth/token", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		rec := httptest.NewRecorder()
+		srv.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("expected 200 without client_id, got %d: %s", rec.Code, rec.Body.String())
+		}
+		var tok map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &tok)
+		access := tok["access_token"].(string)
+
+		// 4. GET /mcp without auth -> 401; with auth -> 200 text/event-stream; DELETE /mcp -> 200.
+		unauthGet := httptest.NewRequest(http.MethodGet, "/mcp", nil)
+		unauthRec := httptest.NewRecorder()
+		srv.ServeHTTP(unauthRec, unauthGet)
+		if unauthRec.Code != http.StatusUnauthorized {
+			t.Fatalf("GET /mcp unauth expected 401, got %d", unauthRec.Code)
+		}
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel() // cancel immediately after initial SSE write+flush
+		getReq := httptest.NewRequest(http.MethodGet, "/mcp", nil).WithContext(ctx)
+		getReq.Header.Set("Authorization", "Bearer "+access)
+		getRec := httptest.NewRecorder()
+		srv.ServeHTTP(getRec, getReq)
+		if getRec.Code != http.StatusOK || !strings.Contains(getRec.Header().Get("Content-Type"), "text/event-stream") {
+			t.Fatalf("GET /mcp expected 200 text/event-stream, got %d (%s)", getRec.Code, getRec.Header().Get("Content-Type"))
+		}
+
+		delReq := httptest.NewRequest(http.MethodDelete, "/mcp", nil)
+		delReq.Header.Set("Authorization", "Bearer "+access)
+		delRec := httptest.NewRecorder()
+		srv.ServeHTTP(delRec, delReq)
+		if delRec.Code != http.StatusOK {
+			t.Fatalf("DELETE /mcp expected 200, got %d", delRec.Code)
+		}
+	})
+}

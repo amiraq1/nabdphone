@@ -179,8 +179,8 @@ func (s *daemonServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		s.handleRevoke(w, r)
 	case "/mcp":
-		if r.Method != http.MethodPost {
-			methodNotAllowed(w, "POST")
+		if r.Method != http.MethodPost && r.Method != http.MethodGet && r.Method != http.MethodDelete {
+			methodNotAllowed(w, "GET, POST, DELETE")
 			return
 		}
 		s.handleMCP(w, r)
@@ -456,24 +456,50 @@ func (s *daemonServer) handleAuthorizePost(w http.ResponseWriter, r *http.Reques
 	redirectWithCode(w, ap.redirectURI, code, ap.state)
 }
 
+func parseTokenParams(r *http.Request) (url.Values, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(string(body))
+	ctype := strings.ToLower(r.Header.Get("Content-Type"))
+	if strings.Contains(ctype, "application/json") || strings.HasPrefix(trimmed, "{") {
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(trimmed), &raw); err != nil {
+			return nil, err
+		}
+		vals := url.Values{}
+		for k, v := range raw {
+			if str, ok := v.(string); ok {
+				vals.Set(k, str)
+			}
+		}
+		return vals, nil
+	}
+	return url.ParseQuery(trimmed)
+}
+
 func (s *daemonServer) handleToken(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseForm(); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "malformed form"})
+	form, err := parseTokenParams(r)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "malformed token request"})
 		return
 	}
-	clientID, clientSecret, authMethod := extractClientAuth(r)
+	clientID, clientSecret, authMethod := extractClientAuthFromValues(r, form)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
 
-	switch r.PostForm.Get("grant_type") {
+	switch form.Get("grant_type") {
 	case "authorization_code":
-		code := r.PostForm.Get("code")
+		code := form.Get("code")
 		sessionID := s.store.CodePairingSession(code)
+		_, redirectSent := form["redirect_uri"]
 		res := s.store.ExchangeAuthorizationCode(
 			code,
 			clientID,
-			r.PostForm.Get("redirect_uri"),
-			r.PostForm.Get("code_verifier"),
+			form.Get("redirect_uri"),
+			redirectSent,
+			form.Get("code_verifier"),
 			clientSecret,
 			authMethod,
 		)
@@ -505,7 +531,7 @@ func (s *daemonServer) handleToken(w http.ResponseWriter, r *http.Request) {
 			"scope":         res.Scope,
 		})
 	case "refresh_token":
-		res := s.store.RotateRefreshToken(r.PostForm.Get("refresh_token"), clientID, clientSecret, authMethod)
+		res := s.store.RotateRefreshToken(form.Get("refresh_token"), clientID, clientSecret, authMethod)
 		if res.ErrCode != "" {
 			s.bridge.LogOperation(r.Context(), "oauth_token", clientID, "error:"+res.ErrCode)
 			writeTokenError(w, res)
@@ -539,24 +565,57 @@ func (s *daemonServer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
-	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, jsonRPCError(nil, jsonRPCParseError, "Parse error"))
-		return
-	}
 	token := extractBearer(r)
 	clientID, scopeStr, valid, reason := "", "", false, "missing_token"
 	if token != "" {
 		clientID, scopeStr, valid, reason = s.store.ValidateAccessToken(token)
 	}
 	if !valid {
+		var rpcID any
+		if r.Method == http.MethodPost {
+			if bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20)); err == nil {
+				rpcID = extractRPCID(bodyBytes)
+			}
+		}
 		meta := `resource_metadata="` + s.baseURL + `/.well-known/oauth-protected-resource"`
 		www := `Bearer realm="nabdphone", ` + meta
 		if token != "" {
 			www += `, error="invalid_token", error_description="` + reason + `"`
 		}
 		w.Header().Set("WWW-Authenticate", www)
-		writeJSON(w, http.StatusUnauthorized, jsonRPCError(extractRPCID(bodyBytes), jsonRPCUnauthorized, "unauthorized: "+reason))
+		writeJSON(w, http.StatusUnauthorized, jsonRPCError(rpcID, jsonRPCUnauthorized, "unauthorized: "+reason))
+		return
+	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+		w.Header().Set("Cache-Control", "no-cache")
+		w.WriteHeader(http.StatusOK)
+		flusher, _ := w.(http.Flusher)
+		_, _ = io.WriteString(w, ": ok\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		ticker := time.NewTicker(25 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-ticker.C:
+				_, _ = io.WriteString(w, ": keepalive\n\n")
+				if flusher != nil {
+					flusher.Flush()
+				}
+			}
+		}
+	}
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, jsonRPCError(nil, jsonRPCParseError, "Parse error"))
 		return
 	}
 	scopes := parseScopes(scopeStr)
@@ -602,6 +661,10 @@ func (s *daemonServer) handleMCP(w http.ResponseWriter, r *http.Request) {
 }
 
 func extractClientAuth(r *http.Request) (string, string, string) {
+	return extractClientAuthFromValues(r, r.PostForm)
+}
+
+func extractClientAuthFromValues(r *http.Request, form url.Values) (string, string, string) {
 	auth := r.Header.Get("Authorization")
 	if len(auth) > 6 && strings.EqualFold(auth[:6], "Basic ") {
 		raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(auth[6:]))
@@ -615,12 +678,12 @@ func extractClientAuth(r *http.Request) (string, string, string) {
 		}
 		return "", "", "client_secret_basic"
 	}
-	sec := r.PostForm.Get("client_secret")
+	sec := form.Get("client_secret")
 	method := "none"
 	if sec != "" {
 		method = "client_secret_post"
 	}
-	return r.PostForm.Get("client_id"), sec, method
+	return form.Get("client_id"), sec, method
 }
 
 func extractBearer(r *http.Request) string {

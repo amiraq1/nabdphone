@@ -554,16 +554,13 @@ func (s *oauthStore) CodePairingSession(code string) string {
 	return rec.PairingSessionID
 }
 
-func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI, codeVerifier, clientSecret, authMethod string) tokenResult {
+func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI string, redirectSent bool, codeVerifier, clientSecret, authMethod string) tokenResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	nowMs := s.clock().UnixMilli()
 	s.pruneExpiredLocked(nowMs)
 
-	if clientID == "" || !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) {
-		return tokenResult{ErrCode: "invalid_client", ErrDesc: "client authentication failed"}
-	}
 	codeHash := sha256Hex(code)
 	if prev, replayed := s.consumed[codeHash]; replayed {
 		s.revokeFamilyLocked(prev.FamilyID)
@@ -574,8 +571,17 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI, code
 	if !ok || rec.Used || nowMs >= rec.ExpiresAtMs {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "invalid or expired authorization code"}
 	}
-	if rec.ClientID != clientID || rec.RedirectURI != redirectURI {
-		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "client_id or redirect_uri mismatch"}
+	if clientID == "" {
+		clientID = rec.ClientID
+	}
+	if clientID == "" || !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) {
+		return tokenResult{ErrCode: "invalid_client", ErrDesc: "client authentication failed"}
+	}
+	if rec.ClientID != clientID {
+		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "client_id mismatch"}
+	}
+	if redirectSent && rec.RedirectURI != redirectURI {
+		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "redirect_uri mismatch"}
 	}
 	if !verifyPKCES256(codeVerifier, rec.CodeChallenge) {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "PKCE verification failed"}

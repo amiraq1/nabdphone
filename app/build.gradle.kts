@@ -32,6 +32,7 @@ check(releaseKeystorePath == null || file(releaseKeystorePath).isFile) {
 android {
     namespace = "com.amnabd.nabdphone"
     compileSdk = 36
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "com.amnabd.nabdphone"
@@ -97,4 +98,92 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20231013")
+}
+
+val funnelDaemonDir = rootProject.file("funnel-daemon")
+val funnelSoFile = file("src/main/jniLibs/arm64-v8a/libnabdfunnel.so")
+val funnelTargetOs = "android"
+val funnelTargetArch = "arm64"
+val funnelTargetApi = 28
+
+fun probeFirstLine(vararg cmd: String): String? = try {
+    val p = ProcessBuilder(*cmd).redirectErrorStream(true).start()
+    val out = p.inputStream.bufferedReader().readText().lineSequence().firstOrNull()?.trim()
+    if (p.waitFor() == 0 && !out.isNullOrBlank()) out else null
+} catch (_: Exception) {
+    null
+}
+
+val buildFunnelDaemon by tasks.registering {
+    group = "build"
+    description = "Builds libnabdfunnel.so from funnel-daemon/ when missing or out of date."
+
+    val osName = System.getProperty("os.name").lowercase()
+    val (hostTag, clangExt) = when {
+        osName.contains("win") -> "windows-x86_64" to ".cmd"
+        osName.contains("mac") -> "darwin-x86_64" to ""
+        else -> "linux-x86_64" to ""
+    }
+    val ndkDir = System.getenv("ANDROID_NDK_HOME")?.takeIf { it.isNotBlank() }?.let(::file)
+        ?: android.ndkDirectory
+    val clangFile = ndkDir.resolve("toolchains/llvm/prebuilt/$hostTag/bin/aarch64-linux-android${funnelTargetApi}-clang$clangExt")
+        .takeIf { it.exists() }
+
+    val goVersion = probeFirstLine("go", "version") ?: "missing"
+    val clangVersion = clangFile?.let { probeFirstLine(it.absolutePath, "--version") } ?: "missing"
+    val allowMissingFunnel = findProperty("allowMissingFunnel")?.toString()?.toBoolean() == true
+    val isReleaseBuild = gradle.startParameter.taskNames.any { it.contains("release", ignoreCase = true) }
+
+    inputs.files(fileTree(funnelDaemonDir) { include("**/*.go", "go.mod", "go.sum") })
+    inputs.property("goVersion", goVersion)
+    inputs.property("ndkVersion", android.ndkVersion)
+    inputs.property("clangVersion", clangVersion)
+    inputs.property("targetOs", funnelTargetOs)
+    inputs.property("targetArch", funnelTargetArch)
+    inputs.property("targetApi", funnelTargetApi)
+    outputs.file(funnelSoFile)
+    outputs.upToDateWhen { funnelSoFile.exists() }
+
+    doLast {
+        if (goVersion == "missing" || clangFile == null) {
+            if (isReleaseBuild || !allowMissingFunnel || funnelSoFile.exists()) {
+                throw GradleException(
+                    "Cannot build/verify libnabdfunnel.so: go='$goVersion', ndk='${android.ndkVersion}', clang='${clangFile?.absolutePath ?: "missing"}'. " +
+                        "Install Go and NDK ${android.ndkVersion} (or pass -PallowMissingFunnel=true only for LOCAL_ONLY debug builds without an existing .so)."
+                )
+            }
+            logger.warn("Skipping libnabdfunnel.so build (-PallowMissingFunnel=true); LOCAL_ONLY debug build.")
+            return@doLast
+        }
+
+        funnelSoFile.parentFile.mkdirs()
+        val proc = ProcessBuilder(
+            "go", "build", "-trimpath", "-buildvcs=false",
+            "-ldflags=-s -w -buildid=",
+            "-o", funnelSoFile.absolutePath, "."
+        ).apply {
+            directory(funnelDaemonDir)
+            environment()["CGO_ENABLED"] = "1"
+            environment()["GOOS"] = funnelTargetOs
+            environment()["GOARCH"] = funnelTargetArch
+            environment()["CC"] = clangFile.absolutePath
+            redirectErrorStream(true)
+        }.start()
+
+        val output = proc.inputStream.bufferedReader().readText()
+        val exit = proc.waitFor()
+        if (output.isNotBlank()) {
+            if (exit == 0) logger.info(output.trim()) else logger.error(output.trim())
+        }
+        if (exit != 0) {
+            throw GradleException("go build for libnabdfunnel.so failed (exit $exit):\n$output")
+        }
+        if (!funnelSoFile.exists()) {
+            throw GradleException("go build succeeded but ${funnelSoFile.absolutePath} was not produced.")
+        }
+    }
+}
+
+tasks.named("preBuild").configure {
+    dependsOn(buildFunnelDaemon)
 }

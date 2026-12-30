@@ -23,7 +23,7 @@ fun snapshot(
     rotation: Int = 0
 ) = ScreenSnapshot(pkg, nodes.toList(), w, h, rtl, revision, windowId, orientation, rotation)
 
-class FakeDriver(
+open class FakeDriver(
     var screen: ScreenSnapshot?,
     var versionCode: Long? = 35,
     var revision: Long = 0L,
@@ -45,7 +45,7 @@ class FakeDriver(
         return revision
     }
 
-    override fun snapshot(): ScreenSnapshot? {
+    open override fun snapshot(): ScreenSnapshot? {
         snapshotCalls++
         onSnapshot(snapshotCalls)
         val s = screen ?: return null
@@ -57,7 +57,7 @@ class FakeDriver(
         )
     }
     private fun act(s: String): String? { actions.add(s); onAction(s); return null }
-    override fun click(node: UiNode) = act("click:${node.ref}")
+    open override fun click(node: UiNode) = act("click:${node.ref}")
     override fun clickAt(xPx: Int, yPx: Int) = act("clickAt:$xPx,$yPx")
     override fun setText(node: UiNode, text: String) = act("type:${node.ref}:$text")
     override fun scroll(node: UiNode?, direction: ScrollDirection) = act("scroll:${node?.ref}:${direction.name.lowercase()}")
@@ -65,7 +65,7 @@ class FakeDriver(
     override fun launchApp(packageName: String) = act("launch:$packageName")
     override fun openUrl(url: String) = act("url:$url")
     override fun installedVersionCode(packageName: String) = versionCode
-    override fun sleep(ms: Long) { now += ms }
+    open override fun sleep(ms: Long) { now += ms }
     override fun cancelGesture() { gestureCancelledCount++ }
 }
 

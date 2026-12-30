@@ -347,6 +347,68 @@ func TestChannelHMACSigningAndVerification(t *testing.T) {
 	}
 }
 
+func TestChannelSendsRevokedEpochAndSyncsPreExecutionRejection(t *testing.T) {
+	now := time.Unix(1700000000, 0)
+	dir := t.TempDir()
+	stateFile := dir + "/daemon-oauth.json"
+	store := newOAuthStore(stateFile, func() time.Time { return now })
+	store.SyncRevokedEpoch(2)
+
+	var seenHeaderEpoch string
+	var seenBodyEpoch int64
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		seenHeaderEpoch = r.Header.Get(channelHeaderRevokedEpoch)
+		var payload struct {
+			RevokedEpoch int64 `json:"revoked_epoch"`
+		}
+		_ = json.Unmarshal(body, &payload)
+		seenBodyEpoch = payload.RevokedEpoch
+
+		respBody := []byte(`{"http_status":401,"is_error":true,"text":"{\"refused\":true,\"code\":\"token_revoked\"}","log_result":"refused:token_revoked","revoked_epoch":5}`)
+		respTs := strconv.FormatInt(now.UnixMilli(), 10)
+		w.Header().Set(channelHeaderTs, respTs)
+		w.Header().Set(channelHeaderSig, signChannelResponse([]byte(testSecret), 200, respTs, respBody))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(respBody)
+	}))
+	defer ts.Close()
+
+	client := newChannelClient(strings.TrimPrefix(ts.URL, "http://"), testSecret, store.SyncRevokedEpoch)
+	client.clock = func() time.Time { return now }
+	client.epochFn = store.RevokedEpoch
+
+	res, err := client.CallTool(context.Background(), "phone_status", nil, "c1", []string{scopeRead})
+	if err != nil {
+		t.Fatalf("CallTool failed: %v", err)
+	}
+	if seenHeaderEpoch != "2" || seenBodyEpoch != 2 {
+		t.Fatalf("expected sent revoked_epoch=2, got header=%q body=%d", seenHeaderEpoch, seenBodyEpoch)
+	}
+	if res.HTTPStatus != http.StatusUnauthorized || store.RevokedEpoch() != 5 {
+		t.Fatalf("expected 401 and synced epoch=5, got status=%d epoch=%d", res.HTTPStatus, store.RevokedEpoch())
+	}
+
+	// Simulate daemon restart/reload: revoked_epoch must persist and never reset to 0.
+	reloaded := newOAuthStore(stateFile, func() time.Time { return now })
+	reloaded.SyncRevokedEpoch(0)
+	if reloaded.RevokedEpoch() != 5 {
+		t.Fatalf("expected persisted revoked_epoch=5 after reload, got %d", reloaded.RevokedEpoch())
+	}
+
+	// MCP handler maps channel 401 / refused:token_revoked to HTTP 401.
+	status, _ := handleMCPObject(
+		context.Background(),
+		json.RawMessage(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"phone_status","arguments":{}}}`),
+		"c1",
+		[]string{scopeRead},
+		client,
+	)
+	if status != http.StatusUnauthorized {
+		t.Fatalf("expected HTTP 401 from MCP on revoked_epoch rejection, got %d", status)
+	}
+}
+
 func TestPostAuthorizeOriginPolicyAndFirstTryToken(t *testing.T) {
 	now := time.Unix(1700000000, 0)
 	clock := func() time.Time { return now }

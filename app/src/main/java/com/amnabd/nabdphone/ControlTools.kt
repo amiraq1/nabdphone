@@ -22,11 +22,12 @@ class ControlEnv(
     val entryStopEpoch: Long? = null,
     /** Per-session allowed packages for control; null disables allowlist check (JVM tests), empty blocks all apps. */
     val allowedPackages: Set<String>? = null,
-    val snapshotStore: InteractiveSnapshotStore? = null
+    val snapshotStore: InteractiveSnapshotStore? = null,
+    val executionLock: ControlExecutionLock? = null
 ) {
     internal fun withStopEpoch(epoch: Long?): ControlEnv = ControlEnv(
         driver, policy, extraSensitive, approve, strictness, allowHttp,
-        policyDetail, resolveHost, oneTaskAllow, stopEpochTracker, epoch, allowedPackages, snapshotStore
+        policyDetail, resolveHost, oneTaskAllow, stopEpochTracker, epoch, allowedPackages, snapshotStore, executionLock
     )
 }
 
@@ -95,7 +96,7 @@ object ControlTools {
 
     fun run(tool: String, args: JSONObject?, env: ControlEnv): ToolOutcome {
         val a = args ?: JSONObject()
-        val guardedEnv = env.withStopEpoch(env.stopEpochTracker?.current())
+        val guardedEnv = env.withStopEpoch(env.entryStopEpoch ?: env.stopEpochTracker?.current())
         return try {
             checkPolicy(guardedEnv)?.let { return refuse(it.reason, it.detail) }
             when (tool) {
@@ -385,23 +386,41 @@ object ControlTools {
         return ok("phone_open_url")
     }
 
+    private inline fun withOptionalLock(env: ControlEnv, crossinline block: () -> ToolOutcome?): ToolOutcome? {
+        val lock = env.executionLock ?: return block()
+        return lock.withLock(
+            stopEpochTracker = env.stopEpochTracker,
+            entryEpoch = env.entryStopEpoch,
+            onStopped = { refuse(ControlStopEpoch.REASON_CONTROL_STOPPED) }
+        ) {
+            block()
+        }
+    }
+
     private fun wait(a: JSONObject, env: ControlEnv): ToolOutcome {
         val ms = if (a.has("ms")) a.optInt("ms", -1) else -1
         if (ms !in MIN_WAIT_MS..MAX_WAIT_MS) return refuse("invalid_ms")
-        val snap = env.driver.snapshot()
-        gate("phone_wait", env, "-", "wait $ms ms")?.let { return refuse(it.reason, it.detail) }
-        if (snap != null) {
-            val (_, errOutcome) = resnapshotUnchanged(snap, env)
-            if (errOutcome != null) return errOutcome
-        }
+        withOptionalLock(env) {
+            val snap = env.driver.snapshot()
+            gate("phone_wait", env, "-", "wait $ms ms")?.let { return@withOptionalLock refuse(it.reason, it.detail) }
+            if (snap != null) {
+                val (_, errOutcome) = resnapshotUnchanged(snap, env)
+                if (errOutcome != null) return@withOptionalLock errOutcome
+            }
+            null
+        }?.let { return it }
         var remaining = ms.toLong()
         val chunkMs = 250L
         while (remaining > 0) {
-            checkPolicy(env)?.let { return refuse(it.reason, it.detail) }
+            withOptionalLock(env) {
+                checkPolicy(env)?.let { refuse(it.reason, it.detail) }
+            }?.let { return it }
             val chunk = minOf(remaining, chunkMs)
             env.driver.sleep(chunk)
             remaining -= chunk
-            checkPolicy(env)?.let { return refuse(it.reason, it.detail) }
+            withOptionalLock(env) {
+                checkPolicy(env)?.let { refuse(it.reason, it.detail) }
+            }?.let { return it }
         }
         return ok("phone_wait", JSONObject().put("ms", ms))
     }

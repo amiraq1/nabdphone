@@ -129,7 +129,9 @@ func (s *oauthStore) loadLocked() {
 	if err := json.Unmarshal(b, &st); err != nil {
 		return
 	}
-	s.revokedEpoch = st.RevokedEpoch
+	if st.RevokedEpoch > s.revokedEpoch {
+		s.revokedEpoch = st.RevokedEpoch
+	}
 	if st.Clients != nil {
 		s.clients = st.Clients
 	}
@@ -309,6 +311,12 @@ func (s *oauthStore) pruneExpiredLocked(nowMs int64) {
 			delete(s.clients, k)
 		}
 	}
+}
+
+func (s *oauthStore) RevokedEpoch() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revokedEpoch
 }
 
 func (s *oauthStore) SyncRevokedEpoch(epoch int64) {

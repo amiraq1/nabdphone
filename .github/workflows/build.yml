@@ -44,9 +44,11 @@ jobs:
         run: scripts/build-tsfunnel.sh
       - name: Go tests (funnel-daemon)
         env:
-          CGO_ENABLED: 0
+          CGO_ENABLED: 1
         working-directory: funnel-daemon
-        run: go test ./...
+        run: |
+          go vet ./...
+          go test -race ./...
       - name: Unit tests, lint, debug and release APKs
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
       - name: Verify debug and release APKs ship the tsfunnel library and report sizes

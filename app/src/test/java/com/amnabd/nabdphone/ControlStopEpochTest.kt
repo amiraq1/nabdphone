@@ -80,10 +80,27 @@ class ControlStopEpochTest {
                 tracker.bump()
                 null
             },
+            approve = { null },
             sendReply = { sent = true; null }
         )
         assertTrue(res.isError)
         assertFalse(sent)
         assertEquals(ControlStopEpoch.REASON_CONTROL_STOPPED, JSONObject(res.text).getString("reason"))
+    }
+
+    @Test
+    fun notificationReplyRefusesWithoutApproval() {
+        var sent = false
+        val res = AndroidBridgeBackend.executeNotificationReply(
+            isPaused = { false },
+            isScreenLocked = { false },
+            controlEnabled = { true },
+            stopEpochTracker = ControlStopEpoch(),
+            validate = { null },
+            sendReply = { sent = true; null }
+        )
+        assertTrue(res.isError)
+        assertFalse("sendReply must not run without approval", sent)
+        assertEquals("approval_unavailable", JSONObject(res.text).getString("reason"))
     }
 }

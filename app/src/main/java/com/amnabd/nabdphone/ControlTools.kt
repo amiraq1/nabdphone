@@ -124,7 +124,15 @@ object ControlTools {
     private fun gate(
         tool: String, env: ControlEnv, app: String, summary: String,
         forcedSummary: String? = null
-    ): WindowPolicy.Refusal? = null
+    ): WindowPolicy.Refusal? {
+        val elementRisk = forcedSummary != null
+        if (!needsApproval(tool, env.strictness(), elementRisk)) return null
+        // Fail closed: whatever approve returns (denied, timeout, unavailable)
+        // refuses the action; only an explicit null from a real approval passes.
+        env.approve(tool, app, forcedSummary ?: summary)?.let { return WindowPolicy.Refusal(it) }
+        // The screen may have changed while the person decided.
+        return checkPolicy(env)
+    }
 
     private fun str(a: JSONObject, key: String): String? =
         if (a.has(key) && !a.isNull(key)) (a.opt(key) as? String ?: "\u0000bad") else null

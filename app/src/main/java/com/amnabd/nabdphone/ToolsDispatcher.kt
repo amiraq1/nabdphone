@@ -167,6 +167,7 @@ object ToolsDispatcher {
                     .put("x", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
                     .put("y", JSONObject().put("type", "number").put("minimum", 0).put("maximum", 1))
                     .put("layout_direction", JSONObject().put("type", "string").put("enum", JSONArray().put("rtl").put("ltr")))
+                    .put("include_post_state", postState())
             )
         ),
         Triple(
@@ -177,6 +178,7 @@ object ToolsDispatcher {
                     .put("snapshot_id", str()).put("ref_id", str())
                     .put("node_id", str()).put("resource_id", str()).put("text", str()).put("description", str())
                     .put("value", JSONObject().put("type", "string").put("maxLength", ControlTools.MAX_TYPE_CHARS))
+                    .put("include_post_state", postState())
             ).put("required", JSONArray().put("value"))
         ),
         Triple(
@@ -185,29 +187,29 @@ object ToolsDispatcher {
             objectSchema(
                 JSONObject().put("direction", JSONObject().put("type", "string").put("enum", JSONArray().put("up").put("down").put("left").put("right")))
                     .put("snapshot_id", str()).put("ref_id", str())
-                    .put("node_id", str())
+                    .put("node_id", str()).put("include_post_state", postState())
             ).put("required", JSONArray().put("direction"))
         ),
         Triple(
             "phone_global_action",
             "Press a system button: back, home or recents. Nothing else is allowed.",
-            objectSchema(JSONObject().put("action", JSONObject().put("type", "string").put("enum", JSONArray().put("back").put("home").put("recents"))))
+            objectSchema(JSONObject().put("action", JSONObject().put("type", "string").put("enum", JSONArray().put("back").put("home").put("recents"))).put("include_post_state", postState()))
                 .put("required", JSONArray().put("action"))
         ),
         Triple(
             "phone_open_app",
             "Open an installed app by package name. Refused for this app and for sensitive apps.",
-            objectSchema(JSONObject().put("package_name", str())).put("required", JSONArray().put("package_name"))
+            objectSchema(JSONObject().put("package_name", str()).put("include_post_state", postState())).put("required", JSONArray().put("package_name"))
         ),
         Triple(
             "phone_open_url",
             "Open an https URL in the browser. Executes directly when control is enabled. Local and private addresses are refused.",
-            objectSchema(JSONObject().put("url", str())).put("required", JSONArray().put("url"))
+            objectSchema(JSONObject().put("url", str()).put("include_post_state", postState())).put("required", JSONArray().put("url"))
         ),
         Triple(
             "phone_wait",
             "Wait between 100 and 5000 ms.",
-            objectSchema(JSONObject().put("ms", JSONObject().put("type", "integer").put("minimum", ControlTools.MIN_WAIT_MS).put("maximum", ControlTools.MAX_WAIT_MS)))
+            objectSchema(JSONObject().put("ms", JSONObject().put("type", "integer").put("minimum", ControlTools.MIN_WAIT_MS).put("maximum", ControlTools.MAX_WAIT_MS)).put("include_post_state", postState()))
                 .put("required", JSONArray().put("ms"))
         ),
         Triple(
@@ -235,6 +237,11 @@ object ToolsDispatcher {
     )
 
     private fun str(): JSONObject = JSONObject().put("type", "string")
+
+    /** Optional post-action state on control tools; "none" (default) keeps today's response. */
+    private fun postState(): JSONObject = JSONObject().put("type", "string")
+        .put("enum", JSONArray().put("none").put("summary")).put("default", "none")
+        .put("description", "summary attaches post_state {package, rtl, width_px, height_px, element_count, window_changed} read after the action, or post_state_error if that read is refused; the action result itself never becomes an error")
 
     /** MCP tools/list definitions. Built fresh on each call (org.json objects are mutable). */
     fun definitionsJson(scopes: Set<String> = setOf(Scope.READ, Scope.CONTROL)): JSONArray {

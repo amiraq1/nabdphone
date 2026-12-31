@@ -333,4 +333,88 @@ class ControlToolsTest {
         assertEquals(0, asked)
         assertEquals(listOf("click:1"), d.actions)
     }
+
+    // ---- include_post_state (PR-1: none | summary) ----
+    @Test fun postStateNoneKeepsTodaysResponseExactly() {
+        val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
+        val plain = run("phone_click", """{"text":"Save"}""", d)
+        val none = run("phone_click", """{"text":"Save","include_post_state":"none"}""", d)
+        assertFalse(plain.isError); assertFalse(none.isError)
+        assertEquals(plain.text, none.text)
+        assertFalse(JSONObject(none.text).has("post_state"))
+        assertFalse(JSONObject(none.text).has("post_state_error"))
+    }
+
+    @Test fun postStateSummaryAfterSuccessfulClick() {
+        val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
+        d.onAction = { d.screen = snapshot("com.example.other", uiNode(0), uiNode(1, text = "Done"), rtl = true, w = 1220, h = 2712) }
+        val o = run("phone_click", """{"text":"Save","include_post_state":"summary"}""", d)
+        assertFalse(o.text, o.isError)
+        val post = JSONObject(o.text).getJSONObject("post_state")
+        assertEquals("summary", post.getString("mode"))
+        assertEquals("com.example.other", post.getString("package"))
+        assertTrue(post.getBoolean("rtl"))
+        assertEquals(1220, post.getInt("width_px"))
+        assertEquals(2712, post.getInt("height_px"))
+        assertEquals(2, post.getInt("element_count"))
+        assertTrue(post.getBoolean("window_changed"))
+        assertEquals(listOf("click:1"), d.actions)
+    }
+
+    @Test fun postStateSummarySameWindowReportsNoChange() {
+        val d = FakeDriver(screen(uiNode(1, text = "Toggle", clickable = true)))
+        val o = run("phone_click", """{"text":"Toggle","include_post_state":"summary"}""", d)
+        assertFalse(o.text, o.isError)
+        val post = JSONObject(o.text).getJSONObject("post_state")
+        assertEquals(pkg, post.getString("package"))
+        assertFalse(post.getBoolean("window_changed"))
+    }
+
+    @Test fun postStateReadRefusalKeepsActionSuccess() {
+        // The click opens a sensitive app: success stays success, summary is refused, action ran once.
+        val d = FakeDriver(screen(uiNode(1, text = "Open", clickable = true)))
+        d.onAction = { d.screen = snapshot("com.x8bit.bitwarden", uiNode(0)) }
+        val o = run("phone_click", """{"text":"Open","include_post_state":"summary"}""", d)
+        assertFalse(o.text, o.isError)
+        assertTrue(JSONObject(o.text).getBoolean("ok"))
+        assertEquals("sensitive_app", JSONObject(o.text).getString("post_state_error"))
+        assertFalse(JSONObject(o.text).has("post_state"))
+        assertEquals(listOf("click:1"), d.actions)
+    }
+
+    @Test fun postStateUnknownForegroundKeepsActionSuccess() {
+        val d = FakeDriver(screen(uiNode(1, text = "Open", clickable = true)))
+        d.onAction = { d.screen = null }
+        val o = run("phone_click", """{"text":"Open","include_post_state":"summary"}""", d)
+        assertFalse(o.text, o.isError)
+        assertEquals("unknown_foreground", JSONObject(o.text).getString("post_state_error"))
+        assertEquals(listOf("click:1"), d.actions)
+    }
+
+    @Test fun postStateInvalidValueRefusedBeforeActing() {
+        val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
+        assertEquals("invalid_arguments", reason(run("phone_click", """{"text":"Save","include_post_state":"interactive"}""", d)))
+        assertEquals("invalid_arguments", reason(run("phone_click", """{"text":"Save","include_post_state":5}""", d)))
+        assertTrue(d.actions.isEmpty())
+    }
+
+    @Test fun postStateRefusalBeforeDispatchHasNoPostState() {
+        val d = FakeDriver(screen(uiNode(1, text = "Save", clickable = true)))
+        val o = run("phone_click", """{"text":"missing","include_post_state":"summary"}""", d)
+        assertTrue(o.isError)
+        assertEquals("element_not_found", reason(o))
+        assertFalse(JSONObject(o.text).has("post_state"))
+        assertFalse(JSONObject(o.text).has("post_state_error"))
+        assertTrue(d.actions.isEmpty())
+    }
+
+    @Test fun postStateSummaryOnWaitAndGlobalAction() {
+        val d = FakeDriver(screen(uiNode(1, text = "Home", clickable = true)))
+        val wait = run("phone_wait", """{"ms":100,"include_post_state":"summary"}""", d)
+        assertFalse(wait.text, wait.isError)
+        assertEquals(pkg, JSONObject(wait.text).getJSONObject("post_state").getString("package"))
+        val home = run("phone_global_action", """{"action":"home","include_post_state":"summary"}""", d)
+        assertFalse(home.text, home.isError)
+        assertEquals("summary", JSONObject(home.text).getJSONObject("post_state").getString("mode"))
+    }
 }

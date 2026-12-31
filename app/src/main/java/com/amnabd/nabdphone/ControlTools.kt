@@ -22,11 +22,18 @@ class ControlEnv(
     val entryStopEpoch: Long? = null,
     /** Per-session allowed packages for control; null disables allowlist check (JVM tests), empty blocks all apps. */
     val allowedPackages: Set<String>? = null,
-    val snapshotStore: InteractiveSnapshotStore? = null
+    val snapshotStore: InteractiveSnapshotStore? = null,
+    /**
+     * Full ReadPolicy check for a post-action summary, against the package in the foreground
+     * after the action. Null (tests, other callers) falls back to ReadPolicy with the guard on,
+     * not paused, and not locked; the Android backend wires the live values.
+     */
+    val postStateReadRefusal: ((String?) -> String?)? = null
 ) {
     internal fun withStopEpoch(epoch: Long?): ControlEnv = ControlEnv(
         driver, policy, extraSensitive, approve, strictness, allowHttp,
-        policyDetail, resolveHost, oneTaskAllow, stopEpochTracker, epoch, allowedPackages, snapshotStore
+        policyDetail, resolveHost, oneTaskAllow, stopEpochTracker, epoch, allowedPackages, snapshotStore,
+        postStateReadRefusal
     )
 }
 
@@ -98,7 +105,15 @@ object ControlTools {
         val guardedEnv = env.withStopEpoch(env.stopEpochTracker?.current())
         return try {
             checkPolicy(guardedEnv)?.let { return refuse(it.reason, it.detail) }
-            when (tool) {
+            // include_post_state: absent or "none" keeps today's response byte for byte.
+            val postState = when (val v = if (a.has("include_post_state") && !a.isNull("include_post_state")) a.opt("include_post_state") else null) {
+                null, "none" -> null
+                "summary" -> "summary"
+                else -> return refuse("invalid_arguments")
+            }
+            // Baseline for window_changed; only paid for when a summary was requested.
+            val before = if (postState != null) runCatching { guardedEnv.driver.snapshot() }.getOrNull() else null
+            val outcome = when (tool) {
                 "phone_click" -> click(a, guardedEnv)
                 "phone_type" -> type(a, guardedEnv)
                 "phone_scroll" -> scroll(a, guardedEnv)
@@ -108,11 +123,53 @@ object ControlTools {
                 "phone_wait" -> wait(a, guardedEnv)
                 else -> refuse("unknown_tool")
             }
+            // A refusal dispatched nothing the caller may assume succeeded, so it stays as-is.
+            if (postState == null || outcome.isError) outcome else withPostStateSummary(outcome, before, guardedEnv)
         } catch (e: IllegalStateException) {
             refuse("tree_too_large")
         } catch (e: Exception) {
             refuse("action_failed")
         }
+    }
+
+    /**
+     * Attaches a post-action summary to a successful outcome. The action already happened, so a
+     * failed or refused read never turns the response into an error (the caller would retry an
+     * action that already ran); it is reported as post_state_error instead. The summary passes
+     * the full ReadPolicy against the package in the foreground after the action.
+     */
+    private fun withPostStateSummary(outcome: ToolOutcome, before: ScreenSnapshot?, env: ControlEnv): ToolOutcome {
+        val obj = try { JSONObject(outcome.text) } catch (e: Exception) { return outcome }
+        val after = try {
+            env.driver.snapshot()
+        } catch (e: IllegalStateException) {
+            obj.put("post_state_error", "tree_too_large")
+            return ToolOutcome(false, obj.toString(), outcome.logResult)
+        } catch (e: Exception) {
+            obj.put("post_state_error", "read_failed")
+            return ToolOutcome(false, obj.toString(), outcome.logResult)
+        }
+        if (after == null) {
+            obj.put("post_state_error", "unknown_foreground")
+            return ToolOutcome(false, obj.toString(), outcome.logResult)
+        }
+        val refusal = env.postStateReadRefusal?.invoke(after.packageName)
+            ?: ReadPolicy.refusal(false, true, after.packageName, env.extraSensitive, env.oneTaskAllow)
+        if (refusal != null) {
+            obj.put("post_state_error", refusal)
+            return ToolOutcome(false, obj.toString(), outcome.logResult)
+        }
+        obj.put(
+            "post_state", JSONObject()
+                .put("mode", "summary")
+                .put("package", after.packageName)
+                .put("rtl", after.rtl)
+                .put("width_px", after.widthPx)
+                .put("height_px", after.heightPx)
+                .put("element_count", after.nodes.size)
+                .put("window_changed", before == null || !before.sameWindowState(after))
+        )
+        return ToolOutcome(false, obj.toString(), outcome.logResult)
     }
 
     /**

@@ -303,7 +303,14 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
         oneTaskAllow = OneTaskAllow.get(appCtx),
         stopEpochTracker = service.stopEpochTracker,
         allowedPackages = Prefs.controlAllowlistOrNull(appCtx),
-        snapshotStore = InteractiveSnapshotStore.global
+        snapshotStore = InteractiveSnapshotStore.global,
+        postStateReadRefusal = { pkg ->
+            ReadPolicy.refusal(
+                isPaused(), Prefs.guardOn(appCtx), pkg, Prefs.extraSensitive(appCtx),
+                OneTaskAllow.get(appCtx),
+                screenLocked = (appCtx.getSystemService(Context.KEYGUARD_SERVICE) as? android.app.KeyguardManager)?.isKeyguardLocked == true
+            )
+        }
     )
 
     private fun controlTool(name: String, arguments: JSONObject?, call: CallContext): ToolOutcome {

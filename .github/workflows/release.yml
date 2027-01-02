@@ -59,6 +59,9 @@ jobs:
           CGO_ENABLED: 0
         working-directory: funnel-daemon
         run: go test ./...
+      - name: Go race tests (funnel-daemon)
+        working-directory: funnel-daemon
+        run: go test -race -count=10 ./...
       - name: Decode release keystore outside workspace
         env:
           RELEASE_KEYSTORE_B64: ${{ secrets.RELEASE_KEYSTORE_B64 }}

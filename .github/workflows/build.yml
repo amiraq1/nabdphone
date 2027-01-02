@@ -47,6 +47,9 @@ jobs:
           CGO_ENABLED: 0
         working-directory: funnel-daemon
         run: go test ./...
+      - name: Go race tests (funnel-daemon)
+        working-directory: funnel-daemon
+        run: go test -race -count=10 ./...
       - name: Unit tests, lint, debug and release APKs
         run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug :app:assembleDebug :app:assembleRelease
       - name: Verify debug and release APKs ship the tsfunnel library and report sizes

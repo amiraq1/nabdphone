@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"net"
 	"net/http"
 	"strings"
@@ -80,10 +81,10 @@ func run(ctx context.Context, cfg config, em *emitter, store *oauthStore) string
 	}
 	defer ln.Close()
 
-	bridge := newChannelClient(cfg.AppChannel, cfg.ChannelSecret, store.SyncRevokedEpoch)
-	if appSt, err := bridge.GetState(ctx); err == nil {
-		store.SyncRevokedEpoch(appSt.RevokedEpoch)
-	}
+	bridge := newChannelClient(cfg.AppChannel, cfg.ChannelSecret, func(epoch int64) {
+		_ = store.SyncRevokedEpoch(epoch)
+	})
+	startStartupEpochSync(ctx, bridge, store, 250*time.Millisecond)
 
 	dSrv := newDaemonServer(fqdn, store, bridge, time.Now)
 	httpSrv := &http.Server{
@@ -112,6 +113,54 @@ func run(ctx context.Context, cfg config, em *emitter, store *oauthStore) string
 		em.failure(codeNetwork, safeDetail(err, cfg.AuthKey, cfg.ChannelSecret))
 		return codeNetwork
 	}
+}
+
+// startStartupEpochSync keeps pre-loaded OAuth state fail-closed until
+// revoked_epoch is synced and persisted from the Android app. If the initial
+// GetState or persistence fails, an independent retry goroutine retries with
+// bounded backoff until sync succeeds or ctx is cancelled, keeping OAuth locked
+// on every failure.
+func startStartupEpochSync(ctx context.Context, bridge appBridge, store *oauthStore, baseDelay time.Duration) {
+	store.SetEpochSyncRequired(true)
+	if syncStartupEpochOnce(ctx, bridge, store) {
+		return
+	}
+	if baseDelay <= 0 {
+		baseDelay = 250 * time.Millisecond
+	}
+	go func() {
+		delay := baseDelay
+		const maxDelay = 5 * time.Second
+		for {
+			timer := time.NewTimer(delay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if syncStartupEpochOnce(ctx, bridge, store) {
+				return
+			}
+			delay *= 2
+			if delay > maxDelay {
+				delay = maxDelay
+			}
+		}
+	}()
+}
+
+func syncStartupEpochOnce(ctx context.Context, bridge appBridge, store *oauthStore) bool {
+	appSt, err := bridge.GetState(ctx)
+	if err != nil {
+		log.Printf("daemon_startup_epoch_sync_failed err=%v", err)
+		return false
+	}
+	if err := store.SyncRevokedEpoch(appSt.RevokedEpoch); err != nil {
+		log.Printf("daemon_startup_epoch_persist_failed epoch=%d err=%v", appSt.RevokedEpoch, err)
+		return false
+	}
+	return true
 }
 
 // listenWithRetry keeps the tsnet node up while Funnel/HTTPS is not enabled in the

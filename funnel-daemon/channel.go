@@ -179,8 +179,8 @@ func (c *channelClient) checkEpoch(epoch int64) {
 func (c *channelClient) GetState(ctx context.Context) (appState, error) {
 	var st appState
 	err := c.doJSON(ctx, http.MethodGet, "/channel/state", nil, &st)
-	if err == nil {
-		c.checkEpoch(st.RevokedEpoch)
+	if err == nil && st.RevokedEpoch >= 0 && c.onRevoke != nil {
+		c.onRevoke(st.RevokedEpoch)
 	}
 	return st, err
 }

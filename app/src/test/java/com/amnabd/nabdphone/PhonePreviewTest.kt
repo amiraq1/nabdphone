@@ -1,5 +1,6 @@
 package com.amnabd.nabdphone
 
+import com.amnabd.nabdphone.commands.CommandExecutor
 import com.amnabd.nabdphone.commands.CommandMapParser
 import com.amnabd.nabdphone.commands.CommandPreview
 import com.amnabd.nabdphone.commands.ParseResult
@@ -47,6 +48,12 @@ class PhonePreviewTest {
     private fun map(): com.amnabd.nabdphone.commands.CommandMap =
         (CommandMapParser.parse(mapText) as ParseResult.Ok).map
 
+    private fun mapWithLaunch(): com.amnabd.nabdphone.commands.CommandMap {
+        val launch = "\"id\":\"launch_notes\",\"description_ar\":\"افتح الملاحظات\",\"type\":\"NAV\",\"steps\":[{\"action\":\"launch\"}]"
+        val json = mapText.replace("\"operations\": [", "\"operations\": [{$launch},")
+        return (CommandMapParser.parse(json) as ParseResult.Ok).map
+    }
+
     private val driver = object : PreviewDriver {
         val actions = mutableListOf<String>()
         override fun snapshot() = snapshot(
@@ -65,7 +72,7 @@ class PhonePreviewTest {
     }
 
     private fun preview(map: com.amnabd.nabdphone.commands.CommandMap, id: String, params: Map<String, String>, paused: Boolean = false, guardOn: Boolean = true) =
-        CommandPreview(driver, emptyList(), guardOn, paused, null).preview(map, id, params)
+        CommandPreview(driver, emptyList(), guardOn, paused, oneTaskAllow = null, allowedPackages = null).preview(map, id, params)
 
     // ---- pure preview behaviour ----
 
@@ -78,6 +85,66 @@ class PhonePreviewTest {
         assertFalse(o.getBoolean("executed"))
         assertTrue(driver.actions.isEmpty())
         assertEquals("preview:cmd:save_note:steps=2:preview", r.logResult())
+    }
+
+    @Test fun launchPreviewUsesTheRuntimeAllowlistAndFreeControlMode() {
+        val launchMap = mapWithLaunch()
+        val blocked = CommandPreview(driver, emptyList(), true, false, oneTaskAllow = null, allowedPackages = emptySet())
+            .preview(launchMap, "launch_notes", emptyMap())
+        assertTrue(blocked.ok)
+        assertEquals("blocked_guard", blocked.steps.single().state)
+
+        val freeControl = CommandPreview(driver, emptyList(), true, false, oneTaskAllow = null, allowedPackages = null)
+            .preview(launchMap, "launch_notes", emptyMap())
+        assertTrue(freeControl.ok)
+        assertEquals("ready", freeControl.steps.single().state)
+        assertTrue(driver.actions.isEmpty())
+    }
+
+
+    @Test fun sensitiveLaunchPreviewMatchesExecutorWithAndWithoutOneTaskControl() {
+        val launchMap = mapWithLaunch()
+        val sensitivePkg = launchMap.packageName
+        val allowed = setOf(sensitivePkg)
+        val noGrant = OneTaskAllowManager(clock = { 1_000_000L })
+        val blockedPreview = CommandPreview(
+            driver, listOf(sensitivePkg), true, false, oneTaskAllow = noGrant, allowedPackages = allowed
+        ).preview(launchMap, "launch_notes", emptyMap())
+        val blockedDriver = FakeDriver(snapshot(sensitivePkg, uiNode(0), uiNode(1, text = "Notes")), versionCode = 7)
+        val blockedExecution = CommandExecutor(
+            driver = blockedDriver,
+            policy = { null },
+            extraSensitive = listOf(sensitivePkg),
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { blockedDriver.now },
+            oneTaskAllow = noGrant,
+            allowedPackages = allowed
+        ).run(launchMap, "launch_notes", emptyMap())
+        assertEquals("sensitive_app_blocked", blockedPreview.status)
+        assertEquals(blockedExecution.status, blockedPreview.status)
+        assertFalse(blockedExecution.ok)
+        assertTrue(blockedPreview.steps.all { it.state == "blocked_guard" })
+
+        val validGrant = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(validGrant.grant(sensitivePkg, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+        val readyPreview = CommandPreview(
+            driver, listOf(sensitivePkg), true, false, oneTaskAllow = validGrant, allowedPackages = allowed
+        ).preview(launchMap, "launch_notes", emptyMap())
+        val readyDriver = FakeDriver(snapshot(sensitivePkg, uiNode(0), uiNode(1, text = "Notes")), versionCode = 7)
+        val readyExecution = CommandExecutor(
+            driver = readyDriver,
+            policy = { null },
+            extraSensitive = listOf(sensitivePkg),
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { readyDriver.now },
+            oneTaskAllow = validGrant,
+            allowedPackages = allowed
+        ).run(launchMap, "launch_notes", emptyMap())
+        assertTrue(readyPreview.ok)
+        assertTrue(readyExecution.ok)
+        assertEquals("ready", readyPreview.steps.single().state)
     }
 
     @Test fun typeWithMultilineValueNeedsApprovalAndNeverRuns() {
@@ -193,7 +260,7 @@ class PhonePreviewTest {
             override fun snapshot() = screen
             override fun installedVersionCode(packageName: String) = 7L
         }
-        val r = CommandPreview(withRelative, emptyList(), true, false, null)
+        val r = CommandPreview(withRelative, emptyList(), true, false, null, null)
             .preview(mapWithRelativeSave(), "save_note", emptyMap())
         val tap = r.steps.first { it.index == 0 }
         assertEquals("needs_risk_approval", tap.state)
@@ -213,7 +280,7 @@ class PhonePreviewTest {
             override fun snapshot() = screen
             override fun installedVersionCode(packageName: String) = 7L
         }
-        val r = CommandPreview(withRelative, emptyList(), true, false, null)
+        val r = CommandPreview(withRelative, emptyList(), true, false, null, null)
             .preview(mapWithRelativeSave(), "save_note", emptyMap())
         val tap = r.steps.first { it.index == 0 }
         assertEquals("ready", tap.state)
@@ -234,7 +301,7 @@ class PhonePreviewTest {
             override fun snapshot() = screen
             override fun installedVersionCode(packageName: String) = 7L
         }
-        val r = CommandPreview(withRelative, emptyList(), true, false, null)
+        val r = CommandPreview(withRelative, emptyList(), true, false, null, null)
             .preview(mapWithRelativeSave(), "save_note", emptyMap())
         val tap = r.steps.first { it.index == 0 }
         assertEquals("needs_risk_approval", tap.state)
@@ -279,7 +346,7 @@ class PhonePreviewTest {
             override fun snapshot() = sensitive
             override fun installedVersionCode(packageName: String) = 7L
         }
-        val r = CommandPreview(guarded, emptyList(), true, false, null)
+        val r = CommandPreview(guarded, emptyList(), true, false, null, null)
             .preview(map(), "save_note", emptyMap())
         assertFalse(r.ok)
         assertEquals("sensitive_app", r.status)
@@ -335,7 +402,7 @@ class PhonePreviewTest {
         // A foreground app that is not the map's: the wait is still ready, the tap cannot be
         // evaluated against a screen that does not exist yet.
         val other = driverWith(snapshot("com.other.app", uiNode(0)))
-        val r = CommandPreview(other, emptyList(), true, false, null)
+        val r = CommandPreview(other, emptyList(), true, false, null, null)
             .preview(map(), "save_note", emptyMap())
         assertTrue(r.ok)
         assertEquals("preview", r.status)

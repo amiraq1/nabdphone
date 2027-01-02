@@ -88,21 +88,22 @@ object ControlPolicy {
 
     private val packagePattern = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
 
-    /** Whether [pkg] may be opened by phone_open_app or a command's launch step. Never this app, never a sensitive one unless allowed. */
+    /** Whether [pkg] may be opened by phone_open_app or a command's launch step. One-task grants lift sensitivity only; the allowlist still applies. */
     fun launchRefusal(
         pkg: String?,
         extras: List<String>,
-        allow: OneTaskAllowManager? = null,
-        allowedPackages: Set<String>? = null
-    ): String? = when {
-        pkg.isNullOrBlank() || pkg.length > 255 || !packagePattern.matches(pkg) -> "invalid_package"
-        ReadPolicy.isSelf(pkg) -> "self_app"
-        SensitiveApps.isSensitive(pkg, extras) -> when {
-            allow == null -> "sensitive_app"
-            allow.permitsControl(pkg) -> null
-            else -> "sensitive_app_blocked"
+        allow: OneTaskAllowManager?,
+        allowedPackages: Set<String>?
+    ): String? {
+        if (pkg.isNullOrBlank() || pkg.length > 255 || !packagePattern.matches(pkg)) return "invalid_package"
+        if (ReadPolicy.isSelf(pkg)) return "self_app"
+        if (SensitiveApps.isSensitive(pkg, extras)) {
+            when {
+                allow == null -> return "sensitive_app"
+                !allow.permitsControl(pkg) -> return "sensitive_app_blocked"
+            }
         }
-        allowedPackages != null && pkg !in allowedPackages -> "app_not_allowlisted"
-        else -> null
+        if (allowedPackages != null && pkg !in allowedPackages) return "app_not_allowlisted"
+        return null
     }
 }

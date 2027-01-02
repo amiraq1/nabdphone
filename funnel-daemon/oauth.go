@@ -7,12 +7,16 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 )
@@ -30,6 +34,8 @@ const (
 	maxClientNameLen   = 64
 	maxRedirectURICount = 4
 )
+
+var errDirSync = errors.New("sync oauth state dir")
 
 var supportedAuthMethods = []string{"none", "client_secret_post", "client_secret_basic"}
 
@@ -91,14 +97,19 @@ type persistedOAuthState struct {
 }
 
 type oauthStore struct {
-	mu           sync.Mutex
-	stateFile    string
-	revokedEpoch int64
-	clients      map[string]clientRecord
-	tokens       map[string]tokenRecord
-	codes        map[string]codeRecord
-	consumed     map[string]consumedCode
-	clock        func() time.Time
+	mu                sync.Mutex
+	stateFile         string
+	revokedEpoch      int64
+	requireEpochSync  bool
+	epochSynced       bool
+	epochPersistDirty bool
+	tombstoneLocked   bool
+	clients           map[string]clientRecord
+	tokens            map[string]tokenRecord
+	codes             map[string]codeRecord
+	consumed          map[string]consumedCode
+	clock             func() time.Time
+	saveStageHook     func(stage string) error
 }
 
 func newOAuthStore(stateFile string, clock func() time.Time) *oauthStore {
@@ -114,12 +125,36 @@ func newOAuthStore(stateFile string, clock func() time.Time) *oauthStore {
 		clock:     clock,
 	}
 	s.loadLocked()
+	if s.tombstoneLocked {
+		s.clients = make(map[string]clientRecord)
+		s.tokens = make(map[string]tokenRecord)
+		s.consumed = make(map[string]consumedCode)
+		if err := s.saveLocked(); err != nil {
+			log.Printf("oauth_tombstone_recovery_failed err=%v", err)
+		}
+	}
 	return s
+}
+
+func (s *oauthStore) revocationTombstonePath() string {
+	if s.stateFile == "" {
+		return ""
+	}
+	return s.stateFile + ".revoked-lock"
 }
 
 func (s *oauthStore) loadLocked() {
 	if s.stateFile == "" {
 		return
+	}
+	if tomb := s.revocationTombstonePath(); tomb != "" {
+		if _, err := os.Stat(tomb); err == nil {
+			s.tombstoneLocked = true
+			log.Printf("oauth_tombstone_lock_active file=%s", tomb)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			s.tombstoneLocked = true
+			log.Printf("oauth_tombstone_stat_failed file=%s err=%v", tomb, err)
+		}
 	}
 	b, err := os.ReadFile(s.stateFile)
 	if err != nil {
@@ -141,9 +176,51 @@ func (s *oauthStore) loadLocked() {
 	}
 }
 
-func (s *oauthStore) saveLocked() {
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer d.Close()
+	if err := d.Sync(); err != nil && !errors.Is(err, syscall.EINVAL) && !errors.Is(err, syscall.ENOTSUP) {
+		return err
+	}
+	return nil
+}
+
+func (s *oauthStore) checkSaveStage(stage string) error {
+	if s.saveStageHook != nil {
+		return s.saveStageHook(stage)
+	}
+	return nil
+}
+
+func (s *oauthStore) writeRevocationTombstoneLocked() error {
+	tomb := s.revocationTombstonePath()
+	if tomb == "" {
+		return nil
+	}
+	f, err := os.OpenFile(tomb, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString("revoked\n"); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(tomb))
+}
+
+func (s *oauthStore) saveLocked() error {
 	if s.stateFile == "" {
-		return
+		return nil
 	}
 	st := persistedOAuthState{
 		Version:      1,
@@ -152,32 +229,87 @@ func (s *oauthStore) saveLocked() {
 		Tokens:       s.tokens,
 		Consumed:     s.consumed,
 	}
+	if err := s.checkSaveStage("marshal"); err != nil {
+		return fmt.Errorf("marshal oauth state: %w", err)
+	}
 	b, err := json.Marshal(st)
 	if err != nil {
-		return
+		return fmt.Errorf("marshal oauth state: %w", err)
 	}
 	dir := filepath.Dir(s.stateFile)
-	_ = os.MkdirAll(dir, 0o700)
+	if err := s.checkSaveStage("mkdir"); err != nil {
+		return fmt.Errorf("create oauth state dir: %w", err)
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create oauth state dir: %w", err)
+	}
+	if err := s.checkSaveStage("create_temp"); err != nil {
+		return fmt.Errorf("create temp oauth state: %w", err)
+	}
 	tmp, err := os.CreateTemp(dir, ".oauth-state-*.tmp")
 	if err != nil {
-		return
+		return fmt.Errorf("create temp oauth state: %w", err)
 	}
 	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+
+	if err := s.checkSaveStage("write"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("write temp oauth state: %w", err)
+	}
 	if _, err := tmp.Write(b); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
+		return fmt.Errorf("write temp oauth state: %w", err)
+	}
+	if err := s.checkSaveStage("chmod"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("chmod temp oauth state: %w", err)
 	}
 	if err := tmp.Chmod(0o600); err != nil {
 		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
+		return fmt.Errorf("chmod temp oauth state: %w", err)
+	}
+	if err := s.checkSaveStage("sync"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp oauth state: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("sync temp oauth state: %w", err)
+	}
+	if err := s.checkSaveStage("close"); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("close temp oauth state: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
+		return fmt.Errorf("close temp oauth state: %w", err)
 	}
-	_ = os.Rename(tmpName, s.stateFile)
+	if err := s.checkSaveStage("rename"); err != nil {
+		return fmt.Errorf("rename oauth state: %w", err)
+	}
+	if err := os.Rename(tmpName, s.stateFile); err != nil {
+		return fmt.Errorf("rename oauth state: %w", err)
+	}
+	cleanup = false
+	if err := s.checkSaveStage("dir_sync"); err != nil {
+		return fmt.Errorf("%w: %v", errDirSync, err)
+	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("%w: %v", errDirSync, err)
+	}
+	if tomb := s.revocationTombstonePath(); tomb != "" {
+		if err := os.Remove(tomb); err != nil && !errors.Is(err, os.ErrNotExist) {
+			log.Printf("oauth_tombstone_remove_failed file=%s err=%v", tomb, err)
+		}
+	}
+	s.tombstoneLocked = false
+	s.epochPersistDirty = false
+	return nil
 }
 
 func sha256Hex(raw string) string {
@@ -311,23 +443,50 @@ func (s *oauthStore) pruneExpiredLocked(nowMs int64) {
 	}
 }
 
-func (s *oauthStore) SyncRevokedEpoch(epoch int64) {
-	if epoch <= 0 {
-		return
-	}
+// SetEpochSyncRequired marks whether the store must complete an initial
+// revoked_epoch sync with the app before pre-loaded state is accepted.
+func (s *oauthStore) SetEpochSyncRequired(required bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if epoch > s.revokedEpoch {
-		s.revokedEpoch = epoch
+	s.requireEpochSync = required
+	if !required {
+		s.epochSynced = true
+	}
+}
+
+func (s *oauthStore) isEpochLockedLocked() bool {
+	return s.tombstoneLocked || (s.requireEpochSync && !s.epochSynced)
+}
+
+func (s *oauthStore) SyncRevokedEpoch(epoch int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if epoch < 0 {
+		return nil
+	}
+	if epoch > s.revokedEpoch || s.epochPersistDirty || s.tombstoneLocked {
+		if epoch > s.revokedEpoch {
+			s.revokedEpoch = epoch
+		}
 		s.clients = make(map[string]clientRecord)
 		s.tokens = make(map[string]tokenRecord)
 		s.codes = make(map[string]codeRecord)
 		s.consumed = make(map[string]consumedCode)
-		s.saveLocked()
+		if err := s.saveLocked(); err != nil {
+			s.epochPersistDirty = true
+			if tombErr := s.writeRevocationTombstoneLocked(); tombErr != nil {
+				log.Printf("oauth_tombstone_write_failed op=sync_epoch err=%v", tombErr)
+			}
+			log.Printf("oauth_sync_epoch_persist_failed epoch=%d err=%v", epoch, err)
+			return err
+		}
+		s.epochPersistDirty = false
 	}
+	s.epochSynced = true
+	return nil
 }
 
-func (s *oauthStore) RevokeAll() {
+func (s *oauthStore) RevokeAll() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.revokedEpoch++
@@ -335,7 +494,14 @@ func (s *oauthStore) RevokeAll() {
 	s.tokens = make(map[string]tokenRecord)
 	s.codes = make(map[string]codeRecord)
 	s.consumed = make(map[string]consumedCode)
-	s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if tombErr := s.writeRevocationTombstoneLocked(); tombErr != nil {
+			log.Printf("oauth_tombstone_write_failed op=revoke_all err=%v", tombErr)
+		}
+		log.Printf("oauth_revoke_all_persist_failed epoch=%d err=%v", s.revokedEpoch, err)
+		return err
+	}
+	return nil
 }
 
 type registerResult struct {
@@ -408,7 +574,15 @@ func (s *oauthStore) RegisterClient(name string, redirectURIs []string, scopeStr
 		TokenEndpointAuthMethod: method,
 	}
 	s.clients[clientID] = rec
-	s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if errors.Is(err, errDirSync) {
+			log.Printf("oauth_register_dir_sync_warning client_id=%s err=%v", clientID, err)
+		} else {
+			delete(s.clients, clientID)
+			log.Printf("oauth_register_persist_failed client_id=%s err=%v", clientID, err)
+			return registerResult{ErrCode: "server_error", ErrDesc: "failed to persist client registration"}
+		}
+	}
 	return registerResult{
 		Client:                  rec,
 		ClientSecret:            secret,
@@ -419,6 +593,9 @@ func (s *oauthStore) RegisterClient(name string, redirectURIs []string, scopeStr
 func (s *oauthStore) GetClient(clientID string) (clientRecord, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.isEpochLockedLocked() {
+		return clientRecord{}, false
+	}
 	s.pruneExpiredLocked(s.clock().UnixMilli())
 	c, ok := s.clients[clientID]
 	return c, ok
@@ -559,6 +736,10 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI strin
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.isEpochLockedLocked() {
+		return tokenResult{ErrCode: "temporarily_unavailable", ErrDesc: "oauth state not synced"}
+	}
+
 	nowMs := s.clock().UnixMilli()
 	s.pruneExpiredLocked(nowMs)
 
@@ -578,7 +759,12 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI strin
 	if replayed {
 		if prev.ClientID == "" || prev.ClientID == clientID {
 			s.revokeFamilyLocked(prev.FamilyID)
-			s.saveLocked()
+			if err := s.saveLocked(); err != nil {
+				if tombErr := s.writeRevocationTombstoneLocked(); tombErr != nil {
+					log.Printf("oauth_tombstone_write_failed op=code_replay err=%v", tombErr)
+				}
+				log.Printf("oauth_replay_revoke_persist_failed client_id=%s err=%v", clientID, err)
+			}
 		}
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "authorization code already used"}
 	}
@@ -603,12 +789,26 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI strin
 		FamilyID:    familyID,
 		ExpiresAtMs: nowMs + authCodeTTL.Milliseconds(),
 	}
-	if c, exists := s.clients[clientID]; exists && !c.Activated {
+	prevClient, hadClient := s.clients[clientID]
+	if hadClient && !prevClient.Activated {
+		c := prevClient
 		c.Activated = true
 		s.clients[clientID] = c
 	}
 	access, refresh := s.issueTokenPairLocked(clientID, rec.Scope, familyID, nowMs)
-	s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if errors.Is(err, errDirSync) {
+			log.Printf("oauth_exchange_dir_sync_warning client_id=%s err=%v", clientID, err)
+		} else {
+			delete(s.tokens, sha256Hex(access))
+			delete(s.tokens, sha256Hex(refresh))
+			if hadClient && !prevClient.Activated {
+				s.clients[clientID] = prevClient
+			}
+			log.Printf("oauth_exchange_persist_failed client_id=%s err=%v", clientID, err)
+			return tokenResult{ErrCode: "server_error", ErrDesc: "failed to persist issued tokens"}
+		}
+	}
 	return tokenResult{
 		AccessToken:  access,
 		RefreshToken: refresh,
@@ -621,6 +821,10 @@ func (s *oauthStore) ExchangeAuthorizationCode(code, clientID, redirectURI strin
 func (s *oauthStore) RotateRefreshToken(refreshToken, clientID, clientSecret, authMethod string) tokenResult {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.isEpochLockedLocked() {
+		return tokenResult{ErrCode: "temporarily_unavailable", ErrDesc: "oauth state not synced"}
+	}
 
 	nowMs := s.clock().UnixMilli()
 	s.pruneExpiredLocked(nowMs)
@@ -638,18 +842,34 @@ func (s *oauthStore) RotateRefreshToken(refreshToken, clientID, clientSecret, au
 	}
 	if rec.Revoked || rec.ReplacedByHash != "" {
 		s.revokeFamilyLocked(rec.FamilyID)
-		s.saveLocked()
+		if err := s.saveLocked(); err != nil {
+			if tombErr := s.writeRevocationTombstoneLocked(); tombErr != nil {
+				log.Printf("oauth_tombstone_write_failed op=refresh_replay err=%v", tombErr)
+			}
+			log.Printf("oauth_refresh_replay_revoke_persist_failed client_id=%s err=%v", clientID, err)
+		}
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "refresh token revoked or replayed"}
 	}
 	if rec.ClientID != clientID || nowMs >= rec.ExpiresAtMs {
 		return tokenResult{ErrCode: "invalid_grant", ErrDesc: "refresh token expired or client mismatch"}
 	}
 
+	prevRec := rec
 	access, nextRefresh := s.issueTokenPairLocked(clientID, rec.Scope, rec.FamilyID, nowMs)
 	rec.Revoked = true
 	rec.ReplacedByHash = sha256Hex(nextRefresh)
 	s.tokens[hash] = rec
-	s.saveLocked()
+	if err := s.saveLocked(); err != nil {
+		if errors.Is(err, errDirSync) {
+			log.Printf("oauth_rotate_dir_sync_warning client_id=%s err=%v", clientID, err)
+		} else {
+			delete(s.tokens, sha256Hex(access))
+			delete(s.tokens, sha256Hex(nextRefresh))
+			s.tokens[hash] = prevRec
+			log.Printf("oauth_rotate_persist_failed client_id=%s err=%v", clientID, err)
+			return tokenResult{ErrCode: "server_error", ErrDesc: "failed to persist rotated tokens"}
+		}
+	}
 	return tokenResult{
 		AccessToken:  access,
 		RefreshToken: nextRefresh,
@@ -662,6 +882,10 @@ func (s *oauthStore) RotateRefreshToken(refreshToken, clientID, clientSecret, au
 func (s *oauthStore) ValidateAccessToken(token string) (clientID string, scope string, ok bool, reason string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+
+	if s.isEpochLockedLocked() {
+		return "", "", false, "epoch_not_synced"
+	}
 
 	nowMs := s.clock().UnixMilli()
 	hash := sha256Hex(token)
@@ -681,24 +905,30 @@ func (s *oauthStore) ValidateAccessToken(token string) (clientID string, scope s
 	return rec.ClientID, rec.Scope, true, ""
 }
 
-func (s *oauthStore) RevokeToken(token, clientID, clientSecret, authMethod string) bool {
+func (s *oauthStore) RevokeToken(token, clientID, clientSecret, authMethod string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	if token == "" {
-		return false
+		return false, nil
 	}
 	hash := sha256Hex(token)
 	rec, exists := s.tokens[hash]
 	if !exists {
-		return false
+		return false, nil
 	}
 	if clientID != "" {
 		if !s.verifyClientAuthLocked(clientID, clientSecret, authMethod) || rec.ClientID != clientID {
-			return false
+			return false, nil
 		}
 	}
 	s.revokeFamilyLocked(rec.FamilyID)
-	s.saveLocked()
-	return true
+	if err := s.saveLocked(); err != nil {
+		if tombErr := s.writeRevocationTombstoneLocked(); tombErr != nil {
+			log.Printf("oauth_tombstone_write_failed op=revoke_token err=%v", tombErr)
+		}
+		log.Printf("oauth_revoke_token_persist_failed client_id=%s err=%v", rec.ClientID, err)
+		return true, err
+	}
+	return true, nil
 }

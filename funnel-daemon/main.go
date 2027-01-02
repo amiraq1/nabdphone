@@ -13,6 +13,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"log"
 	"os"
 	"os/signal"
 	"syscall"
@@ -43,7 +44,10 @@ func main() {
 		for scanner.Scan() {
 			var cmd stdinCmd
 			if json.Unmarshal(scanner.Bytes(), &cmd) == nil && cmd.Cmd == "revoke_all" {
-				store.RevokeAll()
+				if err := store.RevokeAll(); err != nil {
+					log.Printf("daemon_revoke_all_failed err=%v", err)
+					em.failure(codeInternal, "failed to persist oauth revocation")
+				}
 			}
 		}
 		cancel()

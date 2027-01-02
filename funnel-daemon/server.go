@@ -349,7 +349,11 @@ func (s *daemonServer) handleRegister(w http.ResponseWriter, r *http.Request) {
 	res := s.store.RegisterClient(req.ClientName, req.RedirectURIs, req.Scope, req.TokenEndpointAuthMethod)
 	if res.ErrCode != "" {
 		s.bridge.LogOperation(r.Context(), "oauth_register", cleanClientName(req.ClientName), "error:"+res.ErrCode)
-		writeJSON(w, http.StatusBadRequest, map[string]string{
+		status := http.StatusBadRequest
+		if res.ErrCode == "server_error" {
+			status = http.StatusInternalServerError
+		}
+		writeJSON(w, status, map[string]string{
 			"error":             res.ErrCode,
 			"error_description": res.ErrDesc,
 		})
@@ -585,7 +589,9 @@ func (s *daemonServer) handleToken(w http.ResponseWriter, r *http.Request) {
 			// Complete the pairing session in the app (burn code, close window).
 			comp, err := s.bridge.CompletePairing(r.Context(), res.ClientID, sessionID)
 			if err == nil && !comp.OK && comp.Reason == "stale_session" {
-				s.store.RevokeToken(res.AccessToken, res.ClientID, clientSecret, authMethod)
+				if _, revErr := s.store.RevokeToken(res.AccessToken, res.ClientID, clientSecret, authMethod); revErr != nil {
+					log.Printf("oauth_stale_session_revoke_failed client_id=%s err=%v", res.ClientID, revErr)
+				}
 				s.bridge.LogOperation(r.Context(), "oauth_token", res.ClientID, "error:invalid_grant")
 				writeJSON(w, http.StatusBadRequest, map[string]string{
 					"error":             "invalid_grant",
@@ -636,9 +642,16 @@ func (s *daemonServer) handleRevoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	clientID, clientSecret, authMethod := extractClientAuth(r)
-	s.store.RevokeToken(r.PostForm.Get("token"), clientID, clientSecret, authMethod)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Pragma", "no-cache")
+	if _, err := s.store.RevokeToken(r.PostForm.Get("token"), clientID, clientSecret, authMethod); err != nil {
+		s.bridge.LogOperation(r.Context(), "oauth_revoke", clientID, "error:server_error")
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":             "server_error",
+			"error_description": "failed to persist token revocation",
+		})
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 }
 
@@ -808,9 +821,14 @@ func extractRPCID(raw []byte) any {
 
 func writeTokenError(w http.ResponseWriter, res tokenResult) {
 	status := http.StatusBadRequest
-	if res.ErrCode == "invalid_client" {
+	switch res.ErrCode {
+	case "invalid_client":
 		status = http.StatusUnauthorized
 		w.Header().Set("WWW-Authenticate", `Basic realm="nabdphone"`)
+	case "temporarily_unavailable":
+		status = http.StatusServiceUnavailable
+	case "server_error":
+		status = http.StatusInternalServerError
 	}
 	writeJSON(w, status, map[string]string{
 		"error":             res.ErrCode,

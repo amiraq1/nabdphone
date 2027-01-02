@@ -40,9 +40,7 @@ object ElementRisk {
     }
 
     /** A risk: the category plus the Arabic phrase that justified it (for the approval card). */
-    data class Risk(val category: Category, val reason: String) {
-        fun summaryAr(toolAction: String): String = "خطر عالٍ: ${category.ar()} — $reason — $toolAction"
-    }
+    data class Risk(val category: Category, val reason: String)
 
     data class Labels(
         val text: String? = null,

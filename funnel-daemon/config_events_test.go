@@ -35,19 +35,19 @@ func TestLoadConfigAcceptsAValidEnvironment(t *testing.T) {
 
 func TestLoadConfigRejectsBadValues(t *testing.T) {
 	cases := map[string]func(map[string]string){
-		"mode local":        func(m map[string]string) { m["NABD_TS_MODE"] = "local" },
-		"mode empty":        func(m map[string]string) { delete(m, "NABD_TS_MODE") },
+		"mode local":         func(m map[string]string) { m["NABD_TS_MODE"] = "local" },
+		"mode empty":         func(m map[string]string) { delete(m, "NABD_TS_MODE") },
 		"hostname uppercase": func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "Nabd" },
-		"hostname dot":      func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "a.b" },
-		"hostname hyphen":   func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "-a" },
-		"hostname empty":    func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "" },
-		"no state dir":      func(m map[string]string) { delete(m, "NABD_TS_STATE_DIR") },
-		"channel remote":    func(m map[string]string) { m["NABD_APP_CHANNEL"] = "10.0.0.5:8765" },
-		"channel hostname":  func(m map[string]string) { m["NABD_APP_CHANNEL"] = "localhost:8765" },
-		"channel port 0":    func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1:0" },
-		"channel port big":  func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1:70000" },
-		"channel no port":   func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1" },
-		"short secret":      func(m map[string]string) { m["NABD_CHANNEL_SECRET"] = "short" },
+		"hostname dot":       func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "a.b" },
+		"hostname hyphen":    func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "-a" },
+		"hostname empty":     func(m map[string]string) { m["NABD_TS_HOSTNAME"] = "" },
+		"no state dir":       func(m map[string]string) { delete(m, "NABD_TS_STATE_DIR") },
+		"channel remote":     func(m map[string]string) { m["NABD_APP_CHANNEL"] = "10.0.0.5:8765" },
+		"channel hostname":   func(m map[string]string) { m["NABD_APP_CHANNEL"] = "localhost:8765" },
+		"channel port 0":     func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1:0" },
+		"channel port big":   func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1:70000" },
+		"channel no port":    func(m map[string]string) { m["NABD_APP_CHANNEL"] = "127.0.0.1" },
+		"short secret":       func(m map[string]string) { m["NABD_CHANNEL_SECRET"] = "short" },
 	}
 	for name, mutate := range cases {
 		m := validEnv()

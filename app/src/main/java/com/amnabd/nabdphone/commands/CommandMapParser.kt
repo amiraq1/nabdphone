@@ -45,7 +45,7 @@ object CommandMapParser {
         val mapVersion = o.optString("map_version", "").trim()
         if (mapVersion.isEmpty() || mapVersion.length > 32) bad("map_version")
         val pkg = o.optString("package", "")
-        if (ControlPolicy.launchRefusal(pkg, emptyList()) != null) bad("package")
+        if (ControlPolicy.launchRefusal(pkg, emptyList(), allow = null, allowedPackages = null) != null) bad("package")
         val codesArr = o.optJSONArray("target_version_codes") ?: bad("target_version_codes is required")
         if (codesArr.length() == 0 || codesArr.length() > 100) bad("target_version_codes")
         val codes = (0 until codesArr.length()).map { i ->

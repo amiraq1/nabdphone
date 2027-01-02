@@ -59,6 +59,24 @@ class FreeControlModeTest {
         assertEquals("self_app", ControlPolicy.launchRefusal(ReadPolicy.SELF_PACKAGE, emptyList(), null, null))
     }
 
+    @Test fun oneTaskLiftsSensitivityButNeverBypassesTheLaunchAllowlist() {
+        val ordinaryAllow = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(ordinaryAllow.grant(app, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+        assertEquals("app_not_allowlisted", ControlPolicy.launchRefusal(app, emptyList(), ordinaryAllow, emptySet()))
+
+        val protectedApp = "com.example.vault"
+        val sensitiveAllow = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(sensitiveAllow.grant(protectedApp, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+        assertEquals(
+            "app_not_allowlisted",
+            ControlPolicy.launchRefusal(protectedApp, listOf(protectedApp), sensitiveAllow, emptySet())
+        )
+        assertNull(
+            ControlPolicy.launchRefusal(protectedApp, listOf(protectedApp), sensitiveAllow, setOf(protectedApp))
+        )
+        assertNull(ControlPolicy.launchRefusal(protectedApp, listOf(protectedApp), sensitiveAllow, null))
+    }
+
     @Test fun otherGatesStillWinInFreeMode() {
         assertEquals(
             "paused",

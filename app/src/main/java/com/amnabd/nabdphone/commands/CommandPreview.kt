@@ -105,7 +105,8 @@ class CommandPreview(
     private val extraSensitive: List<String>,
     private val guardOn: Boolean,
     private val paused: Boolean,
-    private val oneTaskAllow: OneTaskAllowManager? = null
+    private val oneTaskAllow: OneTaskAllowManager?,
+    private val allowedPackages: Set<String>?
 ) {
     fun preview(map: CommandMap, operationId: String, params: Map<String, String>): PreviewResult {
         val op = map.operation(operationId) ?: return PreviewResult(
@@ -161,7 +162,7 @@ class CommandPreview(
     // ---------------------------------------------------------------- per step
 
     private fun launchState(step: Step, map: CommandMap): String =
-        if (ControlPolicy.launchRefusal(step.packageName ?: map.packageName, extraSensitive, oneTaskAllow) == null) "ready"
+        if (ControlPolicy.launchRefusal(step.packageName ?: map.packageName, extraSensitive, oneTaskAllow, allowedPackages) == null) "ready"
         else "blocked_guard"
 
     private fun step(i: Int, s: Step, state: String, risk: ElementRisk.Risk? = null, bounds: List<Int>? = null, nodeId: String? = null, fallback: String? = null) =

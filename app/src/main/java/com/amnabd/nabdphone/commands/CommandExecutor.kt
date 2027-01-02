@@ -9,6 +9,7 @@ import com.amnabd.nabdphone.NodeMatcher
 import com.amnabd.nabdphone.ScreenSnapshot
 import com.amnabd.nabdphone.Selector
 import com.amnabd.nabdphone.ControlStopEpoch
+import com.amnabd.nabdphone.OneTaskAllowManager
 import com.amnabd.nabdphone.UiNode
 import com.amnabd.nabdphone.needsCommandApproval
 
@@ -45,7 +46,9 @@ class CommandExecutor(
     private val clock: () -> Long,
     private val pollIntervalMs: Long = 250,
     private val maxTotalMs: Long = 60_000,
-    private val stopEpochTracker: ControlStopEpoch? = null
+    private val stopEpochTracker: ControlStopEpoch? = null,
+    private val oneTaskAllow: OneTaskAllowManager?,
+    private val allowedPackages: Set<String>?
 ) {
     private fun checkPolicyAndStopEpoch(entryEpoch: Long?): String? = policy() ?: stopEpochTracker?.refusalIfChanged(entryEpoch)
 
@@ -111,7 +114,7 @@ class CommandExecutor(
         when (step.kind) {
             StepKind.LAUNCH -> {
                 val pkg = step.packageName ?: map.packageName
-                ControlPolicy.launchRefusal(pkg, extraSensitive)?.let { return it }
+                ControlPolicy.launchRefusal(pkg, extraSensitive, oneTaskAllow, allowedPackages)?.let { return it }
                 return runGuarded(entryEpoch) { driver.launchApp(pkg) }
             }
             StepKind.WAIT -> {

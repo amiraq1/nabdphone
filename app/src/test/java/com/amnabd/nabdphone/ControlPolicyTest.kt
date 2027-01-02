@@ -65,11 +65,11 @@ class ControlPolicyTest {
         assertNotNull(check(windows = w))
     }
     @Test fun launchRefusalCoversSelfSensitiveAndInvalid() {
-        assertNull(ControlPolicy.launchRefusal("com.example.notes", emptyList()))
-        assertEquals("self_app", ControlPolicy.launchRefusal(ReadPolicy.SELF_PACKAGE, emptyList()))
-        assertEquals("sensitive_app", ControlPolicy.launchRefusal("com.paypal.android.p2pmobile", emptyList()))
-        assertEquals("sensitive_app", ControlPolicy.launchRefusal("com.example.x", listOf("com.example.x")))
-        for (bad in listOf(null, "", "nodots", "a b.c", "../x.y", "com.x;rm")) assertEquals(bad, "invalid_package", ControlPolicy.launchRefusal(bad, emptyList()))
+        assertNull(ControlPolicy.launchRefusal("com.example.notes", emptyList(), null, null))
+        assertEquals("self_app", ControlPolicy.launchRefusal(ReadPolicy.SELF_PACKAGE, emptyList(), null, null))
+        assertEquals("sensitive_app", ControlPolicy.launchRefusal("com.paypal.android.p2pmobile", emptyList(), null, null))
+        assertEquals("sensitive_app", ControlPolicy.launchRefusal("com.example.x", listOf("com.example.x"), null, null))
+        for (bad in listOf(null, "", "nodots", "a b.c", "../x.y", "com.x;rm")) assertEquals(bad, "invalid_package", ControlPolicy.launchRefusal(bad, emptyList(), null, null))
     }
     @Test fun refusesWhenApprovalIsPending() {
         assertEquals("approval_pending", ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, approvalPending = true))
@@ -106,7 +106,7 @@ class ControlPolicyTest {
         )
         assertEquals(
             "app_not_allowlisted",
-            ControlPolicy.launchRefusal(app, emptyList(), allowedPackages = emptySet())
+            ControlPolicy.launchRefusal(app, emptyList(), allow = null, allowedPackages = emptySet())
         )
         // Non-allowlisted app is blocked; allowlisted app passes.
         assertEquals(
@@ -117,7 +117,7 @@ class ControlPolicyTest {
             ControlPolicy.refusal(false, true, control, app, emptyList(), okWindows, false, allowedPackages = setOf(app))
         )
         assertNull(
-            ControlPolicy.launchRefusal(app, emptyList(), allowedPackages = setOf(app))
+            ControlPolicy.launchRefusal(app, emptyList(), allow = null, allowedPackages = setOf(app))
         )
     }
 }

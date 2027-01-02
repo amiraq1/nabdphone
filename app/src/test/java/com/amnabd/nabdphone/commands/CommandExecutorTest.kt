@@ -15,6 +15,41 @@ class CommandExecutorTest {
     private fun map(dir: String = "ltr", ops: String = CommandMapParserTest.NAV_OP, codes: String = "[35]") =
         (CommandMapParser.parse(CommandMapParserTest.mapJson(dir = dir, ops = ops, codes = codes)) as ParseResult.Ok).map
 
+    private fun launchMapFor(packageName: String): CommandMap {
+        val launch = """{"id":"launch","description_ar":"افتح","type":"NAV","steps":[{"action":"launch"}]}"""
+        val base = (CommandMapParser.parse(CommandMapParserTest.mapJson(ops = launch)) as ParseResult.Ok).map
+        return base.copy(
+            packageName = packageName,
+            operations = base.operations.map { operation ->
+                operation.copy(
+                    steps = operation.steps.map { step ->
+                        if (step.kind == StepKind.LAUNCH) step.copy(packageName = packageName) else step
+                    }
+                )
+            }
+        )
+    }
+
+    private fun runLaunch(
+        packageName: String,
+        allowedPackages: Set<String>?,
+        oneTaskAllow: OneTaskAllowManager? = null,
+        extraSensitive: List<String> = emptyList()
+    ): Pair<CommandResult, FakeDriver> {
+        val driver = FakeDriver(snapshot(packageName, uiNode(0), uiNode(1, text = "Home")), versionCode = 35)
+        val executor = CommandExecutor(
+            driver = driver,
+            policy = { null },
+            extraSensitive = extraSensitive,
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { driver.now },
+            oneTaskAllow = oneTaskAllow,
+            allowedPackages = allowedPackages
+        )
+        return executor.run(launchMapFor(packageName), "launch", emptyMap()) to driver
+    }
+
     private class Harness(val driver: FakeDriver, val strictness: ApprovalStrictness = ApprovalStrictness.SAFE_AUTO) {
         var policyCalls = 0
         var policyAnswer: (Int) -> String? = { null }
@@ -22,7 +57,7 @@ class CommandExecutorTest {
         var approveAnswer: String? = null
         val exec = CommandExecutor(driver, { policyCalls++; policyAnswer(policyCalls) }, emptyList(),
             { approvals.add(it); approveAnswer }, strictness = { strictness }, clock = { driver.now },
-            pollIntervalMs = 100, maxTotalMs = 60_000)
+            pollIntervalMs = 100, maxTotalMs = 60_000, oneTaskAllow = null, allowedPackages = null)
     }
 
     private fun run(h: Harness, m: CommandMap, id: String, params: Map<String, String> = emptyMap()) = h.exec.run(m, id, params)
@@ -195,6 +230,211 @@ class CommandExecutorTest {
         assertEquals(0, h3.approvals.size)
         assertEquals(listOf("launch:com.example.app", "click:2"), launchD.actions)
     }
+
+    @Test fun launchOutsideTheAllowlistIsRefusedWithoutOneTaskAllow() {
+        val pkg = "com.example.outside"
+        val (result, driver) = runLaunch(pkg, allowedPackages = setOf("com.example.allowed"))
+        assertEquals("app_not_allowlisted", result.status)
+        assertTrue(driver.actions.isEmpty())
+    }
+
+    @Test fun ordinaryLaunchIsAllowedByTheAllowlistOrFreeControlWithoutOneTask() {
+        val allowlistedPkg = "com.example.allowed"
+        val (allowlistedResult, allowlistedDriver) = runLaunch(
+            allowlistedPkg, allowedPackages = setOf(allowlistedPkg)
+        )
+        assertTrue(allowlistedResult.status, allowlistedResult.ok)
+        assertEquals(listOf("launch:$allowlistedPkg"), allowlistedDriver.actions)
+
+        val freeControlPkg = "com.example.free"
+        val (freeControlResult, freeControlDriver) = runLaunch(freeControlPkg, allowedPackages = null)
+        assertTrue(freeControlResult.status, freeControlResult.ok)
+        assertEquals(listOf("launch:$freeControlPkg"), freeControlDriver.actions)
+    }
+
+    @Test fun sensitiveLaunchNeedsMatchingOneTaskControlEvenWhenAllowlisted() {
+        val pkg = "com.example.vault"
+        val (withoutGrant, noGrantDriver) = runLaunch(
+            pkg, allowedPackages = setOf(pkg), extraSensitive = listOf(pkg)
+        )
+        assertEquals("sensitive_app", withoutGrant.status)
+        assertTrue(noGrantDriver.actions.isEmpty())
+
+        val grantForOtherApp = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(
+            grantForOtherApp.grant("com.example.other", 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted
+        )
+        val (blockedResult, blockedDriver) = runLaunch(
+            pkg,
+            allowedPackages = setOf(pkg),
+            oneTaskAllow = grantForOtherApp,
+            extraSensitive = listOf(pkg)
+        )
+        assertEquals("sensitive_app_blocked", blockedResult.status)
+        assertTrue(blockedDriver.actions.isEmpty())
+    }
+
+    @Test fun oneTaskDoesNotBypassTheAllowlistForAnOrdinaryLaunch() {
+        val pkg = "com.example.outside"
+        val oneTask = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(oneTask.grant(pkg, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+
+        val (result, driver) = runLaunch(
+            pkg,
+            allowedPackages = setOf("com.example.allowed"),
+            oneTaskAllow = oneTask
+        )
+        assertEquals("app_not_allowlisted", result.status)
+        assertTrue(driver.actions.isEmpty())
+
+        val sensitivePkg = "com.example.vault"
+        val sensitiveAllow = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(sensitiveAllow.grant(sensitivePkg, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+        val (sensitiveResult, sensitiveDriver) = runLaunch(
+            sensitivePkg,
+            allowedPackages = setOf("com.example.allowed"),
+            oneTaskAllow = sensitiveAllow,
+            extraSensitive = listOf(sensitivePkg)
+        )
+        assertEquals("app_not_allowlisted", sensitiveResult.status)
+        assertTrue(sensitiveDriver.actions.isEmpty())
+    }
+
+    @Test fun freeControlDoesNotAllowASensitiveLaunchWithoutOneTaskControl() {
+        val pkg = "com.example.vault"
+        val (withoutGrant, noGrantDriver) = runLaunch(
+            pkg, allowedPackages = null, extraSensitive = listOf(pkg)
+        )
+        assertEquals("sensitive_app", withoutGrant.status)
+        assertTrue(noGrantDriver.actions.isEmpty())
+
+        val readOnly = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(readOnly.grant(pkg, 3, OneTaskAllowScope.READ_ONLY) is AllowGrantResult.Granted)
+        val (readOnlyResult, readOnlyDriver) = runLaunch(
+            pkg, allowedPackages = null, oneTaskAllow = readOnly, extraSensitive = listOf(pkg)
+        )
+        assertEquals("sensitive_app_blocked", readOnlyResult.status)
+        assertTrue(readOnlyDriver.actions.isEmpty())
+    }
+
+    @Test fun sensitiveLaunchWithMissingOrExpiredOneTaskGrantIsBlocked() {
+        val pkg = "com.example.vault"
+        val emptyManager = OneTaskAllowManager(clock = { 1_000_000L })
+        val (withoutGrant, noGrantDriver) = runLaunch(
+            pkg, allowedPackages = setOf(pkg), oneTaskAllow = emptyManager, extraSensitive = listOf(pkg)
+        )
+        assertEquals("sensitive_app_blocked", withoutGrant.status)
+        assertTrue(noGrantDriver.actions.isEmpty())
+
+        var now = 1_000_000L
+        val expiredManager = OneTaskAllowManager(clock = { now })
+        assertTrue(expiredManager.grant(pkg, 1, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+        now += 60_000L
+        val (expired, expiredDriver) = runLaunch(
+            pkg, allowedPackages = setOf(pkg), oneTaskAllow = expiredManager, extraSensitive = listOf(pkg)
+        )
+        assertEquals("sensitive_app_blocked", expired.status)
+        assertTrue(expiredDriver.actions.isEmpty())
+    }
+
+    @Test fun oneTaskReadAndControlAllowsTheSensitiveLaunchWhenListOrFreeControlAllowsIt() {
+        val pkg = "com.example.vault"
+        val oneTask = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(oneTask.grant(pkg, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+
+        val (allowlistedResult, allowlistedDriver) = runLaunch(
+            pkg, allowedPackages = setOf(pkg), oneTaskAllow = oneTask, extraSensitive = listOf(pkg)
+        )
+        assertTrue(allowlistedResult.status, allowlistedResult.ok)
+        assertEquals(listOf("launch:$pkg"), allowlistedDriver.actions)
+
+        val (freeControlResult, freeControlDriver) = runLaunch(
+            pkg, allowedPackages = null, oneTaskAllow = oneTask, extraSensitive = listOf(pkg)
+        )
+        assertTrue(freeControlResult.status, freeControlResult.ok)
+        assertEquals(listOf("launch:$pkg"), freeControlDriver.actions)
+    }
+
+    @Test fun extraSensitiveLaunchWithValidGrantCanContinueToClick() {
+        val pkg = "com.example.user_sensitive"
+        val oneTask = OneTaskAllowManager(clock = { 1_000_000L })
+        assertTrue(oneTask.grant(pkg, 3, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+
+        val launchThenClick = """{"id":"launch_then_click","description_ar":"افتح ثم انقر","type":"NAV","steps":[{"action":"launch"},{"action":"tap","screen":"home","element":"go"}]}"""
+        val mapWithClick = (CommandMapParser.parse(
+            CommandMapParserTest.mapJson(ops = launchThenClick).replace("com.example.app", pkg)
+        ) as ParseResult.Ok).map
+        val allowedPackages = setOf(pkg, "com.example.launcher")
+        val driver = FakeDriver(snapshot("com.example.launcher", uiNode(0), uiNode(1, text = "Launcher")), versionCode = 35)
+        driver.onAction = { action ->
+            if (action == "launch:$pkg") {
+                driver.screen = snapshot(pkg, uiNode(0), uiNode(1, text = "Home"), uiNode(2, text = "Go", clickable = true))
+            }
+        }
+        val executor = CommandExecutor(
+            driver = driver,
+            policy = {
+                val foreground = driver.screen?.packageName
+                ControlPolicy.refusal(
+                    paused = false,
+                    controlEnabled = true,
+                    scopes = setOf(Scope.READ, Scope.CONTROL),
+                    foregroundPackage = foreground,
+                    extras = listOf(pkg),
+                    windows = foreground?.let { listOf(WindowModel(WindowPolicy.TYPE_APPLICATION, it, true, true)) },
+                    allow = oneTask,
+                    allowedPackages = allowedPackages
+                )
+            },
+            extraSensitive = listOf(pkg),
+            approve = { null },
+            strictness = { ApprovalStrictness.SAFE_AUTO },
+            clock = { driver.now },
+            oneTaskAllow = oneTask,
+            allowedPackages = allowedPackages
+        )
+
+        val result = executor.run(mapWithClick, "launch_then_click", emptyMap())
+        assertTrue(result.status, result.ok)
+        assertEquals(listOf("launch:$pkg", "click:2"), driver.actions)
+    }
+
+    @Test fun selfAppRemainsRefusedInFreeControlAndWhenAllowlisted() {
+        val oneTask = OneTaskAllowManager(clock = { 1_000_000L })
+        val grant = oneTask.grant(ReadPolicy.SELF_PACKAGE, 3, OneTaskAllowScope.READ_AND_CONTROL)
+        assertTrue(grant is AllowGrantResult.Refused)
+        assertEquals("self_app", (grant as AllowGrantResult.Refused).reason)
+        assertNull(oneTask.current())
+
+        val (freeControlResult, freeControlDriver) = runLaunch(
+            ReadPolicy.SELF_PACKAGE, allowedPackages = null, oneTaskAllow = oneTask
+        )
+        assertEquals("self_app", freeControlResult.status)
+        assertTrue(freeControlDriver.actions.isEmpty())
+
+        val (allowlistedResult, allowlistedDriver) = runLaunch(
+            ReadPolicy.SELF_PACKAGE,
+            allowedPackages = setOf(ReadPolicy.SELF_PACKAGE),
+            oneTaskAllow = oneTask
+        )
+        assertEquals("self_app", allowlistedResult.status)
+        assertTrue(allowlistedDriver.actions.isEmpty())
+
+        assertEquals(
+            "self_app",
+            ControlPolicy.launchRefusal(ReadPolicy.SELF_PACKAGE, emptyList(), oneTask, allowedPackages = null)
+        )
+        assertEquals(
+            "self_app",
+            ControlPolicy.launchRefusal(
+                ReadPolicy.SELF_PACKAGE,
+                emptyList(),
+                oneTask,
+                allowedPackages = setOf(ReadPolicy.SELF_PACKAGE)
+            )
+        )
+    }
+
     @Test fun strictNavDoesNotAskPreRun() {
         val d = FakeDriver(home(uiNode(2, text = "Go", clickable = true)))
         d.onAction = { d.screen = next() }
@@ -258,8 +498,8 @@ class CommandExecutorTest {
         assertTrue(r.status, r.ok)
         assertEquals(2, r.stepsCompleted)
         assertEquals(listOf("launch:com.android.settings", "click:2"), d.actions)
-        assertEquals("settings_home", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, settingsHome()))
-        assertEquals("network_internet", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, settingsNetwork()))
+        assertEquals("settings_home", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }, oneTaskAllow = null, allowedPackages = null).identify(m, settingsHome()))
+        assertEquals("network_internet", CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }, oneTaskAllow = null, allowedPackages = null).identify(m, settingsNetwork()))
     }
 
     @Test fun theBundledMapScrollsAndRefusesAnUnsupportedVersion() {
@@ -275,7 +515,7 @@ class CommandExecutorTest {
         val twin = """{"id":"twin","anchors":[{"texts":["Home"]}],"elements":[]}"""
         val m = (CommandMapParser.parse(CommandMapParserTest.mapJson(extraScreens = ",$twin")) as ParseResult.Ok).map
         val d = FakeDriver(home())
-        assertNull(CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }).identify(m, home()))
+        assertNull(CommandExecutor(d, { null }, emptyList(), { null }, clock = { 0L }, oneTaskAllow = null, allowedPackages = null).identify(m, home()))
         assertEquals("unknown_screen", run(Harness(d), m, "go_next").status)
     }
 
@@ -355,7 +595,7 @@ class CommandExecutorTest {
             ))
         val d = FakeDriver(home(uiNode(2, text = "Delete", clickable = true)), revision = 1L)
         d.onSnapshot = { calls -> if (calls == 2) d.bumpRevision() }
-        val exec = CommandExecutor(d, { null }, emptyList(), { null }, strictness = { ApprovalStrictness.SAFE_AUTO }, clock = { d.now })
+        val exec = CommandExecutor(d, { null }, emptyList(), { null }, strictness = { ApprovalStrictness.SAFE_AUTO }, clock = { d.now }, oneTaskAllow = null, allowedPackages = null)
         val r = exec.run(riskMap(op), "del_then_wait", emptyMap())
         assertFalse(r.ok)
         assertEquals("window_changed", r.status)

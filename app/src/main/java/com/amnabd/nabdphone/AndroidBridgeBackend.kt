@@ -364,7 +364,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             approve = { null },
             strictness = { ApprovalStrictness.SAFE_AUTO },
             clock = System::currentTimeMillis,
-            stopEpochTracker = service.stopEpochTracker
+            stopEpochTracker = service.stopEpochTracker,
+            oneTaskAllow = env.oneTaskAllow,
+            allowedPackages = env.allowedPackages
         )
         val r = executor.run(map, id, params)
         val body = JSONObject().put("ok", r.ok).put("status", r.status).put("steps_completed", r.stepsCompleted)
@@ -403,7 +405,9 @@ class AndroidBridgeBackend(ctx: Context) : BridgeBackend {
             override fun installedVersionCode(packageName: String) = control.installedVersionCode(packageName)
         }
         val result = CommandPreview(
-            driver, Prefs.extraSensitive(appCtx), Prefs.guardOn(appCtx), isPaused(), OneTaskAllow.get(appCtx)
+            driver, Prefs.extraSensitive(appCtx), Prefs.guardOn(appCtx), isPaused(),
+            oneTaskAllow = OneTaskAllow.get(appCtx),
+            allowedPackages = Prefs.controlAllowlistOrNull(appCtx)
         ).preview(map, id, params)
         try { service.notifyOrbRead("phone_preview_command") } catch (_: Exception) {}
         return ToolOutcome(!result.ok, result.toJson().toString(), result.logResult())

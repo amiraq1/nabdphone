@@ -211,13 +211,13 @@ class OneTaskAllowManagerTest {
 
     @Test fun launchRefusalHonoursReadAndControlAllowOnly() {
         val m = manager()
-        assertEquals("sensitive_app", ControlPolicy.launchRefusal(protectedApp, emptyList()))
-        assertEquals("sensitive_app_blocked", ControlPolicy.launchRefusal(protectedApp, emptyList(), m))
+        assertEquals("sensitive_app", ControlPolicy.launchRefusal(protectedApp, emptyList(), null, null))
+        assertEquals("sensitive_app_blocked", ControlPolicy.launchRefusal(protectedApp, emptyList(), m, null))
         m.grant(protectedApp, 3, OneTaskAllowScope.READ_ONLY)
-        assertEquals("sensitive_app_blocked", ControlPolicy.launchRefusal(protectedApp, emptyList(), m))
+        assertEquals("sensitive_app_blocked", ControlPolicy.launchRefusal(protectedApp, emptyList(), m, null))
         m.grant(protectedApp, 3, OneTaskAllowScope.READ_AND_CONTROL)
-        assertNull(ControlPolicy.launchRefusal(protectedApp, emptyList(), m))
-        assertEquals("self_app", ControlPolicy.launchRefusal(ReadPolicy.SELF_PACKAGE, emptyList(), m))
+        assertNull(ControlPolicy.launchRefusal(protectedApp, emptyList(), m, null))
+        assertEquals("self_app", ControlPolicy.launchRefusal(ReadPolicy.SELF_PACKAGE, emptyList(), m, null))
     }
 
     @Test fun structuredRefusalTextForSensitiveAppBlocked() {

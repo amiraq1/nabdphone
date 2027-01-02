@@ -14,24 +14,15 @@
     <string name="pulse_orb_title">كرة النبض المتحركة</string>
     <string name="pulse_orb_detail">تظهر كرة نابضة صغيرة أثناء تنفيذ إجراءات التحكم. عند إيقافها يعود مؤشر التحكم السابق.</string>
     <!-- Approval strictness levels (replaces the approve_each switch). -->
-    <string name="strictness_title">مستوى صرامة الموافقة</string>
     <string name="strictness_level_safe_auto">تلقائي آمن</string>
     <string name="strictness_level_balanced">متوازن</string>
     <string name="strictness_level_strict">صارم</string>
     <string name="strictness_desc_safe_auto">أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة عند تفعيل السماح بالتحكم.</string>
     <string name="strictness_desc_balanced">أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة عند تفعيل السماح بالتحكم.</string>
     <string name="strictness_desc_strict">أُزيلت الموافقة البشرية؛ أوامر التحكم تُنفّذ مباشرة عند تفعيل السماح بالتحكم.</string>
-    <string name="strictness_slider_label">مستوى صرامة الموافقة: %1$s — %2$s</string>
-    <string name="strictness_slider_state">مستوى صرامة الموافقة: %1$s، %2$s</string>
     <string name="notification_access_title">جسر الإشعارات (اختياري)</string>
     <string name="notification_access_detail">معطّل حتى تمنحه في إعدادات النظام. يقرأ إشعارات التطبيقات غير الحساسة مع حجب رموز التحقق، ويتيح الرد عند تفعيل التحكم.</string>
     <string name="notification_access_button">فتح إعدادات الوصول إلى الإشعارات</string>
     <string name="control_indicator_running">نبض فون ينفّذ: %1$s</string>
     <string name="control_indicator_pause">إيقاف</string>
-    <string name="approval_channel">طلبات الموافقة</string>
-    <string name="approval_title">طلب موافقة على فعل في الهاتف</string>
-    <string name="approval_text">العميل «%1$s» يطلب: %2$s</string>
-    <string name="approval_approve">موافقة</string>
-    <string name="approval_deny">رفض</string>
-    <string name="approval_dialog_title">طلب موافقة (ينتهي خلال 60 ثانية)</string>
 </resources>

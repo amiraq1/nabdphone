@@ -135,7 +135,8 @@ For baseline, all checks were run on untouched `main` at `430a371856b2e48ec4b83f
 
 Notes on pre-existing `gofmt` findings:
 
-- The prompt marks `gofmt` as **report only** and forbids reformatting frozen files. `funnel-daemon/oauth.go` (const and struct field alignment) and `funnel-daemon/server.go` (map literal alignment) are **not gofmt-clean at baseline `430a371`** in LF blobs, and both are modified by open PRs #79/#80/#80 respectively. Per the hard rules they were left untouched, so `gofmt -l` on LF files is non-empty after cleanup solely because of these two pre-existing frozen files.
+- The prompt marks `gofmt` as **report only** and forbids reformatting frozen files. `funnel-daemon/oauth.go` (const and struct field alignment) and `funnel-daemon/server.go` (map literal alignment) are **not gofmt-clean at baseline `430a371`** in LF blobs. Explicit PR references (verified with `git diff --name-only origin/main...origin/<branch>`): `funnel-daemon/oauth.go` is changed in **PR #79** (`perf/command-latency`) and **PR #80** (`fix/control-lock-and-revoked-epoch`); `funnel-daemon/server.go` is changed in **PR #79** (`perf/command-latency`). Per the hard rules they were left untouched, so `gofmt -l` on LF files is non-empty after cleanup solely because of these two pre-existing frozen files (**exactly 2 files remain unformatted after LF normalization**).
+- **`go mod tidy -diff` clarification:** the literal command **fails locally** on the Windows checkout solely because `core.autocrlf=true` checks out `funnel-daemon/go.sum` with CRLF line endings while `go mod tidy` compares against LF (`go.sum` working-tree bytes contain `\r`, producing identical-looking `-`/`+` lines). After LF normalization, `go mod tidy -diff` **succeeds (exit 0, empty diff)** both at baseline and final — there are no missing or unneeded Go modules. CI (`build.yml`) does not run this check (**not run** in CI).
 
 Security/secret hygiene:
 
@@ -224,10 +225,10 @@ Combined code diff through `576a381` (12 files): **26 insertions(+), 82 deletion
 3. **After open PRs merge, fix baseline `gofmt` drift in frozen files:** run `gofmt -w funnel-daemon/oauth.go funnel-daemon/server.go` so `test -z "$(gofmt -l .)"` passes on LF checkouts. Consider adding a `.gitattributes` (e.g. `* text=auto eol=lf` with `*.bat text eol=crlf`) so Windows `core.autocrlf=true` does not break `gofmt`/`go mod tidy -diff` locally — do this as its own change and renormalize deliberately, since it affects checkout bytes.
 4. **Decide on `TunnelSupervisor.resetState(ctx)`** (0 callers): wire it to the tunnel-reset UI if intended by `README.md:22`, or remove it and update `README.md:22` after `README.md` unfreezes. Also apply the README corrections listed in §7 after PR #79 merges.
 5. **Clean up `testInstrumentationRunner`** in `app/build.gradle.kts` after PR #27 merges (or keep if `androidTest` is planned), and optionally review `core-ktx`.
-6. **Remote branch cleanup (owner only — nothing deleted by this work).** Remote branches already merged into `origin/main` (`git branch -r --merged origin/main`, excluding `origin/main` and `origin/HEAD`) — 48 branches the owner may delete if wanted:
+6. **Remote branch cleanup (owner only — nothing deleted by this work).** Remote branches already merged into `origin/main` (`git branch -r --merged origin/main`, excluding `origin/main` and `origin/HEAD`) — 47 branches the owner may delete if wanted:
 
 <details>
-<summary>48 remote branches merged into main</summary>
+<summary>47 remote branches merged into main</summary>
 
 ```text
 origin/chore/pairing-display-refactor
@@ -301,7 +302,15 @@ Comparison between baseline `origin/main` (`430a371`) and verified code commit `
 | Debug APK size (`app-debug.apk`) | 30,368,717 bytes | 30,368,563 bytes | −154 bytes |
 | Unsigned release APK size (`app-release-unsigned.apk`) | 10,866,997 bytes | 10,863,717 bytes | −3,280 bytes (~0.03%) |
 
-Release APK note: most removed resource values were already stripped from the release build by `isShrinkResources = true`; the measured release APK reduction comes from smaller compiled resource/arsc bookkeeping. Debug APKs do not shrink resources, so the removed drawables/strings reduce debug APK size directly.
+APK size note:
+
+The measured size changes are recorded as build outputs only.
+Debug APK: -154 bytes.
+Release APK: -3,280 bytes.
+
+The cause of these differences has not been isolated through
+independent clean reproducible builds. No attribution to
+specific resource removals or resource shrinking is claimed.
 
 ## 10. Device smoke-test checklist (NOT RUN in this cleanup)
 
@@ -316,6 +325,20 @@ No physical device run was performed during this cleanup. All items below are **
 
 ## 11. Verdict
 
-At the code commit (`576a381`): every build, lint, unit-test, race-test, and APK packaging check that can pass on `main` passed. The only non-green command is LF `gofmt -l` (and its CRLF literal form), solely because two **frozen, already-unformatted-on-main** files (`oauth.go`, `server.go`) cannot be reformatted under the hard rules — a documented baseline condition, not a regression. No frozen file was touched, no security or approval policy code was changed, and no runtime code path behavior was modified (only uncalled declarations and unused resources were removed).
+**CONDITIONAL GO**
 
-**Verdict: CONDITIONAL GO** — CI run on the exact pushed branch-tip commit, device smoke testing, and owner decisions on the approval remnants/native build unification are still needed. See the PR body and PR checks for the final CI result on the exact tip SHA. The owner merges.
+- Both GitHub Actions runs passed on the exact PR head SHA.
+- Local Android and Go verification passed as documented.
+- Native library packaging was verified in both APKs.
+- No frozen files belonging to the nine pre-existing open PRs
+  were modified.
+- No security policy or approval subsystem was removed.
+
+Remaining pre-merge check:
+A short physical-device smoke test covering installation,
+pairing, one read operation, one control operation, and
+control shutdown. (`not run` here — checked again with `adb devices` before this report update; no Android device is connected to this machine.)
+
+Approval subsystem decisions, native build unification,
+and TunnelSupervisor.resetState are deferred owner follow-ups,
+not blockers for this cleanup PR. The owner merges.

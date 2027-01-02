@@ -328,8 +328,8 @@ class CommandExecutorTest {
 
         var now = 1_000_000L
         val expiredManager = OneTaskAllowManager(clock = { now })
-        assertTrue(expiredManager.grant(pkg, 1, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
-        now += 60_000L
+        assertTrue(expiredManager.grant(pkg, 2, OneTaskAllowScope.READ_AND_CONTROL) is AllowGrantResult.Granted)
+        now += 2 * 60_000L + 1L
         val (expired, expiredDriver) = runLaunch(
             pkg, allowedPackages = setOf(pkg), oneTaskAllow = expiredManager, extraSensitive = listOf(pkg)
         )

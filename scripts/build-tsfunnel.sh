@@ -4,9 +4,12 @@
 #   scripts/build-tsfunnel.sh            # arm64-v8a only (real phones)
 #   ABIS="arm64-v8a armeabi-v7a" scripts/build-tsfunnel.sh
 #
-# Output: app/src/main/jniLibs/<abi>/libnabdfunnel.so  (git-ignored; the Gradle build packages it
-# when present). Without it the app still builds and runs in LOCAL_ONLY mode and shows
-# "tunnel binary missing" if a remote mode is selected.
+# Output: app/src/main/jniLibs/<abi>/libnabdfunnel.so  (git-ignored).
+# Gradle also builds arm64-v8a itself via the buildFunnelDaemon task (preBuild dependency in
+# app/build.gradle.kts, pinned NDK and API 28), and CI runs this script before Gradle. Without
+# Go/NDK clang, release builds fail and debug builds fail unless -PallowMissingFunnel=true, in
+# which case the app runs in LOCAL_ONLY mode and reports R.string.tunnel_error_binary_missing
+# for remote modes.
 #
 # Requirements: Go (version from funnel-daemon/go.mod), Android NDK (ANDROID_NDK_HOME, or the newest
 # one under $ANDROID_HOME/ndk), network access for the first `go mod download`.

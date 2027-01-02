@@ -29,6 +29,4 @@ object TunnelSecretStore {
         else edit.putString(Prefs.KEY_TS_AUTHKEY_WRAPPED, PairingStore.wrap(ctx, key))
         edit.commit()
     }
-
-    fun isSet(ctx: Context): Boolean = Prefs.prefs(ctx).getString(Prefs.KEY_TS_AUTHKEY_WRAPPED, null) != null
 }

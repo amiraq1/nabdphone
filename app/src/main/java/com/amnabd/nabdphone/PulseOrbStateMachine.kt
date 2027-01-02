@@ -227,10 +227,6 @@ object PulseOrbStateMachine {
     }
 }
 
-object OrbGate {
-    fun allowOwnOverlay(indicatorOn: Boolean, orbOn: Boolean): Boolean = indicatorOn || orbOn
-}
-
 /** Optional fire-and-forget sink used by [AndroidControlDriver]; the default implementation does nothing. */
 interface PulseOrbSink {
     fun onTap(x: Int, y: Int) {}

@@ -265,13 +265,6 @@ class PulseOrbStateMachineTest {
         assertEquals(OrbAnimation.WAIT, PulseOrbStateMachine.animationFor(""))
     }
 
-    @Test fun orbGateAllowsOwnOverlayForEitherIndicator() {
-        assertFalse(OrbGate.allowOwnOverlay(indicatorOn = false, orbOn = false))
-        assertTrue(OrbGate.allowOwnOverlay(indicatorOn = true, orbOn = false))
-        assertTrue(OrbGate.allowOwnOverlay(indicatorOn = false, orbOn = true))
-        assertTrue(OrbGate.allowOwnOverlay(indicatorOn = true, orbOn = true))
-    }
-
     @Test fun persistentOrbShowsOnlyWhenAllConditionsHold() {
         val safe = OrbConditions(foregroundPackage = "com.example.notes")
         assertTrue(PulseOrbStateMachine.shouldShow(safe))

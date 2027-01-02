@@ -303,13 +303,6 @@ internal class PulseOrbController(
         }
     }
 
-    fun hideIfSafe(foregroundPkg: String?, guardTriggered: Boolean = false) {
-        if (!showing) return
-        val conditions = safetyConditions(foregroundPkg, guardTriggered)
-        val reason = PulseOrbStateMachine.hideReason(conditions) ?: return
-        hideImmediately(reason)
-    }
-
     /**
      * Hides the overlay synchronously (bounded wait on the main thread) before takeScreenshot so the
      * character never appears in captured frames. A timeout in [evaluate] guarantees it comes back
